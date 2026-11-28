@@ -20,10 +20,6 @@ pub struct Flow {
     pub takes: Shape,
     /// The steps, run in order.
     pub steps: Vec<Step>,
-    /// Whether the flow runs as a job, on a thread of its own; `false` by default. `check` sets
-    /// it, true when any step's action has a job `Sig`.
-    #[serde(default)]
-    pub job: bool,
 }
 
 /// A step: its links, their options, where its result goes and what it sends.

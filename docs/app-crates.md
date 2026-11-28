@@ -19,7 +19,7 @@ rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.1.
 
 An action is a type that implements `rannoch_processor::Action`:
 
-- `sig()` returns its `Sig`: the name a step's `do` calls it by (`action`), the `options` a step's `with` gives it, the fields it `takes` and `gives`, each with its type, and whether it is a `job`, work long enough to run on a thread of its own.
+- `sig()` returns its `Sig`: the name a step's `do` calls it by (`action`), the `options` a step's `with` gives it, the fields it `takes` and `gives`, each with its type.
 - `run(options, input)` returns the action's output fields, or `Err` with a message. An error fails the step: the processor sends the event's -1 with the message as its data, and the queue retries the event while its chain has attempts left. An output that lacks a field its `gives` names, or holds it as another type, fails the step too.
 
 An action cannot give a `store` row: only the built-in `store` step can, and a step whose action gives one fails. Any other item in its output's `$graph` field gets the event a -1 instead of its 2, its data `graph: Events writes no graph rows`.
@@ -43,7 +43,7 @@ pub fn actions() -> Vec<Arc<dyn Action>> { /* ... */ }
 [
   { "action": "trim", "takes": { "text": "string" }, "gives": { "text": "string" } },
   { "action": "greet", "options": { "salutation": "string" }, "takes": { "text": "string" }, "gives": { "greeting": "string" } },
-  { "action": "index", "takes": { "text": "string" }, "job": true }
+  { "action": "index", "takes": { "text": "string" } }
 ]
 ```
 

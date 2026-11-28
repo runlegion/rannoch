@@ -21,7 +21,7 @@
 //! use serde_json::{Map, json};
 //!
 //! let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/models/add.onnx");
-//! let sig: Sig = serde_json::from_value(json!({ "action": "add", "job": true,
+//! let sig: Sig = serde_json::from_value(json!({ "action": "add",
 //!     "takes": { "a": "number", "b": "number" }, "gives": { "y": "number" } }))?;
 //! let add = Infer::new(sig, Model::open(Path::new(path))?);
 //!
