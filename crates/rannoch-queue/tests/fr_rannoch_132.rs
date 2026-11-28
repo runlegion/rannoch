@@ -1,4 +1,4 @@
-//! Issue #187's scenarios, from `tests/features/fr_rannoch_132.feature`, one test each, and one
+//! Issues #187's and #189's scenarios, from `tests/features/fr_rannoch_132.feature`, one test each, and one
 //! test for its two FR-RANNOCH-129 criteria: the cursor is always on, and it is the id of the
 //! last event read. The settings and the logger are held for the life of the process, so each
 //! test re-runs this test binary as a child process that runs it alone with its settings file;
@@ -184,7 +184,11 @@ impl App {
             append: Some(append as Arc<dyn Append<Ty, String>>),
             ..Config::default()
         })?;
-        let settings = Settings::new(Duration::from_millis(100));
+        // The app's report events are of ty 9.
+        let settings = Settings {
+            report: Some(9),
+            ..Settings::new(Duration::from_millis(100))
+        };
         let flows = Arc::new(flows);
         let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), flows, settings);
         Ok(Self {
@@ -540,5 +544,143 @@ async fn the_cursor_reads_each_event_as_it_is_added_and_is_the_last_id_read() ->
     }
     assert!(ids.is_sorted());
     assert_eq!(cursors().len(), 3, "{:?}", cursors());
+    app.stop().await
+}
+
+/// A flow that notes its run, sends two events of ty 2 whose source is the event it runs, with
+/// the data "running" and "waiting", then waits at `gate`.
+fn sends_two(record: Ran, gate: Arc<Gate>) -> Arc<Flow<Ty, String>> {
+    Arc::new(Flow {
+        run: Box::new(move |event: &Row, _: &Row, sender: &Sender<Ty, String>| {
+            note(&record, event);
+            for data in ["running", "waiting"] {
+                sender
+                    .send(Event {
+                        id: Uuid::nil(),
+                        source: Some(event.id),
+                        ty: Ty(2),
+                        data: data.to_owned(),
+                        run_at: None,
+                        status: Status::Added,
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            gate.wait();
+            Ok(())
+        }),
+    })
+}
+
+/// The report event's id and its answer, the 2 about it, once written. The append writes the
+/// answer's JSON text as a JSON string.
+fn answer_in(conn: &Connection) -> Option<(String, serde_json::Value)> {
+    let (source, text): (String, String) = conn
+        .query_row(
+            "SELECT source, data FROM _events WHERE ty = 9 AND status = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let text: String = serde_json::from_str(&text).ok()?;
+    Some((source, serde_json::from_str(&text).ok()?))
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_is_a_tree_of_what_is_in_flight() -> Result<()> {
+    const NAME: &str = "the_report_is_a_tree_of_what_is_in_flight";
+    if !child(NAME, "[lane.items]\ntys = [2]\n")? {
+        return Ok(());
+    }
+    // Given a root event whose flow has sent two more events, one running and one waiting: the
+    // root runs in the default lane, and its two in lane 'items', which runs one at a time
+    let record: Ran = Arc::default();
+    let gate = Arc::new(Gate::default());
+    let _opens = Opens(gate.clone());
+    let (items, item_gate) = (record.clone(), gate.clone());
+    let flows = ByTy(HashMap::from([
+        (1, sends_two(record.clone(), gate.clone())),
+        (
+            2,
+            flow(move |e| {
+                note(&items, e);
+                item_gate.wait();
+            }),
+        ),
+    ]));
+    let app = App::start(NAME, flows, |_| Ok(())).await?;
+    app.send(1, "root", None)?;
+    let running = || run_of(&record, "root").is_some() && run_of(&record, "running").is_some();
+    assert!(until(Duration::from_secs(5), running).await);
+    let (_, root, _) = run_of(&record, "root").ok_or("root")?;
+    let (_, first, _) = run_of(&record, "running").ok_or("running")?;
+    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fr_rannoch_132");
+    let conn = ready(&store.join(format!("{NAME}-store")).join("store.db"))?;
+    let second: String = conn.query_row(
+        "SELECT id FROM _events WHERE source = ?1 AND status = 0 AND id <> ?2",
+        [root.to_string(), first.to_string()],
+        |r| r.get(0),
+    )?;
+    // Both of the root's events have a 1 in _events, so _events cannot tell the running one from
+    // the waiting one.
+    let ones: i64 = conn.query_row(
+        "SELECT count(*) FROM _events WHERE status = 1 AND source IN (?1, ?2)",
+        [first.to_string(), second.clone()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(ones, 2);
+    tokio::time::advance(Duration::from_millis(500)).await;
+
+    // And the three events' rows, and every row about them, are taken out of _events, so an
+    // answer that read _events could not give them
+    conn.execute(
+        "DELETE FROM _events WHERE id IN (?1, ?2, ?3) OR source IN (?1, ?2, ?3)",
+        [root.to_string(), first.to_string(), second.clone()],
+    )?;
+
+    // When a report event is sent
+    app.send(9, "report", None)?;
+    assert!(until(Duration::from_secs(5), || answer_in(&conn).is_some()).await);
+    let (report, answer) = answer_in(&conn).ok_or("no answer")?;
+
+    // Then its answer gives each lane's cursor, checkpoint and counts
+    let lane = |name: &str| {
+        answer["lanes"]
+            .as_array()
+            .and_then(|lanes| lanes.iter().find(|l| l["lane"] == name))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let counts = |waiting: u64, running: u64| serde_json::json!({ "waiting": waiting, "running": running, "finished": 0 });
+    assert_eq!(lane("default")["cursor"], report.as_str(), "{answer}");
+    assert_eq!(lane("default")["counts"], counts(0, 1), "{answer}");
+    assert_eq!(lane("items")["cursor"], second.as_str(), "{answer}");
+    assert_eq!(lane("items")["counts"], counts(1, 1), "{answer}");
+    assert_eq!(lane("scheduled")["counts"], counts(0, 0), "{answer}");
+    for name in ["default", "items", "scheduled"] {
+        assert!(lane(name)["checkpoint"].is_null(), "{answer}");
+    }
+
+    // and the three events as a tree under the root by source id, each with its lane, status
+    // and run time, without reading _events
+    let tree = serde_json::json!([{
+        "id": root.to_string(), "ty": 1, "lane": "default", "status": "running", "run_ms": 500,
+        "events": [
+            { "id": first.to_string(), "ty": 2, "lane": "items", "status": "running",
+              "run_ms": 500, "events": [] },
+            { "id": second, "ty": 2, "lane": "items", "status": "waiting", "run_ms": 0,
+              "events": [] },
+        ],
+    }]);
+    let mut events = answer["events"].clone();
+    // The runs started a few of the clock's steps apart, and have run at least the 500 ms the
+    // clock advanced since, the root the longest.
+    let ms = |at: &str| events.pointer(at).and_then(serde_json::Value::as_u64);
+    let (root_ms, first_ms) = (ms("/0/run_ms"), ms("/0/events/0/run_ms"));
+    assert!(first_ms >= Some(500) && root_ms >= first_ms, "{answer}");
+    for at in ["/0/run_ms", "/0/events/0/run_ms"] {
+        *events.pointer_mut(at).ok_or("no run time")? = 500.into();
+    }
+    assert_eq!(events, tree, "{answer}");
+    gate.open();
     app.stop().await
 }

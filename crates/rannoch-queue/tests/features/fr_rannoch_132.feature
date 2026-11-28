@@ -18,3 +18,9 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
     Given a lane with a 1 MB memory limit and 50 MB of its events waiting in _events
     When its dispatcher runs
     Then it never holds more than 1 MB of read events, and every event is dispatched
+
+  @module-rannoch-core @criterion-01a2213c-d71c-7f33-8a94-5f0bd7caa3a9
+  Scenario: The report is a tree of what is in flight
+    Given a root event whose flow has sent two more events, one running and one waiting
+    When a report event is sent
+    Then its answer gives each lane's cursor, checkpoint and counts, and the three events as a tree under the root by source id, each with its lane, status and run time, without reading _events
