@@ -1,4 +1,5 @@
-//! The app: loads the flows its build compiled in and prints each flow's ty and job.
+//! The app: loads the flows its build compiled in and prints each flow's ty and whether it
+//! loaded.
 
 use rannoch_processor::{FlowDoc, Processor};
 use rannoch_queue::Flows;
@@ -10,8 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let events = rusqlite::Connection::open_in_memory()?;
     let processor: Processor<u16, Value> = Processor::new(FLOWS, proc_text::actions(), events)?;
     for doc in serde_json::from_str::<Vec<FlowDoc>>(FLOWS)? {
-        let job = processor.flow(doc.ty).is_some() && doc.job;
-        println!("{} {job}", doc.ty);
+        println!("{} {}", doc.ty, processor.flow(doc.ty).is_some());
     }
     Ok(())
 }

@@ -30,7 +30,7 @@ impl Source for Stub {
     }
 }
 
-const SIG: &str = r#"{ "action": "lookup", "gives": { "email": "string" }, "job": true }"#;
+const SIG: &str = r#"{ "action": "lookup", "gives": { "email": "string" } }"#;
 const FLOWS: &str = r#"[
   {"name": "lookup", "ty": 10, "takes": {"user": "any"},
    "steps": [{"do": "lookup", "next": {"ty": 11, "shape": {"email": "$email"}}}]},
@@ -149,13 +149,6 @@ async fn a_flow_step_queries_an_outside_source_the_app_reaches_through_the_retri
     let events = ready(&path).unwrap();
     let processor: Processor<u16, Value> = Processor::new(&flows, vec![retrieve], events).unwrap();
 
-    // Then the flow reports a job step
-    let job = |ty: u16| {
-        let docs: Vec<FlowDoc> = serde_json::from_str(&flows).unwrap_or_default();
-        docs.iter().any(|d| d.ty == ty && d.job)
-    };
-    assert!(job(10));
-    assert!(!job(11));
     let app = App::start(path, processor).unwrap();
 
     // When the queue hands rannoch-processor an event the stub answers with an email string
