@@ -437,7 +437,7 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
         let mut by_ty: HashMap<u16, Arc<Flow<T, D>>> = HashMap::new();
         let writes = Writes::default();
         for doc in docs.iter().cloned() {
-            let (actions, ty, job) = (by_name.clone(), doc.ty, doc.job);
+            let (actions, ty) = (by_name.clone(), doc.ty);
             let (docs, conn, seen, writes) =
                 (docs.clone(), conn.clone(), seen.clone(), writes.clone());
             let process = move |event: &Row, root: &Row, sender: &Sender<T, D>| {
@@ -500,7 +500,7 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
                 result
             };
             let run = Box::new(process);
-            by_ty.insert(ty, Arc::new(Flow { job, run }));
+            by_ty.insert(ty, Arc::new(Flow { run }));
         }
         Ok(Self {
             flows: by_ty,

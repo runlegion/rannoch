@@ -241,7 +241,8 @@ async fn a_flow_step_runs_a_local_model() -> Result<()> {
     // Then the flow reports a job step
     let add = Infer::new(sig("add")?, Model::open(Path::new(ADD))?);
     let app = App::start("runs_a_local_model", vec![Arc::new(add)]).await?;
-    assert!(app.4.flow(10).is_some_and(|f| f.job));
+    let docs: Vec<rannoch_processor::FlowDoc> = serde_json::from_str(&flows()?)?;
+    assert!(app.4.flow(10).is_some() && docs.iter().any(|d| d.ty == 10 && d.job));
 
     // When the queue hands rannoch-processor an event whose inputs are 2.5 and 4.0
     // Then the step's next carries the sum 6.5

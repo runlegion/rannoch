@@ -1,22 +1,38 @@
 #![warn(missing_docs)]
-//! The queue: when the events crate signals, or when an event comes due, it takes the events at
-//! status 0 that are due and have no status event whose source is them, sends a status 1 for
-//! each, and hands each to its processor: runs, whose flow has no job step, one after another;
-//! jobs, whose flow has a job step, each on a thread of its own. Processors send their own
+//! The queue: one cursor and one dispatcher for each lane. Each lane's dispatcher reads the
+//! lane's events at status 0 from `_events` after the last id it read, sends a status 1 for
+//! each, and hands each to its processor with the lane's workers. Processors send their own
 //! results; the queue sends only the 1s, a retry when a run fails while its chain has attempts
 //! left, the hunt's resend of an event whose 1 has had nothing after it for `window`, and a -1
 //! for each failure it meets about an event, whose data names the reason, such as "no processor"
 //! for an event whose `ty` has no flow.
 //!
-//! # Taking an event
+//! # Lanes and their cursors
+//!
+//! The lanes are rannoch-core's, from the settings file's `[lane.<name>]` sections: the default
+//! lane, the scheduled lane and one for each other section. A lane reads the events the broker
+//! puts in it: an event with a `run_at` is the scheduled lane's, any other is the lane its `ty`
+//! is listed in, or the default lane's when no lane lists it. Each lane's cursor is the id of
+//! the last event it read; ids are `UUIDv7`, so the cursor is a time. It starts before the first
+//! event, and passes over each event a status event already has as its source, as one taken
+//! before the queue started.
 //!
 //! The queue runs as a task on the tokio runtime [`Queue::start`] is called in, or on one it
-//! starts when called outside a runtime. It wakes when it starts, on each signal, when the
-//! earliest `run_at` among the waiting events comes, and when the hunt is due. For each due event
-//! it sends a 1 with the data `"taken"`, then asks [`Flows::flow`] for the event's flow; an event
+//! starts when called outside a runtime, with each lane's dispatcher a task of its own, so a lane
+//! that is slow or holds a large event does not hold up another lane. Each dispatcher reads when
+//! it starts and on each signal the append sends once a batch has committed; it does not poll. It
+//! holds at most its lane's `memory_limit_bytes` of the events it has read and not finished,
+//! counting each as the event and its data, and reads more as its runs finish; an event larger
+//! than the limit is read alone. It runs `workers` of its events at once, 1 by default, a serial
+//! lane, each on a blocking thread.
+//!
+//! Every lane but the scheduled lane sends each event's 1, with the data `"taken"`, as it reads
+//! it, and runs its events in id order. The scheduled lane sends an event's 1 once its `run_at`
+//! comes, and runs it at the lowest priority: only while no other lane holds an event it has read
+//! and not started. For each event the dispatcher asks [`Flows::flow`] for its flow; an event
 //! whose `ty` has no flow gets a -1 with the data `"no processor"` and no retry. When rannoch
 //! refuses the 1, the event stays at 0 and is not run. Every status the queue sends goes through
-//! the app's [`rannoch_core::Sender`], so it is written at its inbox's next hand-over, like any
+//! the app's [`rannoch_core::Sender`], so it is written with its lane's next batch, like any
 //! other event, save one: the -1 for an event whose `ty` is not the app's `T`, which
 //! `Sender::send` cannot take, the queue writes to `_events` itself.
 //!
@@ -38,9 +54,9 @@
 //! for the 1s whose event has no 2 or -1. For each 1 older than [`Settings::window`] with nothing
 //! after it anywhere in its event's tree, it sends a resend: a new event at 0 whose source is the
 //! stalled event and whose data is `"hung"`. It leaves every 1 accepted since the queue started,
-//! however long its run or job has run or waited: only the queue sends 1s and one process runs
-//! over the store, so such a 1 is the running queue's own, its run or job going, waiting its
-//! turn, or with its result not yet handed over. The 1s a crash left are from before the start.
+//! however long its run has run or waited: only the queue sends 1s and one process runs over the
+//! store, so such a 1 is the running queue's own, its run going, waiting its turn, or with its
+//! result not yet handed over. The 1s a crash left are from before the start.
 //!
 //! From a resend the queue walks back to the stalled event, without counting a failed attempt, so
 //! the processor is handed the stalled event's root and runs the flow on that root's data.
@@ -54,33 +70,35 @@
 //!   when the app's enum changes: `ty <ty> is not the app's`;
 //! - a run that panics, with no retry: `the run panicked: <message>`;
 //! - a failed run whose retry's `run_at` is past what a time can hold, with no retry: `its retry's
-//!   wait overflows`;
-//! - a run the queue cannot hand over to its runs: `the queue's runs have stopped`.
+//!   wait overflows`.
 //!
 //! A row rannoch never writes is passed over with a log line at `error`, and no -1: one whose id,
 //! source or `run_at` does not parse, a 1 whose id is not a `UUIDv7`, and a retry whose source is
 //! not in `_events`. A read that fails in the store is logged at `error` and read again after
-//! [`Settings::first_wait`], never binned: the due events, the next `run_at` and a due event's
-//! chain; when the hunt cannot read the 1s or an event's tree, it runs again after `first_wait`.
+//! [`Settings::first_wait`], never binned: a lane's events and an event's chain; when the hunt
+//! cannot read the 1s or an event's tree, it runs again after `first_wait`.
 //!
 //! # Settings
 //!
 //! [`Queue::start`] takes the `[queue]` section of the app's settings file through
 //! rannoch-settings. Each of its keys is optional: `attempts`, `first_wait_ms`, `window_ms` and
-//! `hunt_ms` replace the [`Settings`] passed in, and `idle_ms` replaces the hour the queue waits
-//! for a signal when nothing it knows of comes due. A key absent, or no section, leaves the value
-//! passed in; a section that does not read as these keys is taken as none.
+//! `hunt_ms` replace the [`Settings`] passed in. A key absent, or no section, leaves the value
+//! passed in; a section that does not read as these keys is taken as none. Each lane's
+//! `memory_limit_bytes` and `workers` come from its `[lane.<name>]` section, through
+//! rannoch-core.
 //!
 //! # Stopping
 //!
-//! The queue stops when every sender on its signal channel has dropped. The sender in the append
+//! The queue stops when every sender on its signal channel has dropped: each dispatcher reads
+//! nothing more, the scheduled lane starts nothing more, and every other lane runs the events it
+//! holds, whose 1s are sent. The sender in the append
 //! drops when rannoch shuts down, so a signal sender the app keeps, or an `Arc` of the append it
 //! holds, keeps the queue running and [`Queue::join`] waiting. After
 //! [`rannoch_core::Rannoch::shutdown`], every send fails with `Closed`, the queue's and the
 //! processors' alike, and the queue logs each of its own; a result sent then is not written. So
 //! the app shuts rannoch down once the results it waits for are written, then joins the queue.
-//! [`Queue::join`] returns `Error::Queue` when the queue's task panicked; the runs and jobs it
-//! started may then still be going. Join blocks, so async code calls it through
+//! [`Queue::join`] returns `Error::Queue` when the queue's task or a lane's dispatcher panicked;
+//! the runs that lane started may then still be going. Join blocks, so async code calls it through
 //! `tokio::task::spawn_blocking`, as it does [`rannoch_core::Rannoch::shutdown`].
 //!
 //! # Example
@@ -139,7 +157,6 @@
 //! /// The page flow: a run that sends a 2 about the page it runs.
 //! fn pages() -> Pages {
 //!     Pages(Arc::new(Flow {
-//!         job: false,
 //!         run: Box::new(|event: &Row, _root: &Row, sender: &Sender<Ty, String>| {
 //!             let done = Event {
 //!                 id: Uuid::nil(),
@@ -230,19 +247,20 @@
 //! }
 //! ```
 
+mod lane;
 mod queries;
 
-use std::collections::HashSet;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use rannoch_core::{Error, Event, Sender, Status, clock};
 use rusqlite::{Connection, Params, params};
 use serde::Deserialize;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -292,36 +310,30 @@ struct Section {
     first_wait_ms: Option<u64>,
     window_ms: Option<u64>,
     hunt_ms: Option<u64>,
-    idle_ms: Option<u64>,
 }
 
 impl Section {
-    /// `settings` and `idle` with each key present in the section in place of its value.
-    fn apply(&self, settings: Settings, idle: Duration) -> (Settings, Duration) {
+    /// `settings` with each key present in the section in place of its value.
+    fn apply(&self, settings: Settings) -> Settings {
         let ms = |key: Option<u64>, value| key.map_or(value, Duration::from_millis);
-        let settings = Settings {
+        Settings {
             attempts: self.attempts.unwrap_or(settings.attempts),
             first_wait: ms(self.first_wait_ms, settings.first_wait),
             window: ms(self.window_ms, settings.window),
             hunt: ms(self.hunt_ms, settings.hunt),
-        };
-        (settings, ms(self.idle_ms, idle))
+        }
     }
 }
 
-/// What runs an event: the processor, and whether its flow has a job step.
+/// What runs an event: the processor.
 pub struct Flow<T, D> {
-    /// Long-running work: a job runs on a blocking thread of its own and never holds up a run.
-    pub job: bool,
     /// The processor.
     pub run: Processor<T, D>,
 }
 
 impl<T, D> std::fmt::Debug for Flow<T, D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Flow")
-            .field("job", &self.job)
-            .finish_non_exhaustive()
+        f.debug_struct("Flow").finish_non_exhaustive()
     }
 }
 
@@ -335,7 +347,8 @@ pub trait Flows<T, D>: Send + Sync {
 /// crate's signal closes.
 #[derive(Debug)]
 pub struct Queue {
-    task: JoinHandle<()>,
+    /// Whether every lane's dispatcher returned without panicking.
+    task: JoinHandle<bool>,
     handle: Handle,
     /// The runtime start started when it was called outside one, kept until the queue is joined.
     runtime: Option<Runtime>,
@@ -365,7 +378,7 @@ impl Queue {
         D: From<String> + Send + 'static,
     {
         let section = rannoch_settings::section::<Section>("queue");
-        let (settings, idle) = section.apply(settings, IDLE);
+        let settings = section.apply(settings);
         let mut runtime = None;
         let handle = Handle::try_current().unwrap_or_else(|_| {
             // Building a runtime fails only when the system refuses its threads or its driver,
@@ -374,7 +387,7 @@ impl Queue {
             let started = Runtime::new().expect("the queue could not start a tokio runtime");
             runtime.insert(started).handle().clone()
         });
-        let task = handle.spawn(run(conn, signal, sender, flows, settings, idle));
+        let task = handle.spawn(run(conn, signal, sender, flows, settings));
         Self {
             task,
             handle,
@@ -382,15 +395,15 @@ impl Queue {
         }
     }
 
-    /// Waits until the queue has stopped and every run and job it started has finished. The
+    /// Waits until the queue has stopped and every run it started has finished. The
     /// queue stops only once every sender on its signal channel has dropped, so a sender still
     /// alive keeps this waiting.
     ///
     /// # Errors
     ///
-    /// `Error::Queue` when the queue's task panicked, as a panic in the app's [`Flows::flow`]
-    /// makes it. It then has not waited for the runs and jobs the queue started, which may still
-    /// be going.
+    /// `Error::Queue` when the queue's task or a lane's dispatcher panicked, as a panic in the
+    /// app's [`Flows::flow`] makes it. It then has not waited for the runs that lane started,
+    /// which may still be going.
     ///
     /// # Panics
     ///
@@ -399,135 +412,80 @@ impl Queue {
     pub fn join(self) -> Result<(), Error> {
         let joined = self.handle.block_on(self.task);
         drop(self.runtime);
-        joined.map_err(|_| Error::Queue)
+        match joined {
+            Ok(true) => Ok(()),
+            _ => Err(Error::Queue),
+        }
     }
 }
-
-/// How long the queue waits for a signal when nothing it knows of comes due, unless the
-/// `[queue]` section's `idle_ms` says otherwise.
-const IDLE: Duration = Duration::from_secs(3600);
 
 /// The data of the hunt's resend, by which [`root`] knows it.
 const HUNG: &str = "hung";
 
-/// A run handed to the runs: its flow, the event, its root, the failed attempts before it and
-/// its `ty`.
-type Run<T, D> = (Arc<Flow<T, D>>, Row, Row, u32, T);
-
+/// The queue's task: one dispatcher for each lane the settings give, each woken by every signal,
+/// and the hunt. Once the signal closes, it closes each dispatcher's wake and waits for them;
+/// whether none panicked.
 async fn run<T, D>(
     conn: Connection,
     mut signal: UnboundedReceiver<()>,
     sender: Sender<T, D>,
     flows: Arc<dyn Flows<T, D>>,
     settings: Settings,
-    idle: Duration,
-) where
+) -> bool
+where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
     D: From<String> + Send + 'static,
 {
     // Every 1 accepted from this millisecond on is this queue's own, so the hunt leaves it.
     let started = clock::now().timestamp_millis();
-    let (runs, bucket) = mpsc::unbounded_channel::<Run<T, D>>();
-    let runs_task = tokio::spawn(one_after_another(bucket, sender.clone(), settings));
-    let mut jobs: Vec<JoinHandle<()>> = Vec::new();
-    let mut taken = HashSet::new();
+    let conn = Arc::new(Mutex::new(conn));
+    let ctx = lane::Context {
+        conn: Arc::clone(&conn),
+        sender: sender.clone(),
+        flows,
+        settings,
+        waiting: Arc::new(watch::channel(0).0),
+    };
+    let (mut wakes, mut dispatchers) = (Vec::new(), Vec::new());
+    for lane in lane::lanes(rannoch_core::lane_settings()) {
+        let (wake, woken) = mpsc::unbounded_channel();
+        wakes.push(wake);
+        dispatchers.push(tokio::spawn(lane::dispatch(lane, ctx.clone(), woken)));
+    }
+    drop(ctx);
     let mut next_hunt = clock::elapsed() + settings.hunt;
-    // The first pass takes the events already due when the queue starts.
-    let mut wait = Duration::ZERO;
     loop {
-        if let Ok(None) = tokio::time::timeout(wait, signal.recv()).await {
-            break;
-        }
-        jobs.retain(|job| !job.is_finished());
-        if clock::elapsed() >= next_hunt {
-            // A hunt the store could not read for runs again after `first_wait`.
-            let read_all = hunt(&conn, &sender, settings.window, started);
-            next_hunt = clock::elapsed() + settings.hunt;
-            if !read_all {
-                next_hunt = clock::elapsed() + settings.first_wait;
-            }
-        }
-        let Ok(due) = read(&conn, queries::DUE, [now()]) else {
-            log::error!("the queue could not read the due events");
-            wait = settings.first_wait;
-            continue;
-        };
-        // An event whose 1 is kept has left the due events; until then the queue remembers it.
-        taken.retain(|id| due.iter().any(|row| row.id == *id));
-        // An event whose chain the store could not read is read again after `first_wait`.
-        let mut unread = false;
-        for row in due {
-            if !taken.insert(row.id) {
-                continue;
-            }
-            let Ok(ty) = T::try_from(row.ty) else {
-                not_the_apps(&conn, row.id, row.ty);
-                continue;
-            };
-            let (root, before) = match root(&conn, row.clone()) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(err) => {
-                    log::error!("the queue could not read the chain of {}: {err}", row.id);
-                    taken.remove(&row.id);
-                    unread = true;
-                    continue;
+        let wait = next_hunt.saturating_duration_since(clock::elapsed());
+        match tokio::time::timeout(wait, signal.recv()).await {
+            Ok(Some(())) => {
+                for wake in &wakes {
+                    let _ = wake.send(());
                 }
-            };
-            // An event whose 1 was not accepted stays at 0 and is not run.
-            if !send(&sender, row.id, ty, "taken", Status::InProgress) {
-                taken.remove(&row.id);
-                continue;
             }
-            let Some(flow) = flows.flow(row.ty) else {
-                send(&sender, row.id, ty, "no processor", Status::Binned);
-                continue;
-            };
-            if flow.job {
-                let job_sender = sender.clone();
-                jobs.push(tokio::task::spawn_blocking(move || {
-                    attempt(&flow, &row, &root, before, ty, &job_sender, settings);
-                }));
-            } else if let Err(mpsc::error::SendError((_, row, ..))) =
-                runs.send((flow, row, root, before, ty))
-            {
-                let why = "the queue's runs have stopped";
-                send(&sender, row.id, ty, why, Status::Binned);
+            Ok(None) => break,
+            Err(_) => {
+                // A hunt the store could not read for runs again after `first_wait`.
+                let read_all = hunt(&lock(&conn), &sender, settings.window, started);
+                let every = if read_all {
+                    settings.hunt
+                } else {
+                    settings.first_wait
+                };
+                next_hunt = clock::elapsed() + every;
             }
         }
-        wait = next_due(&conn, settings.first_wait)
-            .unwrap_or(idle)
-            .min(next_hunt.saturating_duration_since(clock::elapsed()));
-        if unread {
-            wait = wait.min(settings.first_wait);
-        }
     }
-    drop(runs);
-    let _ = runs_task.await;
-    for job in jobs {
-        let _ = job.await;
+    drop(wakes);
+    let mut returned = true;
+    for dispatcher in dispatchers {
+        returned &= dispatcher.await.is_ok();
     }
+    returned
 }
 
-/// The runs: each run handed to `bucket`, one after another, each on a blocking thread. They
-/// stop when a run's thread panics, as the runs' own thread stopped before.
-async fn one_after_another<T, D>(
-    mut bucket: UnboundedReceiver<Run<T, D>>,
-    sender: Sender<T, D>,
-    settings: Settings,
-) where
-    T: PartialEq + Send + 'static,
-    D: From<String> + Send + 'static,
-{
-    while let Some((flow, event, root, before, ty)) = bucket.recv().await {
-        let sender = sender.clone();
-        let ran = tokio::task::spawn_blocking(move || {
-            attempt(&flow, &event, &root, before, ty, &sender, settings);
-        });
-        if ran.await.is_err() {
-            return;
-        }
-    }
+/// The queue's connection, held by one lane or the hunt at a time.
+fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    conn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `event`, whose `ty` is the app's `ty`, through its processor. When the run fails and its
@@ -781,70 +739,47 @@ fn root(conn: &Connection, row: Row) -> rusqlite::Result<Option<(Row, u32)>> {
     Ok(Some((at, before)))
 }
 
-/// How long until the earliest `run_at` among the waiting events, or `None` when there is none.
-/// A `run_at` that is not a time, which rannoch never writes, is passed over with a log line.
-/// When the read fails, the queue reads again after `first_wait`.
-fn next_due(conn: &Connection, first_wait: Duration) -> Option<Duration> {
-    let next = || -> rusqlite::Result<Option<DateTime<Utc>>> {
-        let mut select = conn.prepare_cached(queries::NEXT_RUN_AT)?;
-        let mut rows = select.query([now()])?;
-        while let Some(row) = rows.next()? {
-            let (id, at): (String, String) = (row.get(0)?, row.get(1)?);
-            match at.parse() {
-                Ok(at) => return Ok(Some(at)),
-                Err(_) => log::error!("the queue passed over {id}: its run_at {at} is not a time"),
-            }
-        }
-        Ok(None)
-    };
-    match next() {
-        Ok(at) => at.map(|at| (at - clock::now()).to_std().unwrap_or(Duration::ZERO)),
-        Err(err) => {
-            log::error!("the queue could not read the next run_at: {err}");
-            Some(first_wait)
-        }
-    }
-}
-
-fn now() -> String {
-    clock::now().to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
 /// The rows `sql` selects, as id, source, ty, data, `run_at` and status.
 fn read(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<Vec<Row>> {
     let mut select = conn.prepare_cached(sql)?;
-    let rows = select.query_map(params, |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, u16>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, Option<String>>(4)?,
-            r.get::<_, i64>(5)?,
-        ))
-    })?;
+    let mut rows = select.query(params)?;
     let mut out = Vec::new();
-    for row in rows {
-        let (id, source, ty, data, run_at, status) = row?;
-        let (Ok(id), Ok(source), Ok(run_at), Some(status)) = (
-            id.parse(),
-            source.map(|s| s.parse()).transpose(),
-            run_at.map(|t| t.parse()).transpose(),
-            status_of(status),
-        ) else {
-            log::error!("the queue skipped a row it could not read");
-            continue;
-        };
-        out.push(Event {
-            id,
-            source,
-            ty,
-            data,
-            run_at,
-            status,
-        });
+    while let Some(r) = rows.next()? {
+        match row_of(r)? {
+            Some(row) => out.push(row),
+            None => log::error!("the queue skipped a row it could not read"),
+        }
     }
     Ok(out)
+}
+
+/// The event a row holds as id, source, ty, data, `run_at` and status, or `None` when it does not
+/// parse, which rannoch never writes.
+fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Row>> {
+    let (id, source, ty, data, run_at, status) = (
+        r.get::<_, String>(0)?,
+        r.get::<_, Option<String>>(1)?,
+        r.get::<_, u16>(2)?,
+        r.get::<_, String>(3)?,
+        r.get::<_, Option<String>>(4)?,
+        r.get::<_, i64>(5)?,
+    );
+    let (Ok(id), Ok(source), Ok(run_at), Some(status)) = (
+        id.parse(),
+        source.map(|s| s.parse()).transpose(),
+        run_at.map(|t| t.parse()).transpose(),
+        status_of(status),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(Event {
+        id,
+        source,
+        ty,
+        data,
+        run_at,
+        status,
+    }))
 }
 
 fn status_of(stored: i64) -> Option<Status> {
@@ -971,21 +906,18 @@ mod tests {
         let given = super::Settings::new(Duration::from_millis(100));
         let section = super::Section {
             attempts: Some(2),
-            idle_ms: Some(50),
             ..super::Section::default()
         };
 
-        let (settings, idle) = section.apply(given, super::IDLE);
+        let settings = section.apply(given);
 
         assert_eq!(settings.attempts, 2);
-        assert_eq!(idle, Duration::from_millis(50));
         assert_eq!(settings.first_wait, given.first_wait);
         assert_eq!(settings.window, given.window);
         assert_eq!(settings.hunt, given.hunt);
 
-        let (settings, idle) = super::Section::default().apply(given, super::IDLE);
+        let settings = super::Section::default().apply(given);
         assert_eq!(settings.attempts, given.attempts);
-        assert_eq!(idle, super::IDLE);
     }
 
     #[tokio::test(start_paused = true)]

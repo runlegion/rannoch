@@ -52,7 +52,6 @@ impl Flows<Ty, String> for Failing {
 
 fn failing() -> Failing {
     Failing(Arc::new(Flow {
-        job: false,
         run: Box::new(|event: &Row, _: &Row, sender: &Sender<Ty, String>| {
             let failure = format!("failed {}", event.id);
             let _ = sender.send(Event {
