@@ -895,71 +895,6 @@ async fn a_wait_kept_in_events_matches_times_out_and_sends_a_late_match_to_late_
     app.stop().await;
 }
 
-/// Not a scenario: #84. The hunt's resend of a run a crash dropped runs that run's flow on the
-/// dropped event's data.
-#[tokio::test(start_paused = true)]
-async fn the_hunts_resend_runs_the_dropped_events_flow_on_its_data() {
-    // Given a store with an event of the flow that uses as, whose 1 is an hour old with nothing
-    // after it, as a crash leaves it
-    let path = database("the_hunts_resend").unwrap();
-    migrated(&path).await.unwrap();
-    let seed = ready(&path).unwrap();
-    let ago = |secs: i64| {
-        let at = u64::try_from(clock::now().timestamp() - secs).unwrap();
-        Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, at, 0))
-    };
-    let dropped = ago(7200);
-    _events::factory()
-        .id(dropped.to_string())
-        .ty(12)
-        .data(json!({ "text": "sam" }).to_string())
-        .status(0)
-        .insert(&seed)
-        .unwrap();
-    _events::factory()
-        .id(ago(3600).to_string())
-        .source(dropped.to_string())
-        .ty(12)
-        .data("\"taken\"")
-        .status(1)
-        .insert(&seed)
-        .unwrap();
-
-    // When the queue starts with a hunt that runs soon
-    let settings = Settings {
-        attempts: 1,
-        window: Duration::from_mins(1),
-        hunt: Duration::from_millis(300),
-        ..Settings::new(Duration::from_millis(100))
-    };
-    let app = App::open_with(path, settings).await.unwrap();
-
-    // Then the hunt resends the dropped event
-    let resend = app.retry(dropped).await;
-    assert_eq!(app.sent(dropped, 0), [(12, json!("hung"))]);
-
-    // And rannoch-processor runs the resend's flow on the dropped event's data
-    assert!(
-        until(WAIT, || app
-            .statuses(resend)
-            .iter()
-            .any(|s| *s == 2 || *s == -1))
-        .await
-    );
-    assert_eq!(
-        app.sent(resend, -1),
-        Vec::<(i64, Value)>::new(),
-        "the resend failed"
-    );
-    assert_eq!(
-        app.sent(resend, 0),
-        [(22, json!({ "shout": { "text": "SAM" }, "text": "sam" }))]
-    );
-    assert_eq!(app.statuses(resend), [1, 0, 2]);
-
-    app.stop().await;
-}
-
 /// An id `secs` seconds ago.
 fn ago(secs: i64) -> Uuid {
     let at = u64::try_from(clock::now().timestamp() - secs).unwrap_or_default();
@@ -967,7 +902,8 @@ fn ago(secs: i64) -> Uuid {
 }
 
 /// A store at `path` holding o9's wait, as the order flow keeps it, two hours old with a 1 after
-/// it, then each of `about` as (seconds ago, status, data) with the wait as its source; the
+/// it, then each of `about` as (seconds ago, status, data) with the wait as its source, and the
+/// default lane's checkpoint at the wait, so a queue that starts does not dispatch it again; the
 /// wait's id.
 async fn waiting(path: &Path, about: &[(i64, i64, Value)]) -> Result<Uuid> {
     migrated(path).await?;
@@ -990,45 +926,14 @@ async fn waiting(path: &Path, about: &[(i64, i64, Value)]) -> Result<Uuid> {
             .status(*status)
             .insert(&seed)?;
     }
+    let checkpoint = json!({ "$checkpoint": { "lane": "default", "cursor": wait.to_string() } });
+    _events::factory()
+        .id(ago(4700).to_string())
+        .ty(70)
+        .data(checkpoint.to_string())
+        .status(2)
+        .insert(&seed)?;
     Ok(wait)
-}
-
-/// Not a scenario: #91. The hunt's resend of a wait a crash dropped sends the wait's timeout.
-#[tokio::test(start_paused = true)]
-async fn a_wait_the_hunt_resends_sends_its_timeout_once_and_its_2_says_timeout() {
-    // Given a store with o9's wait, whose 1 is on disk with nothing after it, as a crash leaves it
-    let path = database("a_wait_the_hunt_resends").unwrap();
-    let wait = waiting(&path, &[]).await.unwrap();
-
-    // When the queue starts with a hunt that runs soon
-    let settings = Settings {
-        attempts: 1,
-        window: Duration::from_mins(1),
-        hunt: Duration::from_millis(300),
-        ..Settings::new(Duration::from_millis(100))
-    };
-    let app = App::open_with(path, settings).await.unwrap();
-
-    // Then the hunt resends the wait
-    let resend = app.retry(wait).await;
-    assert_eq!(app.sent(wait, 0).first(), Some(&(70, json!("hung"))));
-
-    // And the resend sends the wait's timeout once, with the wait as its source, and its 2 says
-    // "timeout"
-    assert!(
-        until(WAIT, || app
-            .statuses(resend)
-            .iter()
-            .any(|s| *s == 2 || *s == -1))
-        .await
-    );
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let timeout = (73, json!({ "order": "o9" }));
-    assert_eq!(app.sent(wait, 0), [(70, json!("hung")), timeout]);
-    assert_eq!(app.sent(resend, 2), [(70, json!("timeout"))]);
-    assert_eq!(app.statuses(resend), [1, 2]);
-
-    app.stop().await;
 }
 
 /// Not a scenario: #91. The queue's retry of a wait whose run failed sends the wait's timeout.
@@ -1077,33 +982,6 @@ async fn pays_late(app: &App, wait: Uuid, first: (i64, Value), paid: u64) -> Res
     );
     assert_eq!(app.sent(wait, 0), [first, (73, timeout), (74, late)]);
     Ok(())
-}
-
-/// Not a scenario: #95. After the hunt's resend of a wait sends its timeout, the first match
-/// sends the wait's late, once.
-#[tokio::test(start_paused = true)]
-async fn a_wait_the_hunt_resends_sends_late_on_the_first_match_after_its_timeout() {
-    // Given a store with o9's wait, whose 1 is on disk with nothing after it, as a crash leaves it
-    let path = database("a_wait_the_hunt_resends_late").unwrap();
-    let wait = waiting(&path, &[]).await.unwrap();
-
-    // And the hunt's resend of the wait has sent its timeout
-    let settings = Settings {
-        attempts: 1,
-        window: Duration::from_mins(1),
-        hunt: Duration::from_millis(300),
-        ..Settings::new(Duration::from_millis(100))
-    };
-    let app = App::open_with(path, settings).await.unwrap();
-    let resend = app.retry(wait).await;
-    assert!(until(WAIT, || app.statuses(resend).contains(&2)).await);
-    assert_eq!(app.sent(resend, 2), [(70, json!("timeout"))]);
-
-    // When two payments for o9 arrive
-    // Then the wait's late is sent once, for the first, with the wait as its source
-    pays_late(&app, wait, (70, json!("hung")), 7).await.unwrap();
-
-    app.stop().await;
 }
 
 /// Not a scenario: #95. After the queue's retry of a wait sends its timeout, the first match
@@ -1389,92 +1267,6 @@ async fn a_number_above_i64_max_gets_a_minus_1_and_no_2() {
         .unwrap();
 }
 
-/// How many events wait their turn behind each other in #85's backlog.
-const BACKLOG: i64 = 5_000;
-
-/// The queue's settings for #85: one attempt, and the `window` and `hunt` given.
-fn hunting(window: Duration, hunt: Duration) -> Settings {
-    Settings {
-        attempts: 1,
-        window,
-        hunt,
-        ..Settings::new(Duration::from_millis(100))
-    }
-}
-
-/// Not a scenario: #85. The hunt does not resend an event whose run the running queue still
-/// holds: waiting its turn, going, or with its 2 not yet on disk.
-#[tokio::test(start_paused = true)]
-async fn the_hunt_does_not_resend_a_run_the_queue_still_holds() {
-    // Given a store with a backlog of events of a flow of built-in steps, each at 0 with nothing
-    // after it
-    let path = database("the_hunt_leaves_held_runs").unwrap();
-    migrated(&path).await.unwrap();
-    let mut seed = ready(&path).unwrap();
-    let tx = seed.transaction().unwrap();
-    for i in 0..BACKLOG {
-        let data = json!({ "ticket": format!("t{i}") }).to_string();
-        let row = _events::factory().id(clock::new_id().to_string()).ty(82);
-        row.data(data).status(0).insert(&tx).unwrap();
-    }
-    tx.commit().unwrap();
-
-    // When the queue runs them one after another, its window and hunt far shorter than the
-    // backlog
-    let settings = hunting(Duration::from_millis(20), Duration::from_millis(60));
-    let app = App::over(path, &built_in().unwrap(), |_, _| Vec::new(), settings)
-        .await
-        .unwrap();
-    app.signal.send(()).unwrap();
-
-    // Then each event runs once, to its 2, and the hunt resends none of them
-    let twos = "SELECT count(*) FROM _events WHERE ty = 82 AND status = 2";
-    assert!(until(Duration::from_secs(60), || app.count(twos) >= BACKLOG).await);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let hung = "SELECT count(*) FROM _events WHERE data = '\"hung\"'";
-    assert_eq!(app.count(hung), 0, "the hunt resent runs the queue held");
-    assert_eq!(app.count(twos), BACKLOG);
-
-    app.stop().await;
-}
-
-/// Not a scenario: #85. The hunt still resends an event whose 1 is on disk with nothing after it
-/// and no running queue holds, as a crash leaves it.
-#[tokio::test(start_paused = true)]
-async fn the_hunt_resends_an_event_a_crash_dropped() {
-    // Given a store with an event of a flow of built-in steps whose 1 is an hour old with nothing
-    // after it
-    let path = database("the_hunt_resends_a_crash_dropped").unwrap();
-    migrated(&path).await.unwrap();
-    let seed = ready(&path).unwrap();
-    let dropped = ago(7200);
-    let data = json!({ "ticket": "t1" }).to_string();
-    let event = _events::factory().id(dropped.to_string()).ty(82).data(data);
-    event.status(0).insert(&seed).unwrap();
-    let one = _events::factory()
-        .id(ago(3600).to_string())
-        .source(dropped.to_string());
-    one.ty(82)
-        .data("\"taken\"")
-        .status(1)
-        .insert(&seed)
-        .unwrap();
-
-    // When the queue starts with a hunt that runs soon
-    let settings = hunting(Duration::from_mins(1), Duration::from_millis(300));
-    let app = App::over(path, &built_in().unwrap(), |_, _| Vec::new(), settings)
-        .await
-        .unwrap();
-
-    // Then the hunt resends it once, and the resend runs to its 2
-    let resend = app.retry(dropped).await;
-    assert!(until(WAIT, || app.statuses(resend) == [1, 2]).await);
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(app.sent(dropped, 0), [(82, json!("hung"))]);
-
-    app.stop().await;
-}
-
 // #92: the README's "What you can rely on" and "How it fails", each item through the real store,
 // rannoch, `Events`, the queue and rannoch-processor, on `BUILT_IN`'s flows of `emit` and `store`.
 // An item a scenario above already drives is not driven again. A batch written whole or not at
@@ -1492,8 +1284,8 @@ async fn the_hunt_resends_an_event_a_crash_dropped() {
 //   file and SQLite locks per connection.
 // - A heap with "no size limit", a hand-over tried again "with no limit", a kept signal sender
 //   making `join` wait "for good": a scenario sees them for as long as it watches.
-// - `join` waiting for a job, and the hunt leaving a job the running queue holds: an app gets a
-//   job only from a job signature, and no built-in step has one.
+// - `join` waiting for a job: an app gets a job only from a job signature, and no built-in step
+//   has one.
 
 impl App {
     /// Sends an event of `ty` with `data` through rannoch, as a producer does.
@@ -1608,19 +1400,6 @@ fn every(test: &str, ms: u32) -> Result<Option<Config<Ty, Value>>> {
 fn accepted(id: Uuid) -> DateTime<Utc> {
     let (secs, nanos) = id.get_timestamp().map_or((0, 0), |t| t.to_unix());
     DateTime::from_timestamp(i64::try_from(secs).unwrap_or_default(), nanos).unwrap_or_default()
-}
-
-/// A payment two hours old whose 1 is `secs` old with nothing after it, as a crash leaves a run.
-fn stall(conn: &Connection, data: &Value, secs: i64) -> Result<Uuid> {
-    let id = ago(7200);
-    let row = _events::factory().id(id.to_string()).ty(86);
-    row.data(data.to_string()).status(0).insert(conn)?;
-    let one = _events::factory().id(ago(secs).to_string()).ty(86);
-    one.source(id.to_string())
-        .data("\"taken\"")
-        .status(1)
-        .insert(conn)?;
-    Ok(id)
 }
 
 const ROOTS: &str = "SELECT count(*) FROM _events WHERE source IS NULL";
@@ -1920,62 +1699,6 @@ async fn the_queue_takes_each_due_event_once() {
     for id in &ids {
         assert_eq!(app.statuses(*id), [1, 2]);
     }
-    app.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_hunt_runs_a_hunt_after_the_queue_starts_then_every_hunt_on_the_stalled_events_data() {
-    // Given the queue's defaults: a 20-minute window and an hour between hunts
-    let defaults = Settings::new(Duration::from_millis(100));
-    assert_eq!(
-        (defaults.window, defaults.hunt),
-        (Duration::from_mins(20), Duration::from_hours(1))
-    );
-
-    // And a store as a crash leaves it: a payment whose 1 is an hour old with nothing after it,
-    // and one whose 1 is 30 s old
-    let path = database("hunt_every").unwrap();
-    migrated(&path).await.unwrap();
-    let seed = ready(&path).unwrap();
-    seed.execute_batch(PAYMENTS).unwrap();
-    let stalled = stall(&seed, &json!({ "order": "o1", "amount": 10 }), 3600).unwrap();
-    let young = stall(&seed, &json!({ "order": "o3", "amount": 30 }), 30).unwrap();
-
-    // When the queue starts with a window of a minute and a hunt every 2 s, and is woken before
-    // the first hunt
-    let settings = hunting(Duration::from_mins(1), Duration::from_secs(2));
-    let started = clock::elapsed();
-    let app = App::over(path, &built_in().unwrap(), |_, _| Vec::new(), settings)
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    app.signal.send(()).unwrap();
-
-    // Then nothing is resent before the first hunt, a hunt after the start
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert_eq!(app.sent(stalled, 0), []);
-    let resend = app.retry(stalled).await;
-    assert!(started.elapsed() >= Duration::from_secs(2));
-    assert_eq!(app.sent(stalled, 0), [(86, json!("hung"))]);
-
-    // And the resend runs the payment's flow on the stalled payment's data
-    assert!(until(WAIT, || app.statuses(resend) == [1, 2]).await);
-    let row = "SELECT count(*) FROM payments WHERE order_id = 'o1' AND amount = 10";
-    assert_eq!(app.count(row), 1);
-
-    // When another payment is left stalled after that hunt, and the queue is woken
-    let later = stall(&seed, &json!({ "order": "o2", "amount": 20 }), 3600).unwrap();
-    app.signal.send(()).unwrap();
-
-    // Then the wake does not hunt: the next hunt, a hunt after the first, resends it
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(app.sent(later, 0), []);
-    app.retry(later).await;
-    assert!(started.elapsed() >= Duration::from_secs(4));
-    assert_eq!(app.sent(later, 0), [(86, json!("hung"))]);
-
-    // And neither hunt resent the payment whose 1 is younger than the window
-    assert_eq!(app.sent(young, 0), []);
     app.stop().await;
 }
 
@@ -2350,6 +2073,6 @@ async fn every_rannoch_processor_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 37 here and pay-app's main
-    assert_eq!(runs, 73);
+    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 31 here and pay-app's main
+    assert_eq!(runs, 67);
 }

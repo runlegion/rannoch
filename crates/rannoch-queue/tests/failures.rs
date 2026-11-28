@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rannoch_core::clock::{self, new_id};
+use rannoch_core::clock::new_id;
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Rannoch};
 use rannoch_events::Events;
@@ -22,7 +22,6 @@ use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 /// The app's `ty`: the built-in flows' 80 to 87, and no other.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,8 +43,6 @@ impl TryFrom<u16> for Ty {
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-const WAIT: Duration = Duration::from_secs(5);
 
 /// Held for each test's whole run, so the tests take turns.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -150,20 +147,11 @@ impl App {
     }
 }
 
-/// One attempt, a short first wait and the default hunt.
+/// One attempt and a short first wait.
 fn once() -> Settings {
     Settings {
         attempts: 1,
         ..Settings::new(Duration::from_millis(100))
-    }
-}
-
-/// As `once`, with a short window and a hunt that runs soon and often.
-fn hunting() -> Settings {
-    Settings {
-        window: Duration::from_millis(100),
-        hunt: Duration::from_millis(300),
-        ..once()
     }
 }
 
@@ -179,24 +167,6 @@ fn about(path: &Path, id: &str) -> Result<Vec<(i64, i64, String)>> {
 /// `why` as the append writes the queue's text: a JSON string.
 fn said(why: &str) -> String {
     Value::from(why).to_string()
-}
-
-/// Waits up to `limit` on the clock for `done`.
-async fn until(limit: Duration, done: impl Fn() -> bool) -> bool {
-    let start = clock::elapsed();
-    while start.elapsed() < limit {
-        if done() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    done()
-}
-
-/// An id `secs` seconds ago.
-fn ago(secs: i64) -> String {
-    let at = u64::try_from(clock::now().timestamp() - secs).unwrap_or_default();
-    Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, at, 0)).to_string()
 }
 
 fn id() -> String {
@@ -219,36 +189,6 @@ async fn a_due_event_whose_ty_is_not_the_apps_gets_a_minus_1() -> Result<()> {
         about(&path, &event)?,
         [(-1, 9, said("ty 9 is not the app's"))]
     );
-    Ok(())
-}
-
-/// Starts the app over the store at `path` with the hunt running every 300 ms, waits for a -1
-/// about `event`, and stops it.
-async fn hunt(path: &Path, event: &str) -> Result<()> {
-    let app = App::start(path, hunting())?;
-    let binned = || about(path, event).is_ok_and(|rows| rows.iter().any(|r| r.0 == -1));
-    assert!(until(WAIT, binned).await, "no -1 about {event}");
-    app.stop().await
-}
-
-/// 487-489: a stalled event the hunt would resend, but whose ty is not the app's.
-#[tokio::test(start_paused = true)]
-async fn the_hunt_bins_a_stalled_event_whose_ty_is_not_the_apps() -> Result<()> {
-    let _one = ONE.lock().await;
-    let path = store("hunt_ty_not_the_apps").await?;
-    let event = ago(7200);
-    seed(
-        &path,
-        &[
-            (&event, None, 9, r#"{"ticket":"t1"}"#, None, 0),
-            (&ago(3600), Some(&event), 9, r#""taken""#, None, 1),
-        ],
-    )?;
-
-    hunt(&path, &event).await?;
-
-    let binned = (-1, 9, said("ty 9 is not the app's"));
-    assert_eq!(about(&path, &event)?, [(1, 9, said("taken")), binned]);
     Ok(())
 }
 

@@ -13,6 +13,12 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
     When the dispatchers run
     Then every 'small' event is dispatched while the 'big' run is still going
 
+  @module-rannoch-core @criterion-01a2213c-d71c-7f33-8a94-5ef49deb402f
+  Scenario: A restart resumes each lane from its checkpoint
+    Given a store whose lanes have checkpoints and events after them, some finished and some not
+    When rannoch opens again
+    Then each lane's cursor starts at its checkpoint and dispatches every event after it again, and no hunt runs
+
   @module-rannoch-core @criterion-01a2214e-8662-7f93-aff9-aab7cdb5f352
   Scenario: A lane reads in bounded chunks
     Given a lane with a 1 MB memory limit and 50 MB of its events waiting in _events

@@ -1,5 +1,5 @@
-//! Issue #187's scenarios, from `tests/features/fr_rannoch_132.feature`, one test each, and one
-//! test for its two FR-RANNOCH-129 criteria: the cursor is always on, and it is the id of the
+//! Issues #187's and #188's scenarios, from `tests/features/fr_rannoch_132.feature`, one test
+//! each, and one test for #187's two FR-RANNOCH-129 criteria: the cursor is always on, and it is the id of the
 //! last event read. The settings and the logger are held for the life of the process, so each
 //! test re-runs this test binary as a child process that runs it alone with its settings file;
 //! the child records the queue's `debug` lines, which name the lane that read each event and
@@ -170,15 +170,20 @@ impl App {
         seed: impl FnOnce(&mut Connection) -> Result<()>,
     ) -> Result<Self> {
         let path = dir(&format!("{name}-store"))?.join("store.db");
-        let store = Arc::new(Store::new(path.clone(), rannoch_core::migrator()));
         let migrated = Rannoch::<Ty, String>::open(Config {
-            store: Some(store.clone()),
+            store: Some(Arc::new(Store::new(path.clone(), rannoch_core::migrator()))),
             ..Config::default()
         })?;
         tokio::task::spawn_blocking(move || migrated.shutdown()).await?;
         seed(&mut ready(&path)?)?;
+        Self::open(&path, flows)
+    }
+
+    /// Opens rannoch and starts the queue over `flows` on the migrated store at `path`.
+    fn open(path: &Path, flows: ByTy) -> Result<Self> {
+        let store = Arc::new(Store::new(path.to_owned(), rannoch_core::migrator()));
         let (signal, wake) = mpsc::unbounded_channel();
-        let append = Arc::new(Events::new(ready(&path)?, signal.clone()));
+        let append = Arc::new(Events::new(ready(path)?, signal.clone()));
         let rannoch = Rannoch::open(Config {
             store: Some(store),
             append: Some(append as Arc<dyn Append<Ty, String>>),
@@ -186,7 +191,7 @@ impl App {
         })?;
         let settings = Settings::new(Duration::from_millis(100));
         let flows = Arc::new(flows);
-        let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), flows, settings);
+        let queue = Queue::start(ready(path)?, wake, rannoch.sender(), flows, settings);
         Ok(Self {
             signal,
             rannoch,
@@ -541,4 +546,148 @@ async fn the_cursor_reads_each_event_as_it_is_added_and_is_the_last_id_read() ->
     assert!(ids.is_sorted());
     assert_eq!(cursors().len(), 3, "{:?}", cursors());
     app.stop().await
+}
+
+/// A row of `ty` at `status` about `source`, its data `data`, its id the next from the clock.
+fn put(conn: &Connection, source: Option<Uuid>, ty: i64, data: &str, status: i64) -> Result<Uuid> {
+    let id = clock::new_id();
+    let row = _events::factory()
+        .id(id.to_string())
+        .ty(ty)
+        .data(data.to_owned())
+        .status(status);
+    match source {
+        Some(source) => row.source(source.to_string()),
+        None => row,
+    }
+    .insert(conn)?;
+    Ok(id)
+}
+
+/// An event of `ty` whose data is `name` as a JSON string, with `taken` its 1, and with `done`
+/// its 2.
+fn event(conn: &Connection, ty: i64, name: &str, taken: bool, done: bool) -> Result<Uuid> {
+    let id = put(conn, None, ty, &format!("\"{name}\""), 0)?;
+    if taken {
+        put(conn, Some(id), ty, "\"taken\"", 1)?;
+    }
+    if done {
+        put(conn, Some(id), ty, "\"made\"", 2)?;
+    }
+    Ok(id)
+}
+
+/// The lane `lane`'s checkpoint at `cursor`, as the dispatcher writes it.
+fn checkpoint(conn: &Connection, ty: i64, lane: &str, cursor: Uuid) -> Result<()> {
+    let data = serde_json::json!({"$checkpoint": {"lane": lane, "cursor": cursor.to_string()}});
+    put(conn, None, ty, &data.to_string(), 2)?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_resumes_each_lane_from_its_checkpoint() -> Result<()> {
+    const NAME: &str = "a_restart_resumes_each_lane_from_its_checkpoint";
+    if !child(
+        NAME,
+        "[lane.items]\ntys = [12]\n\n[lane.fresh]\ntys = [14]\n",
+    )? {
+        return Ok(());
+    }
+    // Given a store whose lanes have checkpoints and events after them, some finished and some
+    // not: the default lane with two checkpoints, lane 'items' with one, and lane 'fresh' with
+    // none
+    let mut ids = HashMap::new();
+    let seed = |conn: &mut Connection| -> Result<()> {
+        let old = event(conn, 30, "a0", true, true)?;
+        checkpoint(conn, 30, "default", old)?;
+        let last = event(conn, 30, "a1", true, true)?;
+        checkpoint(conn, 30, "default", last)?;
+        ids.insert("a2", event(conn, 30, "a2", true, true)?);
+        ids.insert("a3", event(conn, 30, "a3", true, false)?);
+        ids.insert("a4", event(conn, 30, "a4", false, false)?);
+        let b1 = event(conn, 12, "b1", true, true)?;
+        checkpoint(conn, 12, "items", b1)?;
+        ids.insert("b2", event(conn, 12, "b2", true, false)?);
+        ids.insert("c1", event(conn, 14, "c1", true, true)?);
+        ids.insert("c2", event(conn, 14, "c2", false, false)?);
+        ids.insert("a1", last);
+        ids.insert("b1", b1);
+        Ok(())
+    };
+    let record: Ran = Arc::default();
+    let flows = || {
+        let tys = [30, 12, 14].map(|ty| {
+            let record = record.clone();
+            (ty, flow(move |e| note(&record, e)))
+        });
+        ByTy(HashMap::from(tys))
+    };
+
+    // When rannoch opens again
+    let app = App::start(NAME, flows(), seed).await?;
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("fr_rannoch_132")
+        .join(format!("{NAME}-store"))
+        .join("store.db");
+
+    // Then each lane's cursor starts at its checkpoint
+    let resumes =
+        |lane: &str, at: Uuid| lines().contains(&format!("lane {lane} resumes from {at}"));
+    let started = || {
+        resumes("default", ids["a1"])
+            && resumes("items", ids["b1"])
+            && resumes("fresh", Uuid::nil())
+    };
+    assert!(
+        until(Duration::from_secs(5), started).await,
+        "{:?}",
+        lines()
+    );
+
+    // and dispatches every event after it again, finished or not, each once
+    let after = ["a2", "a3", "a4", "b2", "c1", "c2"];
+    let all = || after.iter().all(|name| run_of(&record, name).is_some());
+    assert!(
+        until(Duration::from_secs(5), all).await,
+        "{:?}",
+        ran(&record)
+    );
+    let names = |record: &Ran| {
+        let mut names: Vec<String> = ran(record).into_iter().map(|r| r.0).collect();
+        names.sort();
+        names
+    };
+    let expected: Vec<String> = after.iter().map(|name| format!("\"{name}\"")).collect();
+    assert_eq!(names(&record), expected);
+
+    // and no hunt runs: past the hour the hunt waited, nothing is sent again
+    tokio::time::advance(Duration::from_secs(3601)).await;
+    until(Duration::from_secs(1), || false).await;
+    assert_eq!(names(&record), expected);
+    let store = ready(&path)?;
+    let hung: i64 = store.query_row(
+        "SELECT count(*) FROM _events WHERE data = '\"hung\"'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(hung, 0);
+
+    // And each lane wrote its checkpoint, so a restart after a clean stop dispatches nothing again
+    let wrote = |lane: &str, at: Uuid| {
+        lines().contains(&format!("lane {lane} wrote its checkpoint at {at}"))
+    };
+    let periodic = || wrote("default", ids["a4"]);
+    assert!(
+        until(Duration::from_secs(5), periodic).await,
+        "{:?}",
+        lines()
+    );
+    app.stop().await?;
+    assert!(wrote("items", ids["b2"]), "{:?}", lines());
+    assert!(wrote("fresh", ids["c2"]), "{:?}", lines());
+    let again = App::open(&path, flows())?;
+    again.signal.send(())?;
+    until(Duration::from_secs(2), || false).await;
+    assert_eq!(names(&record), expected);
+    again.stop().await
 }

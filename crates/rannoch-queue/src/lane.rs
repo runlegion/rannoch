@@ -1,20 +1,25 @@
-//! A lane's dispatcher: its cursor reads the lane's events from `_events` after the last id it
-//! read, holding at most the lane's memory limit of read events, and it runs them with the
-//! lane's workers.
+//! A lane's dispatcher: its cursor resumes from the lane's checkpoint and reads the lane's events
+//! from `_events` after the last id it read, holding at most the lane's memory limit of read
+//! events, and it runs them with the lane's workers.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rannoch_core::{LaneSettings, Sender, Status};
-use rusqlite::{Connection, params};
+use rannoch_core::{LaneSettings, Sender, Status, clock};
+use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, root, row_of, send};
+
+/// How long after a lane's checkpoint moves the dispatcher writes it.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(1);
 
 /// Which of `_events`' rows a lane reads, by the rule the broker puts each event in its lane:
 /// an event with a `run_at` is the scheduled lane's; any other is the lane its `ty` is listed
@@ -195,6 +200,29 @@ fn read(
     (out, read_all, stopped)
 }
 
+/// The id of an event the lane holds.
+fn id_of<T, D>(item: &Item<T, D>) -> Uuid {
+    match item {
+        Item::Read(row) => row.id,
+        Item::Ready(ready) => ready.row.id,
+    }
+}
+
+/// The cursor of the lane `name`'s last checkpoint, or `None` when it has none. A cursor that is
+/// not a UUID, which rannoch never writes, is logged and taken as none.
+fn resume(conn: &Connection, name: &str) -> rusqlite::Result<Option<Uuid>> {
+    let mut select = conn.prepare_cached(queries::CHECKPOINT)?;
+    let cursor: Option<Option<String>> = select.query_row([name], |r| r.get(0)).optional()?;
+    let Some(cursor) = cursor.flatten() else {
+        return Ok(None);
+    };
+    let parsed = cursor.parse().ok();
+    if parsed.is_none() {
+        log::error!("lane {name} passed over its checkpoint {cursor}: not a UUID");
+    }
+    Ok(parsed)
+}
+
 /// A lane's dispatcher's state.
 struct Dispatcher<T, D> {
     lane: Lane,
@@ -205,16 +233,27 @@ struct Dispatcher<T, D> {
     held: Vec<(Item<T, D>, usize)>,
     /// The size of the events held and running.
     bytes: usize,
-    /// The runs going, each giving back its event's size.
-    running: JoinSet<usize>,
+    /// The runs going, each giving back its event's size and id.
+    running: JoinSet<(usize, Uuid)>,
+    /// The ids of the runs going.
+    going: BTreeSet<Uuid>,
+    /// The id and `ty` of each event read and not yet behind the checkpoint, in id order.
+    read: VecDeque<(Uuid, u16)>,
+    /// The lane's checkpoint not yet written: the id and `ty` of the last event read up to which
+    /// every event read has finished.
+    checkpoint: Option<(Uuid, u16)>,
+    /// When the checkpoint not yet written is due to be written.
+    due: Option<Instant>,
     /// How many of `held` the lane has counted in the context's `waiting`.
     counted: usize,
     /// Whether the last read stopped at the lane's limit, so a finished run reads more.
     more: bool,
 }
 
-/// Lane `lane`'s dispatcher. It reads when it starts and each time `wake` signals; it reads more
-/// while what it holds is under the lane's limit, and as each run finishes. The scheduled lane
+/// Lane `lane`'s dispatcher. Its cursor resumes from the lane's last checkpoint, or from before the
+/// first event when it has none. It reads when it starts and each time `wake` signals; it reads
+/// more while what it holds is under the lane's limit, and as each run finishes. It writes its
+/// checkpoint a second after it moves, and once more when it returns. The scheduled lane
 /// runs each event once its `run_at` comes and no other lane holds an event it has not started;
 /// every other lane runs its events in id order. Once `wake` closes it reads nothing more: the
 /// scheduled lane starts nothing more, every other lane runs what it holds, whose 1s are sent,
@@ -225,13 +264,30 @@ where
     D: From<String> + Send + 'static,
 {
     let mut busy = ctx.waiting.subscribe();
+    let cursor = loop {
+        match resume(&lock(&ctx.conn), &lane.name) {
+            Ok(cursor) => break cursor.unwrap_or(Uuid::nil()),
+            Err(err) => log::error!("lane {} could not read its checkpoint: {err}", lane.name),
+        }
+        tokio::select! {
+            () = tokio::time::sleep(ctx.settings.first_wait) => {}
+            woken = wake.recv() => if woken.is_none() {
+                return;
+            },
+        }
+    };
+    log::debug!("lane {} resumes from {cursor}", lane.name);
     let mut lane = Dispatcher {
         lane,
         ctx,
-        cursor: Uuid::nil().to_string(),
+        cursor: cursor.to_string(),
         held: Vec::new(),
         bytes: 0,
         running: JoinSet::new(),
+        going: BTreeSet::new(),
+        read: VecDeque::new(),
+        checkpoint: None,
+        due: None,
         counted: 0,
         more: false,
     };
@@ -256,8 +312,12 @@ where
         };
         again |= failed;
         lane.count();
+        lane.settle();
         if !open && lane.running.is_empty() && (lane.lane.scheduled || lane.held.is_empty()) {
             break;
+        }
+        if lane.due.is_some_and(|due| due <= clock::elapsed()) {
+            lane.mark();
         }
         let wait = lane.wait(now, again);
         tokio::select! {
@@ -269,7 +329,9 @@ where
                 wanted = true;
             }
             Some(finished) = lane.running.join_next() => {
-                lane.bytes -= finished.unwrap_or_default();
+                let (size, id) = finished.unwrap_or_default();
+                lane.bytes -= size;
+                lane.going.remove(&id);
             }
             () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
                 wanted |= again;
@@ -277,6 +339,7 @@ where
             _ = busy.changed(), if blocked => {}
         }
     }
+    lane.mark();
     lane.held.clear();
     lane.count();
 }
@@ -310,6 +373,7 @@ where
         }
         for (row, size) in read {
             log::debug!("lane {} read {}", self.lane.name, row.id);
+            self.read.push_back((row.id, row.ty));
             self.held.push((Item::Read(row), size));
         }
         self.more = stopped;
@@ -353,6 +417,7 @@ where
                 },
             };
             log::debug!("lane {} started {}", self.lane.name, ready.row.id);
+            self.going.insert(ready.row.id);
             let (sender, settings) = (self.ctx.sender.clone(), self.ctx.settings);
             self.running.spawn_blocking(move || {
                 let Ready {
@@ -369,10 +434,46 @@ where
                 if ran.is_err() {
                     log::error!("the run of {} panicked outside its flow", row.id);
                 }
-                size
+                (size, row.id)
             });
         }
         (false, false)
+    }
+
+    /// Moves the checkpoint to the last event read before the first one held or running, and
+    /// makes it due a second from now when it moved and none was due.
+    fn settle(&mut self) {
+        let held = self.held.first().map(|(item, _)| id_of(item));
+        let open = match (held, self.going.first().copied()) {
+            (Some(held), Some(going)) => Some(held.min(going)),
+            (held, going) => held.or(going),
+        };
+        while let Some(&(id, ty)) = self.read.front() {
+            if open.is_some_and(|open| id >= open) {
+                break;
+            }
+            self.read.pop_front();
+            self.checkpoint = Some((id, ty));
+        }
+        if self.checkpoint.is_some() && self.due.is_none() {
+            self.due = Some(clock::elapsed() + CHECKPOINT_EVERY);
+        }
+    }
+
+    /// Writes the checkpoint not yet written, when there is one, to `_events`.
+    fn mark(&mut self) {
+        self.due = None;
+        let Some((cursor, ty)) = self.checkpoint.take() else {
+            return;
+        };
+        let name = &self.lane.name;
+        let row = params![clock::new_id().to_string(), ty, name, cursor.to_string()];
+        match lock(&self.ctx.conn).execute(queries::MARK, row) {
+            Ok(_) => log::debug!("lane {name} wrote its checkpoint at {cursor}"),
+            Err(err) => {
+                log::error!("lane {name} could not write its checkpoint at {cursor}: {err}");
+            }
+        }
     }
 
     /// Counts what a lane other than the scheduled lane holds in the context's `waiting`.
@@ -385,8 +486,9 @@ where
         self.counted = now;
     }
 
-    /// How long until the earliest `run_at` still to come that the scheduled lane holds, or until
-    /// a read is tried again after `first_wait` when `again`; `None` when neither.
+    /// How long until the earliest `run_at` still to come that the scheduled lane holds, until
+    /// a read is tried again after `first_wait` when `again`, or until the checkpoint is due;
+    /// `None` when none of these.
     fn wait(&self, now: DateTime<Utc>, again: bool) -> Option<Duration> {
         let mut wait = None;
         if self.lane.scheduled {
@@ -403,6 +505,10 @@ where
         if again {
             let first = self.ctx.settings.first_wait;
             wait = Some(wait.map_or(first, |w: Duration| w.min(first)));
+        }
+        if let Some(due) = self.due {
+            let until = due.saturating_duration_since(clock::elapsed());
+            wait = Some(wait.map_or(until, |w: Duration| w.min(until)));
         }
         wait
     }
