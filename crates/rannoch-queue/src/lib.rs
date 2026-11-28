@@ -656,15 +656,8 @@ mod tests {
     use super::{queries, read, root};
     use rannoch_core::forgr::_events;
 
-    /// A row from the app's forgr factory, its id a millisecond after the last one's, so ids
-    /// keep their order whatever another test's frozen clock reads.
-    async fn put(
-        conn: &rusqlite::Connection,
-        source: Option<&str>,
-        data: &str,
-        status: i64,
-    ) -> String {
-        tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    /// A row from the app's forgr factory.
+    fn put(conn: &rusqlite::Connection, source: Option<&str>, data: &str, status: i64) -> String {
         let id = rannoch_core::clock::new_id().to_string();
         let row = _events::factory()
             .id(id.clone())
@@ -718,9 +711,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_event_that_is_not_a_retry_is_its_own_root() {
         let store = rannoch_core::forgr::empty_store();
-        let first = put(&store, None, "{\"in\":1}", 0).await;
-        let done = put(&store, Some(&first), "\"made\"", 2).await;
-        let output = put(&store, Some(&first), "{\"out\":1}", 0).await;
+        let first = put(&store, None, "{\"in\":1}", 0);
+        let done = put(&store, Some(&first), "\"made\"", 2);
+        let output = put(&store, Some(&first), "{\"out\":1}", 0);
 
         assert_eq!(
             root(&store, event(&store, &first))
@@ -746,11 +739,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_retry_of_a_retry_walks_back_to_the_original() {
         let store = rannoch_core::forgr::empty_store();
-        let original = put(&store, None, "{\"in\":1}", 0).await;
-        put(&store, Some(&original), "\"failed\"", -1).await;
-        let first = put(&store, Some(&original), "\"failed\"", 0).await;
-        put(&store, Some(&first), "\"failed again\"", -1).await;
-        let second = put(&store, Some(&first), "\"failed again\"", 0).await;
+        let original = put(&store, None, "{\"in\":1}", 0);
+        put(&store, Some(&original), "\"failed\"", -1);
+        let first = put(&store, Some(&original), "\"failed\"", 0);
+        put(&store, Some(&first), "\"failed again\"", -1);
+        let second = put(&store, Some(&first), "\"failed again\"", 0);
 
         let (found, before) = root(&store, event(&store, &second)).unwrap().unwrap();
 
