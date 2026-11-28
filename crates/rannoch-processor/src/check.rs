@@ -5,9 +5,9 @@ use serde_json::{Map, Value};
 use crate::{FlowDoc, Next, Sig, type_expr, type_of};
 
 /// Reads every flow doc in `dir`, parses `signatures` (each a processor crate's SIGNATURES,
-/// the app's own included) and checks the docs. On success writes the flows, each with `job`
-/// set, as one JSON array to `$OUT_DIR/flows.json` for the app to `include_str!`. On failure
-/// prints every error to stderr, one per line, and panics, which fails the build.
+/// the app's own included) and checks the docs. On success writes the flows as one JSON array
+/// to `$OUT_DIR/flows.json` for the app to `include_str!`. On failure prints every error to
+/// stderr, one per line, and panics, which fails the build.
 /// # Panics
 /// On any error in the docs, and on a doc, a signatures export or `dir` that cannot be read.
 pub fn compile(dir: &Path, signatures: &[&str]) {
@@ -52,7 +52,7 @@ pub fn compile(dir: &Path, signatures: &[&str]) {
 }
 
 /// Checks `docs`, each a flow doc with the name of its file, against `sigs`: the flows as the
-/// JSON array to compile in, each with `job` set, or every error.
+/// JSON array to compile in, or every error.
 /// # Errors
 /// Every error in every doc, one line each, `E<n> <file> step <i> <link name | next>: <what>`,
 /// or `E<n> <file>: <what>` for an error in no step.
@@ -68,10 +68,7 @@ pub fn check(docs: &[(String, FlowDoc)], sigs: &[Sig]) -> Result<String, Vec<Str
                 flow.ty
             ));
         }
-        let mut flow = FlowDoc {
-            job: false,
-            ..flow.clone()
-        };
+        let flow = flow.clone();
         let mut scope = flow.takes.clone();
         for (i, step) in flow.steps.iter().enumerate() {
             let mut seen = scope.clone();
@@ -81,7 +78,6 @@ pub fn check(docs: &[(String, FlowDoc)], sigs: &[Sig]) -> Result<String, Vec<Str
                     errors.push(format!("E1 {at}: no action named {link}"));
                     continue;
                 };
-                flow.job |= sig.job;
                 let with = step.with.get(link).unwrap_or(&empty).as_object();
                 let why = with.map_or(Some("not an object".to_owned()), |with| {
                     let unknown = with.keys().find(|k| !sig.options.contains_key(*k));
@@ -205,7 +201,7 @@ mod tests {
             { "action": "greet", "options": { "salutation": "string" },
               "takes": { "text": "string" }, "gives": { "greeting": "string" } },
             { "action": "limit", "options": { "max": "number" }, "takes": { "text": "string" } },
-            { "action": "index", "takes": { "text": "string" }, "job": true },
+            { "action": "index", "takes": { "text": "string" } },
         ]))
         .unwrap()
     }
@@ -332,7 +328,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_valid_set_compiles_with_job_set_on_the_flow_using_a_job_action() {
+    async fn a_valid_set_compiles_with_no_job_on_any_flow() {
         let shape = json!({ "msg": { "$concat": ["$greeting", "!"] },
             "who": { "$": "$nick", "or": "friend" } });
         let greet = json!([{ "do": "trim.upper.greet", "with": { "greet": { "salutation": "hi" } },
@@ -345,11 +341,9 @@ mod tests {
             ("i.json", index),
         ];
         let flows: Vec<Value> = serde_json::from_str(&check(&docs).unwrap()).unwrap();
-        let jobs: Vec<String> = flows
-            .iter()
-            .map(|f| format!("{} {}", f["ty"], f["job"]))
-            .collect();
-        assert_eq!(jobs, ["1 false", "20 false", "30 true"]);
+        let tys: Vec<String> = flows.iter().map(|f| f["ty"].to_string()).collect();
+        assert_eq!(tys, ["1", "20", "30"]);
+        assert!(flows.iter().all(|f| f.get("job").is_none()));
     }
     #[tokio::test(start_paused = true)]
     async fn e3_a_branch_on_a_field_nothing_gives() {

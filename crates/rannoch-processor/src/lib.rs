@@ -6,8 +6,8 @@
 //!
 //! # Flow documents in an app
 //!
-//! 1. Each action declares a [`Sig`]: its name, its options, the fields it takes and gives, and
-//!    whether it is a job. A signatures export is a JSON array of `Sig`s.
+//! 1. Each action declares a [`Sig`]: its name, its options, and the fields it takes and gives.
+//!    A signatures export is a JSON array of `Sig`s.
 //! 2. The app's `build.rs` calls [`compile`] with the directory of its flow documents, one per
 //!    `.json` file, and its signatures exports. `compile` runs [`check`] and fails the build on
 //!    any error; otherwise it writes the flows as one JSON array to `$OUT_DIR/flows.json`.
@@ -31,7 +31,7 @@
 //! let sigs: Vec<Sig> = serde_json::from_value(json!([
 //!     { "action": "rate", "takes": { "text": "string" }, "gives": { "severity": "number" } },
 //!     { "action": "page", "options": { "team": "string" }, "takes": { "ticket": "string" },
-//!       "gives": { "at": "string" }, "job": true }
+//!       "gives": { "at": "string" } }
 //! ]))?;
 //!
 //! let ticket = json!({
@@ -66,10 +66,7 @@
 //!         .collect()
 //! };
 //!
-//! let flows = check(&docs(&ticket)?, &sigs).map_err(|errors| errors.join("\n"))?;
-//! let flows: Vec<FlowDoc> = serde_json::from_str(&flows)?;
-//! // page is a job, so the ticket flow runs as one.
-//! assert!(flows[0].job);
+//! check(&docs(&ticket)?, &sigs).map_err(|errors| errors.join("\n"))?;
 //!
 //! let mut wrong = ticket.clone();
 //! wrong["steps"][0]["next"]["branch"]["cases"][0]["when"] = json!("3");
@@ -116,9 +113,6 @@
 //!   scope, and every next to this `ty` must give each of its fields, of its type.
 //! - `steps`, required: the [`Step`]s, in order. The list may be empty, as the example's answer
 //!   and log flows show.
-//! - `job`, default `false`: whether the queue runs the flow as a job, on a thread of its own.
-//!   `check` sets it, true when any step's action has a job `Sig`, in place of what the document
-//!   says.
 //!
 //! ## A step: [`Step`]
 //!
@@ -312,9 +306,8 @@ pub use check::{check, compile};
 pub use doc::{Branch, Case, Flow as FlowDoc, Next, Shape, Step, To, Wait};
 pub use doc::{eval, type_expr, type_of};
 
-/// What an action declares: its name, its options, the fields it takes and gives, and whether it
-/// is a job. A signatures export is a JSON array of these; a field a `Sig` does not define is
-/// refused.
+/// What an action declares: its name, its options, and the fields it takes and gives. A
+/// signatures export is a JSON array of these; a field a `Sig` does not define is refused.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sig {
@@ -333,11 +326,6 @@ pub struct Sig {
     /// an output lacks one or holds it as another type; empty by default.
     #[serde(default)]
     pub gives: Shape,
-    /// Whether the action is long-running work; `false` by default. `check` reads it from the
-    /// signatures export and sets the flow's `job`: a flow with a job action runs as a job, on a
-    /// thread of its own.
-    #[serde(default)]
-    pub job: bool,
 }
 
 /// One of the app's actions, which a step calls by its `Sig`'s `action`.

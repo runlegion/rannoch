@@ -27,7 +27,7 @@
 //!     }
 //! }
 //!
-//! let sig: Sig = serde_json::from_value(json!({ "action": "lookup", "job": true,
+//! let sig: Sig = serde_json::from_value(json!({ "action": "lookup",
 //!     "takes": { "user": "string" }, "gives": { "email": "string" } }))?;
 //! let lookup = Retrieve::new(sig, Arc::new(Directory));
 //!
@@ -62,8 +62,7 @@ pub struct Retrieve {
 
 impl Retrieve {
     /// The action querying `source`, with `sig` the one the app declares for the source in its
-    /// signatures export. `check` reads that export, so its `job` decides whether a flow that
-    /// queries the source runs as a job.
+    /// signatures export.
     #[must_use]
     pub fn new(sig: Sig, source: Arc<dyn Source>) -> Self {
         Self { sig, source }
@@ -112,7 +111,6 @@ mod tests {
         let sig = Sig {
             action: "lookup".into(),
             gives,
-            job: true,
             ..Sig::default()
         };
         Retrieve::new(sig, Arc::new(Stub(gave)))
