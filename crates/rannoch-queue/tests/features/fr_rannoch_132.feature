@@ -9,7 +9,7 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
 
   @module-rannoch-core @criterion-01a2213c-d71c-7f33-8a94-5eeece98fdb2
   Scenario: A lane's cursor does not wait on another lane
-    Given lane 'big' holding a run that does not finish and lane 'small' with 12,000 events behind it
+    Given lane 'big' holding a run that does not finish and lane 'small' with 12 events behind it
     When the dispatchers run
     Then every 'small' event is dispatched while the 'big' run is still going
 

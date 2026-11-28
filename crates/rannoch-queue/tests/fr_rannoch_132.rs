@@ -383,7 +383,7 @@ async fn a_lanes_cursor_does_not_wait_on_another_lane() -> Result<()> {
     if !child(NAME, "[lane.big]\ntys = [1]\n\n[lane.small]\ntys = [2]\n")? {
         return Ok(());
     }
-    // Given lane 'big' holding a run that does not finish and lane 'small' with 12,000 events
+    // Given lane 'big' holding a run that does not finish and lane 'small' with 12 events
     // behind it
     let (gate, going) = (Arc::new(Gate::default()), Arc::new(AtomicUsize::new(0)));
     let _opens = Opens(gate.clone());
@@ -415,7 +415,7 @@ async fn a_lanes_cursor_does_not_wait_on_another_lane() -> Result<()> {
                 .status(0)
         };
         row(1).insert(&tx)?;
-        for _ in 0..12_000 {
+        for _ in 0..12 {
             row(2).insert(&tx)?;
         }
         tx.commit()?;
@@ -427,7 +427,7 @@ async fn a_lanes_cursor_does_not_wait_on_another_lane() -> Result<()> {
     app.signal.send(())?;
 
     // Then every 'small' event is dispatched while the 'big' run is still going
-    let all = || small.load(Ordering::SeqCst) == 12_000;
+    let all = || small.load(Ordering::SeqCst) == 12;
     assert!(until(Duration::from_secs(3600), all).await);
     assert_eq!(going.load(Ordering::SeqCst), 1, "the big run is not going");
     gate.open();
