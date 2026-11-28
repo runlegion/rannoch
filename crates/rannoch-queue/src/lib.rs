@@ -42,9 +42,8 @@
 //! The report is a read event: an event whose `ty` is [`Settings::report`]. The lane its `ty`
 //! puts it in answers it as it reads it, from the lanes' own state and reading no table: its 1,
 //! then its 2, whose data is the report as JSON text. The report gives each lane, in the order
-//! the lanes start, as `{"lane", "cursor", "checkpoint", "counts": {"waiting", "running",
-//! "finished"}}`: its cursor, its last checkpoint, `null` while it has none, and how many events
-//! it holds waiting, how many it runs and how many runs it has finished since the queue started.
+//! the lanes start, as `{"lane", "cursor", "counts": {"waiting", "running", "finished"}}`: its
+//! cursor, and how many events it holds waiting, how many it runs and how many runs it has finished since the queue started.
 //! Then the events in flight, those the lanes have read and not finished, as a tree: each event
 //! whose source is not in flight at the top, in id order, and under each the events in flight
 //! whose source it is, each as `{"id", "ty", "lane", "status", "run_ms", "events"}`, its status

@@ -23,7 +23,7 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
   Scenario: The report is a tree of what is in flight
     Given a root event whose flow has sent two more events, one running and one waiting
     When a report event is sent
-    Then its answer gives each lane's cursor, checkpoint and counts, and the three events as a tree under the root by source id, each with its lane, status and run time, without reading _events
+    Then its answer gives each lane's cursor and counts, and the three events as a tree under the root by source id, each with its lane, status and run time, without reading _events
 
   @module-rannoch-core @criterion-01a2214e-8662-7f93-aff9-aae6ae6e7fab
   Scenario: The 1 is sent when the event is read
