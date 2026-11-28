@@ -7,10 +7,10 @@ Both paths are proven by fixtures in this repo, each built and run by a test:
 - `crates/rannoch-processor/tests/app`: a processor crate, `proc-text`, and an app that builds against it (`the_apps_build_gathers_the_signatures_a_separate_processor_crate_exports`).
 - The same workspace's `onto-pay`, an ontology crate, and `pay-app`, an app whose store holds onto-pay's table and whose flow writes a row into it (`an_apps_ontology_crate_holds_the_table_its_store_step_writes`).
 
-The app takes rannoch's crates from its git tag, one line per crate it uses:
+The app takes rannoch's crates from git, one line per crate it uses. 0.2 is on `main` and has no tag yet; the last tag, `v0.1.2`, is 0.1:
 
 ```toml
-rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.1.0" }
+rannoch-processor = { git = "https://github.com/runlegion/rannoch", branch = "main" }
 ```
 
 ## A processor crate
@@ -73,6 +73,12 @@ let processor = Processor::new(FLOWS, proc_text::actions(), conn)?;
 ```
 
 An app action named `emit` or `store` replaces the built-in step of that name.
+
+### Its settings and its clock
+
+A processor crate that needs settings reads its own section of the app's settings file, the one file the README's "The settings file" describes, with `rannoch_settings::section::<T>("<name>")`: `T` is the crate's own type, and a missing section, or one that does not read as `T`, gives `T`'s defaults. The file is loaded once for the life of the process, so the crate reads its section after the app loads it, with `rannoch_settings::load` or at `Rannoch::open`.
+
+An action that reads the time or makes an id does it through `rannoch_core::clock`: `now()`, `elapsed()` and `new_id()`, all on tokio's time. A test that freezes tokio's clock, with `#[tokio::test(start_paused = true)]`, then freezes the action's time and ids too, as every rannoch test does.
 
 ### rannoch's own step crates
 
