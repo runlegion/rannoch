@@ -1,7 +1,8 @@
 //! Issues #187's and #189's scenarios, from `tests/features/fr_rannoch_132.feature`, one test each, and one
 //! test for its two FR-RANNOCH-129 criteria: the cursor is always on, and it is the id of the
 //! last event read. Issue #194's scenarios follow, one test each: the 1 is sent when the event is
-//! read, and one for each of its four FR-RANNOCH-129 criteria. The settings and the logger are held for the life of the process, so each
+//! read, and one for each of its four FR-RANNOCH-129 criteria. Issue #188's scenario comes last:
+//! a restart resumes each lane from its last read. The settings and the logger are held for the life of the process, so each
 //! test re-runs this test binary as a child process that runs it alone with its settings file;
 //! the child records the queue's `debug` lines, which name the lane that read each event and
 //! what the lane holds. Every test runs with the clock frozen.
@@ -1075,5 +1076,73 @@ async fn every_event_has_the_event_that_added_it_as_its_source() -> Result<()> {
         "the retry's source is not the failed attempt"
     );
     assert_eq!(events.len(), 4, "{events:?}");
+    app.stop().await
+}
+
+/// An id `secs` seconds ago.
+fn ago(secs: i64) -> Uuid {
+    let at = u64::try_from(clock::now().timestamp() - secs).unwrap_or_default();
+    Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, at, 0))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_resumes_each_lane_from_its_last_read() -> Result<()> {
+    const NAME: &str = "a_restart_resumes_each_lane_from_its_last_read";
+    if !child(NAME, "[lane.items]\ntys = [12]\n")? {
+        return Ok(());
+    }
+    // Given a store with events each lane has read and events it has not: in the default lane
+    // and in lane 'items', an event two hours old whose 1 has nothing after it, as a stop leaves
+    // it, then one at 0
+    let (read_page, read_item) = (ago(7200), ago(7000));
+    let (page, item) = (ago(6800), ago(6700));
+    let seed = |conn: &mut Connection| -> Result<()> {
+        for (id, one, ty) in [(read_page, ago(7100), 30), (read_item, ago(6900), 12)] {
+            let event = _events::factory().id(id.to_string()).ty(ty);
+            event.data("\"read\"").status(0).insert(conn)?;
+            let one = _events::factory()
+                .id(one.to_string())
+                .source(id.to_string());
+            one.ty(ty).data("\"taken\"").status(1).insert(conn)?;
+        }
+        for (id, ty, data) in [(page, 30, "\"page\""), (item, 12, "\"item\"")] {
+            let event = _events::factory().id(id.to_string()).ty(ty);
+            event.data(data).status(0).insert(conn)?;
+        }
+        Ok(())
+    };
+    let record: Ran = Arc::default();
+    let (r12, r30) = (record.clone(), record.clone());
+    let flows = ByTy(HashMap::from([
+        (12, flow(move |e| note(&r12, e))),
+        (30, flow(move |e| note(&r30, e))),
+    ]));
+
+    // When rannoch opens again
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+
+    // Then each lane's cursor resumes from its last read
+    let both = || run_of(&record, "page").is_some() && run_of(&record, "item").is_some();
+    assert!(
+        until(Duration::from_secs(5), both).await,
+        "{:?}",
+        ran(&record)
+    );
+    assert_eq!(lane_of(page).as_deref(), Some("default"));
+    assert_eq!(lane_of(item).as_deref(), Some("items"));
+    assert_eq!((lane_of(read_page), lane_of(read_item)), (None, None));
+    let read = lines();
+    for (lane, last) in [("default", page), ("items", item)] {
+        let line = format!("lane {lane} read 1 events up to {last}");
+        assert!(read.iter().any(|l| l.starts_with(&line)), "{read:?}");
+    }
+
+    // and no hunt runs: two hours on, nothing more is sent or run
+    tokio::time::advance(Duration::from_hours(2)).await;
+    let path = store_of(NAME);
+    let hung = || rows(&path).is_ok_and(|rows| rows.iter().any(|r| r.3 == "\"hung\""));
+    assert!(!until(Duration::from_secs(1), hung).await, "a hunt ran");
+    assert_eq!(ran(&record).len(), 2, "{:?}", ran(&record));
     app.stop().await
 }
