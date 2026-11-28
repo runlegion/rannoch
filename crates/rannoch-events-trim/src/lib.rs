@@ -22,15 +22,12 @@
 //! no setting has trim off. An app opts in by wrapping its append in a [`Trimmed`] and putting
 //! that in rannoch's `Config` as its append, as in `Trimmed::new(Events::new(conn, signal))`.
 //! After the append it wraps commits a batch, so each 2 of the batch and its rows are durable,
-//! the `Trimmed` deletes from `_events` the event of each 2, together with its status rows: the
-//! rows whose source is the event and whose status is not 0. With it go the earlier attempts in
-//! the event's source chain, each with its status rows: back from the event through each source
-//! that has a -1, as each retry's source is the attempt before it. Each attempt is deleted when
-//! its own lane has trim on. A 2 the append did not write deletes nothing, and a chain that ends
-//! in a -1 has no 2 and is kept. An attempt's lane is the one the broker put it in, read from its
-//! row: the scheduled lane when it has a `run_at`, else the lane its `ty` is listed in, else the
-//! default lane. A delete that fails is logged, and the batch stays committed. The `Trimmed`
-//! reads the lane sections when it is built, so an app loads its settings first, with
+//! the `Trimmed` deletes from `_events` the event of each 2 whose own lane has trim on, together
+//! with its status rows: the rows whose source is the event and whose status is not 0. A 2 the
+//! append did not write deletes nothing. The event's lane is the one the broker put it in, read
+//! from its row: the scheduled lane when it has a `run_at`, else the lane its `ty` is listed in,
+//! else the default lane. A delete that fails is logged, and the batch stays committed. The `Trimmed` reads the
+//! lane sections when it is built, so an app loads its settings first, with
 //! `rannoch_settings::load`.
 
 mod queries;
@@ -124,43 +121,24 @@ impl<A> Trimmed<A> {
         lane.is_some_and(|lane| lane.events_trim)
     }
 
-    /// Deletes each event in `done` that has a 2, and the earlier attempts in its source chain,
-    /// each with its status rows when its own lane has trim on, in one write.
+    /// Deletes each event in `done` whose own lane has trim on and that has a 2, with its status
+    /// rows, in one write. The event's lane is decided by its own row's ty and `run_at`.
     fn trim(&self, done: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let mut conn = Store::connection()?;
         let tx = conn.transaction()?;
-        let has = |id: &str, status: i64| -> Result<bool, Box<dyn std::error::Error>> {
-            Ok(tx.query_row(queries::HAS, (id, status), |r| r.get(0))?)
-        };
         for id in done {
-            if !has(id, 2)? {
-                continue;
-            }
-            let mut at = Some(id.clone());
-            while let Some(id) = at.take() {
-                let attempt = {
-                    let mut select = tx.prepare_cached(queries::ATTEMPT)?;
-                    let mut rows = select.query([&id])?;
-                    match rows.next()? {
-                        Some(row) => Some((
-                            row.get::<_, u16>(0)?,
-                            row.get::<_, Option<String>>(1)?.is_some(),
-                            row.get::<_, Option<String>>(2)?,
-                        )),
-                        None => None,
+            let trims = {
+                let mut lane_of = tx.prepare_cached(queries::LANE_OF)?;
+                let mut rows = lane_of.query([id])?;
+                match rows.next()? {
+                    Some(row) => {
+                        self.trims(row.get(0)?, row.get::<_, Option<String>>(1)?.is_some())
                     }
-                };
-                let Some((ty, run_at, source)) = attempt else {
-                    break;
-                };
-                if self.trims(ty, run_at) {
-                    tx.execute(queries::DELETE, [&id])?;
+                    None => false,
                 }
-                // The attempt before it is its source, when that source failed.
-                at = match source {
-                    Some(source) if has(&source, -1)? => Some(source),
-                    _ => None,
-                };
+            };
+            if trims {
+                tx.execute(queries::TRIM_DONE, [id])?;
             }
         }
         tx.commit()?;
