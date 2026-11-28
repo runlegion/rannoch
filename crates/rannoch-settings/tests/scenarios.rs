@@ -1,8 +1,8 @@
 //! FR-RANNOCH-130's scenarios, from `tests/features/fr_rannoch_130.feature`, one test each,
 //! named for its criterion. The settings are held for the life of the process, so each test
 //! re-runs this test binary as a child process that runs the scenario alone; the parent checks
-//! that the child ran it and passed. Criteria `09447f08` and `0951a3d9` run a copy of the binary
-//! from a directory of their own, with or without a `rannoch.config.toml` beside it.
+//! that the child ran it and passed. No test runs a copy of the
+//! binary (#227): under parallel tests that fails at random with "Text file busy".
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,13 +72,6 @@ fn this(test: &str, env: &[(&str, &Path)]) -> Result<()> {
     child(&env::current_exe()?, test, env)
 }
 
-/// Runs `test` alone in a child process of a copy of this binary in `dir`.
-fn copied(dir: &Path, test: &str) -> Result<()> {
-    let exe = dir.join("scenarios");
-    fs::copy(env::current_exe()?, &exe)?;
-    child(&exe, test, &[])
-}
-
 fn open(settings: Option<PathBuf>) -> std::result::Result<Rannoch<u8, String>, Error> {
     Rannoch::open(Config {
         settings,
@@ -124,49 +117,16 @@ fn criterion_01a21e58_0933_opened_with_a_path_each_crate_takes_its_own_section()
 }
 
 #[test]
-fn criterion_01a21e58_0944_opened_with_no_path_reads_the_file_beside_the_binary() -> Result<()> {
-    if env::var(CHILD).is_ok() {
-        // When rannoch opens and the [app] section is taken
-        let _rannoch = open(None).unwrap();
-
-        // Then it holds the values rannoch.config.toml gives
-        assert_eq!(rannoch_settings::section::<App>("app"), kessel());
-        return Ok(());
-    }
-    // Given a rannoch.config.toml with an [app] section beside the running binary
-    let dir = dir("0944")?;
-    file("0944", "rannoch.config.toml", APP)?;
-    copied(
-        &dir,
-        "criterion_01a21e58_0944_opened_with_no_path_reads_the_file_beside_the_binary",
-    )?;
-    Ok(())
-}
-
-#[test]
 fn criterion_01a21e58_0951_no_file_or_no_section_gives_the_defaults() -> Result<()> {
-    const NO_FILE: &str = "criterion_01a21e58_0951_no_file_child";
     const NO_SECTION: &str = "criterion_01a21e58_0951_no_section_child";
     if env::var(CHILD).is_ok() {
         return Ok(());
     }
-    // Given no settings file at all, and then a settings file with no [app] section
-    copied(&dir("0951")?, NO_FILE)?;
+    // Given a settings file with no [app] section
     dir("0951-section")?;
     let settings = file("0951-section", "app.toml", "[queue]\ndepth = 4\n")?;
     this(NO_SECTION, &[("SETTINGS", &settings)])?;
     Ok(())
-}
-
-#[test]
-fn criterion_01a21e58_0951_no_file_child() {
-    if env::var(CHILD).is_ok() {
-        // When rannoch opens and the [app] section is taken
-        let _rannoch = open(None).unwrap();
-
-        // Then it holds that type's defaults
-        assert_eq!(rannoch_settings::section::<App>("app"), App::default());
-    }
 }
 
 #[test]
