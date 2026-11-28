@@ -643,7 +643,7 @@ async fn the_report_is_a_tree_of_what_is_in_flight() -> Result<()> {
     assert!(until(Duration::from_secs(5), || answer_in(&conn).is_some()).await);
     let (report, answer) = answer_in(&conn).ok_or("no answer")?;
 
-    // Then its answer gives each lane's cursor, checkpoint and counts
+    // Then its answer gives each lane's cursor and counts
     let lane = |name: &str| {
         answer["lanes"]
             .as_array()
@@ -658,7 +658,7 @@ async fn the_report_is_a_tree_of_what_is_in_flight() -> Result<()> {
     assert_eq!(lane("items")["counts"], counts(1, 1), "{answer}");
     assert_eq!(lane("scheduled")["counts"], counts(0, 0), "{answer}");
     for name in ["default", "items", "scheduled"] {
-        assert!(lane(name)["checkpoint"].is_null(), "{answer}");
+        assert!(lane(name).get("checkpoint").is_none(), "{answer}");
     }
 
     // and the three events as a tree under the root by source id, each with its lane, status

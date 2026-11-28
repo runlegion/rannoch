@@ -26,8 +26,6 @@ struct State {
 struct Lane {
     name: String,
     cursor: String,
-    /// The lane's last checkpoint, once one is written.
-    checkpoint: Option<Uuid>,
     /// The runs the lane has finished since the queue started.
     finished: u64,
 }
@@ -52,7 +50,6 @@ struct Answer<'a> {
 struct LaneAnswer<'a> {
     lane: &'a str,
     cursor: &'a str,
-    checkpoint: Option<String>,
     counts: Counts,
 }
 
@@ -85,7 +82,6 @@ impl Board {
         state.lanes.push(Lane {
             name: name.to_owned(),
             cursor: cursor.to_owned(),
-            checkpoint: None,
             finished: 0,
         });
         state.lanes.len() - 1
@@ -126,7 +122,7 @@ impl Board {
         }
     }
 
-    /// The report, as JSON: per lane its cursor, last checkpoint and counts, and the events in
+    /// The report, as JSON: per lane its cursor and counts, and the events in
     /// flight as a tree under their sources, each with its lane, status and run time.
     pub(crate) fn answer(&self) -> String {
         let state = self.state();
@@ -145,7 +141,6 @@ impl Board {
             LaneAnswer {
                 lane: &lane.name,
                 cursor: &lane.cursor,
-                checkpoint: lane.checkpoint.map(|id| id.to_string()),
                 counts,
             }
         });
