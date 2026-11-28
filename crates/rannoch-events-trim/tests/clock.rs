@@ -55,6 +55,6 @@ async fn clock_c2() {
         );
         tests += text.matches(frozen.as_str()).count();
     }
-    // The one in scenarios.rs, the one in fr_rannoch_132.rs, the two in scheduled.rs, two here.
-    assert_eq!(tests, 6);
+    // The one in scenarios.rs, the one in fr_rannoch_132.rs, the four in trimmed.rs, two here.
+    assert_eq!(tests, 8);
 }
