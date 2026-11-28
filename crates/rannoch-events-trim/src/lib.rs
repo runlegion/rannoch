@@ -22,11 +22,11 @@
 //! no setting has trim off. An app opts in by wrapping its append in a [`Trimmed`] and putting
 //! that in rannoch's `Config` as its append, as in `Trimmed::new(Events::new(conn, signal))`.
 //! After the append it wraps commits a batch, so each 2 of the batch and its rows are durable,
-//! the `Trimmed` deletes from `_events` the event of each 2 whose lane has trim on, together with
-//! its status rows: the rows whose source is the event and whose status is not 0. A 2 the append
-//! did not write deletes nothing. An event's lane is the one the broker puts it in: the
-//! scheduled lane when it has a `run_at`, else the lane its `ty` is listed in, else the default
-//! lane. A delete that fails is logged, and the batch stays committed. The `Trimmed` reads the
+//! the `Trimmed` deletes from `_events` the event of each 2 whose own lane has trim on, together
+//! with its status rows: the rows whose source is the event and whose status is not 0. A 2 the
+//! append did not write deletes nothing. The event's lane is the one the broker put it in, read
+//! from its row: the scheduled lane when it has a `run_at`, else the lane its `ty` is listed in,
+//! else the default lane. A delete that fails is logged, and the batch stays committed. The `Trimmed` reads the
 //! lane sections when it is built, so an app loads its settings first, with
 //! `rannoch_settings::load`.
 
@@ -102,18 +102,17 @@ pub struct Trimmed<A> {
 }
 
 impl<A> Trimmed<A> {
-    /// `append`, with the event of each 2 it commits deleted, with its status rows, when the 2's
-    /// lane sets `events_trim = true`.
+    /// `append`, with the event of each 2 it commits deleted, with its status rows, when the
+    /// event's own lane sets `events_trim = true`.
     #[must_use]
     pub fn new(append: A) -> Self {
         let lanes = rannoch_settings::section("lane");
         Self { append, lanes }
     }
 
-    /// Whether `event`'s lane has trim on.
-    fn trims<T: Copy + Into<u16>, D>(&self, event: &Event<T, D>) -> bool {
-        let ty: u16 = event.ty.into();
-        let lane = if event.run_at.is_some() {
+    /// Whether the lane of an event of ty `ty`, with or without a `run_at`, has trim on.
+    fn trims(&self, ty: u16, run_at: bool) -> bool {
+        let lane = if run_at {
             self.lanes.get("scheduled")
         } else {
             let listed = self.lanes.values().find(|lane| lane.tys.contains(&ty));
@@ -122,12 +121,25 @@ impl<A> Trimmed<A> {
         lane.is_some_and(|lane| lane.events_trim)
     }
 
-    /// Deletes each event in `done` that has a 2, with its status rows, in one write.
-    fn trim(done: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    /// Deletes each event in `done` whose own lane has trim on and that has a 2, with its status
+    /// rows, in one write. The event's lane is decided by its own row's ty and `run_at`.
+    fn trim(&self, done: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let mut conn = Store::connection()?;
         let tx = conn.transaction()?;
         for id in done {
-            tx.execute(queries::TRIM_DONE, [id])?;
+            let trims = {
+                let mut lane_of = tx.prepare_cached(queries::LANE_OF)?;
+                let mut rows = lane_of.query([id])?;
+                match rows.next()? {
+                    Some(row) => {
+                        self.trims(row.get(0)?, row.get::<_, Option<String>>(1)?.is_some())
+                    }
+                    None => false,
+                }
+            };
+            if trims {
+                tx.execute(queries::TRIM_DONE, [id])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -137,13 +149,15 @@ impl<A> Trimmed<A> {
 impl<T: Copy + Into<u16>, D, A: Append<T, D>> Append<T, D> for Trimmed<A> {
     fn append(&self, batch: &[Event<T, D>]) -> Result<Vec<Event<T, D>>, Error> {
         let replies = self.append.append(batch)?;
+        if !self.lanes.values().any(|lane| lane.events_trim) {
+            return Ok(replies);
+        }
         let twos = batch.iter().filter(|e| e.status == Status::Processed);
         let done: Vec<String> = twos
-            .filter(|e| self.trims(e))
             .filter_map(|e| e.source.map(|s| s.to_string()))
             .collect();
         if !done.is_empty()
-            && let Err(e) = Self::trim(&done)
+            && let Err(e) = self.trim(&done)
         {
             log::error!("trim could not delete {} trimmed events: {e}", done.len());
         }
