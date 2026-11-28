@@ -3,8 +3,7 @@
 //! lane's events at status 0 from `_events` after the last id it read, sends a status 1 for
 //! each, and hands each to its processor with the lane's workers. Processors send their own
 //! results; the queue sends only the 1s, a retry when a run fails while its chain has attempts
-//! left, the hunt's resend of an event whose 1 has had nothing after it for `window`, and a -1
-//! for each failure it meets about an event, whose data names the reason, such as "no processor"
+//! left, and a -1 for each failure it meets about an event, whose data names the reason, such as "no processor"
 //! for an event whose `ty` has no flow.
 //!
 //! # Lanes and their cursors
@@ -61,26 +60,12 @@
 //! gets [`Settings::attempts`] runs in all, the first included; when the last one fails, the
 //! queue sends nothing more.
 //!
-//! # The hunt
-//!
-//! The hunt first runs one [`Settings::hunt`] after the queue starts, then every `hunt`. It looks
-//! for the 1s whose event has no 2 or -1. For each 1 older than [`Settings::window`] with nothing
-//! after it anywhere in its event's tree, it sends a resend: a new event at 0 whose source is the
-//! stalled event and whose data is `"hung"`. It leaves every 1 accepted since the queue started,
-//! however long its run has run or waited: only the queue sends 1s and one process runs over the
-//! store, so such a 1 is the running queue's own, its run going, waiting its turn, or with its
-//! result not yet handed over. The 1s a crash left are from before the start.
-//!
-//! From a resend the queue walks back to the stalled event, without counting a failed attempt, so
-//! the processor is handed the stalled event's root and runs the flow on that root's data.
-//!
 //! # Failures
 //!
 //! A failure the queue meets about an event becomes a -1 about that event, whose data names the
 //! reason:
 //!
-//! - a due event, or a stalled one the hunt would resend, whose `ty` is not the app's `T`, as
-//!   when the app's enum changes: `ty <ty> is not the app's`;
+//! - a due event whose `ty` is not the app's `T`, as when the app's enum changes: `ty <ty> is not the app's`;
 //! - a run that panics, with no retry: `the run panicked: <message>`;
 //! - a failed run whose retry's `run_at` is past what a time can hold, with no retry: `its retry's
 //!   wait overflows`.
@@ -88,14 +73,13 @@
 //! A row rannoch never writes is passed over with a log line at `error`, and no -1: one whose id,
 //! source or `run_at` does not parse, a 1 whose id is not a `UUIDv7`, and a retry whose source is
 //! not in `_events`. A read that fails in the store is logged at `error` and read again after
-//! [`Settings::first_wait`], never binned: a lane's events and an event's chain; when the hunt
-//! cannot read the 1s or an event's tree, it runs again after `first_wait`.
+//! [`Settings::first_wait`], never binned: a lane's events and an event's chain.
 //!
 //! # Settings
 //!
 //! [`Queue::start`] takes the `[queue]` section of the app's settings file through
-//! rannoch-settings. Each of its keys is optional: `attempts`, `first_wait_ms`, `window_ms` and
-//! `hunt_ms` replace the [`Settings`] passed in. A key absent, or no section, leaves the value
+//! rannoch-settings. Each of its keys is optional: `attempts` and `first_wait_ms` replace the
+//! [`Settings`] passed in. A key absent, or no section, leaves the value
 //! passed in; a section that does not read as these keys is taken as none. Each lane's
 //! `memory_limit_bytes` and `workers` come from its `[lane.<name>]` section, through
 //! rannoch-core.
@@ -284,7 +268,6 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use rannoch_core::{Error, Event, Sender, Status, clock};
 use rusqlite::{Connection, Params, params};
 use serde::Deserialize;
@@ -311,25 +294,17 @@ pub struct Settings {
     pub attempts: u32,
     /// The backoff's first wait; each later wait doubles it.
     pub first_wait: Duration,
-    /// How old a 1 with nothing after it must be before the hunt sends a resend for its event,
-    /// when the 1 is from before the queue started, as a crash leaves it; 20 minutes by default.
-    pub window: Duration,
-    /// How often the hunt runs; one hour by default.
-    pub hunt: Duration,
     /// The `ty` of the app's report events, which the queue answers itself; none by default.
     pub report: Option<u16>,
 }
 
 impl Settings {
-    /// The settings with `first_wait`, and the defaults for the rest: 10 attempts, a 20-minute
-    /// window and a hunt every hour.
+    /// The settings with `first_wait`, and the defaults for the rest: 10 attempts.
     #[must_use]
     pub fn new(first_wait: Duration) -> Self {
         Self {
             attempts: 10,
             first_wait,
-            window: Duration::from_mins(20),
-            hunt: Duration::from_hours(1),
             report: None,
         }
     }
@@ -341,8 +316,6 @@ impl Settings {
 struct Section {
     attempts: Option<u32>,
     first_wait_ms: Option<u64>,
-    window_ms: Option<u64>,
-    hunt_ms: Option<u64>,
 }
 
 impl Section {
@@ -352,8 +325,6 @@ impl Section {
         Settings {
             attempts: self.attempts.unwrap_or(settings.attempts),
             first_wait: ms(self.first_wait_ms, settings.first_wait),
-            window: ms(self.window_ms, settings.window),
-            hunt: ms(self.hunt_ms, settings.hunt),
             report: settings.report,
         }
     }
@@ -453,12 +424,9 @@ impl Queue {
     }
 }
 
-/// The data of the hunt's resend, by which [`root`] knows it.
-const HUNG: &str = "hung";
-
-/// The queue's task: one dispatcher for each lane the settings give, each woken by every signal,
-/// and the hunt. Once the signal closes, it closes each dispatcher's wake and waits for them;
-/// whether none panicked.
+/// The queue's task: one dispatcher for each lane the settings give, each woken by every signal.
+/// Once the signal closes, it closes each dispatcher's wake and waits for them; whether none
+/// panicked.
 async fn run<T, D>(
     conn: Connection,
     mut signal: UnboundedReceiver<()>,
@@ -470,12 +438,9 @@ where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
     D: From<String> + Send + 'static,
 {
-    // Every 1 accepted from this millisecond on is this queue's own, so the hunt leaves it.
-    let started = clock::now().timestamp_millis();
-    let conn = Arc::new(Mutex::new(conn));
     let ctx = lane::Context {
-        conn: Arc::clone(&conn),
-        sender: sender.clone(),
+        conn: Arc::new(Mutex::new(conn)),
+        sender,
         flows,
         settings,
         waiting: Arc::new(watch::channel(0).0),
@@ -490,26 +455,9 @@ where
         dispatchers.push(tokio::spawn(dispatch));
     }
     drop(ctx);
-    let mut next_hunt = clock::elapsed() + settings.hunt;
-    loop {
-        let wait = next_hunt.saturating_duration_since(clock::elapsed());
-        match tokio::time::timeout(wait, signal.recv()).await {
-            Ok(Some(())) => {
-                for wake in &wakes {
-                    let _ = wake.send(());
-                }
-            }
-            Ok(None) => break,
-            Err(_) => {
-                // A hunt the store could not read for runs again after `first_wait`.
-                let read_all = hunt(&lock(&conn), &sender, settings.window, started);
-                let every = if read_all {
-                    settings.hunt
-                } else {
-                    settings.first_wait
-                };
-                next_hunt = clock::elapsed() + every;
-            }
+    while signal.recv().await.is_some() {
+        for wake in &wakes {
+            let _ = wake.send(());
         }
     }
     drop(wakes);
@@ -520,7 +468,7 @@ where
     returned
 }
 
-/// The queue's connection, held by one lane or the hunt at a time.
+/// The queue's connection, held by one lane at a time.
 fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
     conn.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -594,106 +542,6 @@ fn backoff(settings: Settings, before: u32) -> Option<Duration> {
     )
 }
 
-/// The hunt: sends again, as a retry with that event as its source, each event whose 1 is
-/// older than `window` and from before `started`, the millisecond the queue started, with nothing
-/// after it in the event's tree, as a crash leaves it; such an event whose `ty` is not the app's
-/// gets a -1 saying so. Whether it read all it needed: `false` when the store could not read the
-/// 1s or an event's tree.
-fn hunt<T, D>(conn: &Connection, sender: &Sender<T, D>, window: Duration, started: i64) -> bool
-where
-    T: TryFrom<u16> + PartialEq,
-    D: From<String>,
-{
-    let ones = match ones_without_result(conn) {
-        Ok(ones) => ones,
-        Err(err) => {
-            log::error!("the hunt could not read the 1s: {err}");
-            return false;
-        }
-    };
-    let mut read_all = true;
-    for (one, event, ty) in ones {
-        let ours = taken_at(one).is_none_or(|at| at.timestamp_millis() >= started);
-        if ours || !older_than(one, window, clock::now()) {
-            continue;
-        }
-        match after(conn, event, one) {
-            Ok(false) => {}
-            Ok(true) => continue,
-            Err(err) => {
-                log::error!("the hunt could not read the tree of {event}: {err}");
-                read_all = false;
-                continue;
-            }
-        }
-        let Ok(ty) = T::try_from(ty) else {
-            not_the_apps(conn, event, ty);
-            continue;
-        };
-        let retry = Event {
-            id: Uuid::nil(),
-            source: Some(event),
-            ty,
-            data: D::from(HUNG.to_owned()),
-            run_at: None,
-            status: Status::Added,
-        };
-        if sender.send(retry).is_err() {
-            log::error!("the hunt could not send {event} again: rannoch is closed");
-        }
-    }
-    read_all
-}
-
-/// The 1s whose event has no 2 or -1 yet: the 1's id, its event's id and the event's `ty`. A 1
-/// whose id is not a `UUIDv7`, or whose source is not a UUID, rannoch never writes: it is passed
-/// over with a log line.
-fn ones_without_result(conn: &Connection) -> rusqlite::Result<Vec<(Uuid, Uuid, u16)>> {
-    let mut select = conn.prepare_cached(queries::ONES)?;
-    let rows = select.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, u16>(2)?,
-        ))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (one, event, ty) = row?;
-        match (one.parse::<Uuid>(), event.parse()) {
-            (Ok(one), Ok(event)) if one.get_version_num() == 7 => out.push((one, event, ty)),
-            _ => log::error!("the hunt passed over the 1 {one} of {event}: not a UUIDv7 of a UUID"),
-        }
-    }
-    Ok(out)
-}
-
-/// Whether the row `id` was accepted at least `window` before `now`.
-fn older_than(id: Uuid, window: Duration, now: DateTime<Utc>) -> bool {
-    let Ok(window) = chrono::TimeDelta::from_std(window) else {
-        return false;
-    };
-    taken_at(id).is_some_and(|at| at <= now - window)
-}
-
-/// When a row was accepted: its `UUIDv7` id's time.
-fn taken_at(id: Uuid) -> Option<DateTime<Utc>> {
-    let (secs, nanos) = id.get_timestamp()?.to_unix();
-    DateTime::from_timestamp(i64::try_from(secs).ok()?, nanos)
-}
-
-/// Whether anything follows the 1 `one` in `event`'s tree.
-fn after(conn: &Connection, event: Uuid, one: Uuid) -> rusqlite::Result<bool> {
-    let mut select = conn.prepare_cached(queries::TREE)?;
-    let ids = select.query_map([event.to_string()], |r| r.get::<_, String>(0))?;
-    for id in ids {
-        if id?.as_str() > one.to_string().as_str() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Sends a status event about `source`, with `message` as its data; whether it was accepted.
 fn send<T: PartialEq, D: From<String>>(
     sender: &Sender<T, D>,
@@ -729,8 +577,7 @@ fn not_the_apps(conn: &Connection, source: Uuid, ty: u16) {
 }
 
 /// The root whose data every flow uses, and how many failed attempts are behind `row` in its
-/// chain: back from `row` through each source that has a -1, one failed attempt each, and from
-/// each hunt's resend to the event it resends. `None`, logged, when the walk reaches a source not
+/// chain: back from `row` through each source that has a -1, one failed attempt each. `None`, logged, when the walk reaches a source not
 /// in `_events`, which rannoch never writes.
 fn root(conn: &Connection, row: Row) -> rusqlite::Result<Option<(Row, u32)>> {
     let id = row.id;
@@ -738,9 +585,7 @@ fn root(conn: &Connection, row: Row) -> rusqlite::Result<Option<(Row, u32)>> {
     let mut before = 0_u32;
     while let Some(source) = at.source {
         let failed: bool = conn.query_row(queries::FAILED, [source.to_string()], |r| r.get(0))?;
-        // The append writes the resend's data as a JSON string.
-        let resend = at.data.strip_prefix('"').and_then(|d| d.strip_suffix('"')) == Some(HUNG);
-        if !failed && !resend {
+        if !failed {
             break;
         }
         let Some(earlier) = read(conn, queries::EVENT, [source.to_string()])?.pop() else {
@@ -810,7 +655,6 @@ fn status_of(stored: i64) -> Option<Status> {
 mod tests {
     use super::{queries, read, root};
     use rannoch_core::forgr::_events;
-    use uuid::Uuid;
 
     /// A row from the app's forgr factory, its id a millisecond after the last one's, so ids
     /// keep their order whatever another test's frozen clock reads.
@@ -841,67 +685,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_row_is_old_once_the_window_has_passed_since_it_was_accepted() {
-        let now = rannoch_core::clock::now();
-        let at = |ago: i64| {
-            let t = now - chrono::TimeDelta::seconds(ago);
-            let secs = u64::try_from(t.timestamp()).unwrap();
-            Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, secs, 0))
-        };
-        let window = std::time::Duration::from_secs(20);
-
-        assert!(super::older_than(at(30), window, now));
-        assert!(!super::older_than(at(10), window, now));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn something_after_a_1_anywhere_in_the_tree_counts() {
-        let store = rannoch_core::forgr::empty_store();
-        let hung = put(&store, None, "{}", 0).await;
-        let one = put(&store, Some(&hung), "\"taken\"", 1).await;
-        let hung_id: Uuid = hung.parse().unwrap();
-        let one_id: Uuid = one.parse().unwrap();
-
-        assert!(!super::after(&store, hung_id, one_id).unwrap());
-
-        let failed = put(&store, None, "{}", 0).await;
-        let failed_one = put(&store, Some(&failed), "\"taken\"", 1).await;
-        let retry = put(&store, Some(&failed), "\"failed\"", 0).await;
-        put(&store, Some(&retry), "\"taken\"", 1).await;
-        let failed_id: Uuid = failed.parse().unwrap();
-
-        assert!(super::after(&store, failed_id, failed_one.parse().unwrap()).unwrap());
-        // Only a grandchild comes after this 1, so only the walk down the tree finds it.
-        let deep = put(&store, None, "{}", 0).await;
-        let child = put(&store, Some(&deep), "{}", 0).await;
-        let deep_one = put(&store, Some(&deep), "\"taken\"", 1).await;
-        put(&store, Some(&child), "\"later\"", 0).await;
-        let deep_id: Uuid = deep.parse().unwrap();
-        assert!(super::after(&store, deep_id, deep_one.parse().unwrap()).unwrap());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_hunt_reads_only_the_1s_whose_event_has_no_result() {
-        let store = rannoch_core::forgr::empty_store();
-        let hung = put(&store, None, "{}", 0).await;
-        let hung_one = put(&store, Some(&hung), "\"taken\"", 1).await;
-        let done = put(&store, None, "{}", 0).await;
-        put(&store, Some(&done), "\"taken\"", 1).await;
-        put(&store, Some(&done), "\"made\"", 2).await;
-        let failed = put(&store, None, "{}", 0).await;
-        put(&store, Some(&failed), "\"taken\"", 1).await;
-        put(&store, Some(&failed), "\"failed\"", -1).await;
-
-        let ones: Vec<String> = super::ones_without_result(&store)
-            .unwrap()
-            .into_iter()
-            .map(|(one, event, _)| format!("{one} {event}"))
-            .collect();
-
-        assert_eq!(ones, [format!("{hung_one} {hung}")]);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn the_backoff_doubles_and_stops_at_the_attempts_setting() {
         let settings = super::Settings {
             attempts: 3,
@@ -927,8 +710,6 @@ mod tests {
 
         assert_eq!(settings.attempts, 2);
         assert_eq!(settings.first_wait, given.first_wait);
-        assert_eq!(settings.window, given.window);
-        assert_eq!(settings.hunt, given.hunt);
 
         let settings = super::Section::default().apply(given);
         assert_eq!(settings.attempts, given.attempts);

@@ -31,6 +31,12 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
     When its dispatcher reads the first to process it
     Then only the first has a 1, and the others have none until each is read
 
+  @module-rannoch-core @criterion-01a2213c-d71c-7f33-8a94-5ef49deb402f
+  Scenario: A restart resumes each lane from its last read
+    Given a store with events each lane has read and events it has not
+    When rannoch opens again
+    Then each lane's cursor resumes from its last read, and no hunt runs
+
   # Hand-written for FR-RANNOCH-129's criteria (#194).
 
   @module-rannoch-queue @criterion-01a21e2b-b8d8-7660-9d83-1dd1af0972c2
