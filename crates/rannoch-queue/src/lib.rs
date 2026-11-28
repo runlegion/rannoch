@@ -36,6 +36,19 @@
 //! other event, save one: the -1 for an event whose `ty` is not the app's `T`, which
 //! `Sender::send` cannot take, the queue writes to `_events` itself.
 //!
+//! # The report
+//!
+//! The report is a read event: an event whose `ty` is [`Settings::report`]. The lane its `ty`
+//! puts it in answers it as it reads it, from the lanes' own state and reading no table: its 1,
+//! then its 2, whose data is the report as JSON text. The report gives each lane, in the order
+//! the lanes start, as `{"lane", "cursor", "checkpoint", "counts": {"waiting", "running",
+//! "finished"}}`: its cursor, its last checkpoint, `null` while it has none, and how many events
+//! it holds waiting, how many it runs and how many runs it has finished since the queue started.
+//! Then the events in flight, those the lanes have read and not finished, as a tree: each event
+//! whose source is not in flight at the top, in id order, and under each the events in flight
+//! whose source it is, each as `{"id", "ty", "lane", "status", "run_ms", "events"}`, its status
+//! `"waiting"` or `"running"` and `run_ms` how long it has run, 0 while it waits.
+//!
 //! # Retries
 //!
 //! A [`Processor`] is handed the event it runs and that event's root, the chain's first event:
@@ -127,6 +140,7 @@
 //! #[derive(Debug, Clone, Copy, PartialEq)]
 //! enum Ty {
 //!     Page = 1,
+//!     Report = 2,
 //! }
 //!
 //! impl From<Ty> for u16 {
@@ -140,6 +154,7 @@
 //!     fn try_from(n: u16) -> Result<Self, u16> {
 //!         match n {
 //!             1 => Ok(Ty::Page),
+//!             2 => Ok(Ty::Report),
 //!             other => Err(other),
 //!         }
 //!     }
@@ -211,8 +226,11 @@
 //!         ..Config::default()
 //!     })?;
 //!
-//!     // 7. The queue.
-//!     let settings = Settings::new(Duration::from_millis(100));
+//!     // 7. The queue, answering the app's report events.
+//!     let settings = Settings {
+//!         report: Some(u16::from(Ty::Report)),
+//!         ..Settings::new(Duration::from_millis(100))
+//!     };
 //!     let queue = Queue::start(for_queue, wake, rannoch.sender(), flows, settings);
 //!
 //!     // A producer sends a page.
@@ -224,16 +242,27 @@
 //!         run_at: None,
 //!         status: Status::Added,
 //!     };
-//!     rannoch.sender().send(page)?;
+//!     rannoch.sender().send(page.clone())?;
 //!
-//!     // The page, the queue's 1 and the flow's 2 are each written at a hand-over.
-//!     let written = [(Status::Added, 1), (Status::InProgress, 1), (Status::Processed, 1)];
+//!     // The app sends report events until the report's answer, the 2 about the last one, says
+//!     // the default lane has finished the page's run. The append writes the answer's JSON text
+//!     // as a JSON string.
+//!     let report = Event { ty: Ty::Report, data: String::new(), ..page };
+//!     let answers = "SELECT data FROM _events WHERE ty = 2 AND status = 2 ORDER BY id DESC";
 //!     let start = elapsed();
-//!     while rannoch_queue::report(&reads)? != written {
+//!     loop {
+//!         rannoch.sender().send(report.clone())?;
+//!         tokio::time::sleep(Duration::from_millis(50)).await;
+//!         let mut select = reads.prepare(answers)?;
+//!         if let Some(text) = select.query_map([], |r| r.get::<_, String>(0))?.next() {
+//!             let answer: serde_json::Value = serde_json::from_str(&serde_json::from_str::<String>(&text?)?)?;
+//!             if answer["lanes"][0]["counts"]["finished"] == 1 {
+//!                 break;
+//!             }
+//!         }
 //!         if start.elapsed() > Duration::from_secs(10) {
 //!             return Err("the page was not processed".into());
 //!         }
-//!         tokio::time::sleep(Duration::from_millis(20)).await;
 //!     }
 //!
 //!     // Shutdown drops the append, and with it the signal sender, so the queue stops. Both
@@ -249,6 +278,7 @@
 
 mod lane;
 mod queries;
+mod report;
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -286,6 +316,8 @@ pub struct Settings {
     pub window: Duration,
     /// How often the hunt runs; one hour by default.
     pub hunt: Duration,
+    /// The `ty` of the app's report events, which the queue answers itself; none by default.
+    pub report: Option<u16>,
 }
 
 impl Settings {
@@ -298,6 +330,7 @@ impl Settings {
             first_wait,
             window: Duration::from_mins(20),
             hunt: Duration::from_hours(1),
+            report: None,
         }
     }
 }
@@ -321,6 +354,7 @@ impl Section {
             first_wait: ms(self.first_wait_ms, settings.first_wait),
             window: ms(self.window_ms, settings.window),
             hunt: ms(self.hunt_ms, settings.hunt),
+            report: settings.report,
         }
     }
 }
@@ -445,12 +479,15 @@ where
         flows,
         settings,
         waiting: Arc::new(watch::channel(0).0),
+        board: Arc::default(),
     };
     let (mut wakes, mut dispatchers) = (Vec::new(), Vec::new());
     for lane in lane::lanes(rannoch_core::lane_settings()) {
         let (wake, woken) = mpsc::unbounded_channel();
         wakes.push(wake);
-        dispatchers.push(tokio::spawn(lane::dispatch(lane, ctx.clone(), woken)));
+        let place = ctx.board.lane(&lane.name, &Uuid::nil().to_string());
+        let dispatch = lane::dispatch(lane, place, ctx.clone(), woken);
+        dispatchers.push(tokio::spawn(dispatch));
     }
     drop(ctx);
     let mut next_hunt = clock::elapsed() + settings.hunt;
@@ -655,29 +692,6 @@ fn after(conn: &Connection, event: Uuid, one: Uuid) -> rusqlite::Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// The queue's report: the number of `_events` rows at each status, in status order, over the
-/// app's store connection `conn`. Only the statuses that have rows appear.
-///
-/// # Errors
-///
-/// The store's error when the count cannot be read.
-pub fn report(conn: &Connection) -> rusqlite::Result<Vec<(Status, u64)>> {
-    let mut select = conn.prepare_cached(queries::REPORT)?;
-    let rows = select.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (status, count) = row?;
-        if let (Some(status), Ok(count)) = (status_of(status), u64::try_from(count)) {
-            out.push((status, count));
-        } else {
-            log::error!(
-                "the report skipped a row it could not read: status {status}, count {count}"
-            );
-        }
-    }
-    Ok(out)
 }
 
 /// Sends a status event about `source`, with `message` as its data; whether it was accepted.

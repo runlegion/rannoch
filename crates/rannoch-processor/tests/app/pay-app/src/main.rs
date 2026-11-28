@@ -49,7 +49,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         append: Some(Arc::new(append)),
         ..Config::default()
     })?;
-    let settings = Settings::new(Duration::from_millis(100));
+    // The queue answers the app's report events, of ty 99.
+    let settings = Settings {
+        report: Some(99),
+        ..Settings::new(Duration::from_millis(100))
+    };
     let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), processor, settings);
 
     let payment = Event {
@@ -60,16 +64,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
         run_at: None,
         status: Status::Added,
     };
-    rannoch.sender().send(payment)?;
+    rannoch.sender().send(payment.clone())?;
+    // The app sends report events until the answer, the 2 about the last one, says the default
+    // lane has finished the payment's run. The append writes the answer's JSON text as a JSON
+    // string.
+    let report = Event {
+        ty: 99,
+        data: Value::Null,
+        ..payment
+    };
+    let answers = "SELECT data FROM _events WHERE ty = 99 AND status = 2 ORDER BY id DESC";
     let (reads, start) = (ready(&path)?, clock::elapsed());
-    while !rannoch_queue::report(&reads)?
-        .iter()
-        .any(|(status, _)| *status == Status::Processed)
-    {
+    loop {
+        rannoch.sender().send(report.clone())?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut select = reads.prepare(answers)?;
+        if let Some(text) = select.query_map([], |r| r.get::<_, String>(0))?.next() {
+            let answer: Value = serde_json::from_str(&serde_json::from_str::<String>(&text?)?)?;
+            if answer["lanes"][0]["counts"]["finished"] == 1 {
+                break;
+            }
+        }
         if start.elapsed() > Duration::from_secs(10) {
             return Err("the payment has no 2".into());
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // Shutdown and join block, so they run through spawn_blocking.
     tokio::task::spawn_blocking(move || rannoch.shutdown()).await?;
