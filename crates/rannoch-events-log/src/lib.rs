@@ -9,7 +9,13 @@
 //! The `[events-log]` section of the app's settings may set `path`; when it does, that path
 //! replaces the one passed to [`Log::new`]. The log reads its section when it is built, so an app
 //! that sets it loads its settings first, with `rannoch_settings::load`.
+//!
+//! Each lane turns the log on or off with `events_log` in its `[lane.<name>]` section: the log
+//! writes none of the events of a lane with `events_log = false`. A lane with no setting keeps the
+//! log on. An event's lane is the one the broker puts it in: the scheduled lane when it has a
+//! `run_at`, else the lane its `ty` is listed in, else the default lane.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -26,33 +32,71 @@ struct Settings {
     path: Option<PathBuf>,
 }
 
+/// What the log reads of one `[lane.<name>]` section of the app's settings.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct Lane {
+    /// The `ty` values whose events go to the lane.
+    tys: Vec<u16>,
+    /// Whether the lane's events are written to the log: on by default.
+    events_log: bool,
+}
+
+impl Default for Lane {
+    fn default() -> Self {
+        Self {
+            tys: Vec::new(),
+            events_log: true,
+        }
+    }
+}
+
 /// The app's append, with each event of each batch it commits also written to the file at its
 /// path.
 #[derive(Debug)]
 pub struct Log<A> {
     append: A,
     path: PathBuf,
+    /// The `[lane.<name>]` sections, by name.
+    lanes: BTreeMap<String, Lane>,
 }
 
 impl<A> Log<A> {
     /// `append`, with each event of each batch it commits written to the file at `path`, which
     /// is created when it is not there. The `[events-log]` section's `path`, when set, replaces
-    /// `path`.
+    /// `path`. The events of a lane whose section sets `events_log = false` are not written.
     #[must_use]
     pub fn new(append: A, path: PathBuf) -> Self {
         let path = rannoch_settings::section::<Settings>("events-log")
             .path
             .unwrap_or(path);
-        Self { append, path }
+        let lanes = rannoch_settings::section("lane");
+        Self {
+            append,
+            path,
+            lanes,
+        }
     }
 
-    /// Writes each event of `batch` to the file as one JSON line.
+    /// Whether `event`'s lane writes it to the log.
+    fn logs<T: Copy + Into<u16>, D>(&self, event: &Event<T, D>) -> bool {
+        let ty: u16 = event.ty.into();
+        let lane = if event.run_at.is_some() {
+            self.lanes.get("scheduled")
+        } else {
+            let listed = self.lanes.values().find(|lane| lane.tys.contains(&ty));
+            listed.or_else(|| self.lanes.get("default"))
+        };
+        lane.is_none_or(|lane| lane.events_log)
+    }
+
+    /// Writes each event of `batch` whose lane logs it to the file as one JSON line.
     fn write<T: Copy + Into<u16>, D: Serialize>(
         &self,
         batch: &[Event<T, D>],
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut lines = String::new();
-        for event in batch {
+        for event in batch.iter().filter(|e| self.logs(e)) {
             let (id, source) = (event.id.to_string(), event.source.map(|s| s.to_string()));
             let (ty, status): (u16, i8) = (event.ty.into(), event.status as i8);
             let data = serde_json::to_value(&event.data)?;
@@ -62,6 +106,9 @@ impl<A> Log<A> {
                 "run_at": run_at, "status": status });
             lines.push_str(&line.to_string());
             lines.push('\n');
+        }
+        if lines.is_empty() {
+            return Ok(());
         }
         let mut file = OpenOptions::new()
             .create(true)
