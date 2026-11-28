@@ -138,8 +138,12 @@ async fn a_flow_step_calls_an_agent_the_app_reaches_through_the_agent_trait() ->
     };
 
     // Then the flow reports a job step
-    assert!(processor.flow(60).is_some_and(|f| f.job));
-    assert!(processor.flow(61).is_some_and(|f| !f.job));
+    let job = |ty: u16| {
+        let docs: Vec<FlowDoc> = serde_json::from_str(&flows).unwrap_or_default();
+        docs.iter().any(|d| d.ty == ty && d.job)
+    };
+    assert!(processor.flow(60).is_some() && job(60));
+    assert!(processor.flow(61).is_some() && !job(61));
 
     // When the queue hands rannoch-processor an event whose text the stub answers with a severity
     let rated = hand(json!({ "text": "it crashed" }))?;

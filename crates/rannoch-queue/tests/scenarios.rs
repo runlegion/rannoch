@@ -25,7 +25,7 @@ use rusqlite::Connection;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-/// The app's `ty`: 1 a run, 2 a job, 3 a run for later, 9 no flow.
+/// The app's `ty`: 1 a run, 2 a job in a lane of its own, 3 a run for later, 9 no flow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ty(u16);
 impl From<Ty> for u16 {
@@ -77,11 +77,10 @@ enum Wait {
 }
 
 /// A processor that records when it started and finished, waiting between the two for `wait`,
-/// and sends its own 2 with its log line. A run waiting on a job and a job waiting on two runs
-/// all finish only when the job runs beside the runs.
+/// and sends its own 2 with its log line; `job` when it is the job's. A run waiting on a job and
+/// a job waiting on two runs all finish only when the job runs beside the runs.
 fn processor(job: bool, wait: Wait, ran: Ran) -> Arc<Flow<Ty, String>> {
     Arc::new(Flow {
-        job,
         run: Box::new(move |event: &Row, _root: &Row, sender| {
             let mut state = done(&ran);
             let start = state.count;
@@ -188,8 +187,44 @@ async fn until(limit: Duration, done: impl Fn() -> bool) -> bool {
     done()
 }
 
+/// Runs `test` alone in a child process of this test binary, with `env` set to a settings file
+/// holding `toml`, and checks it passed. In the child, loads that file and returns `true`.
+fn in_child(test: &str, env: &str, toml: &str) -> Result<bool> {
+    if let Ok(settings) = std::env::var(env) {
+        // The first open loads the settings, so this one does, before the store's.
+        let settings = Some(settings.into());
+        drop(Rannoch::<Ty, String>::open(Config {
+            settings,
+            ..Config::default()
+        })?);
+        return Ok(true);
+    }
+    let settings = database(&format!("{test}_settings"))?.with_file_name("app.toml");
+    fs::write(&settings, toml)?;
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args([test, "--exact", "--nocapture"])
+        .env(env, &settings)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{stderr}"
+    );
+    Ok(false)
+}
+
+/// Set in the child process `the_queue_runs_what_is_due` runs: the settings file it opens with.
+const JOB_LANE: &str = "RANNOCH_QUEUE_JOB_LANE";
+
 #[tokio::test(start_paused = true)]
 async fn the_queue_runs_what_is_due() {
+    // The job's ty 2 has a lane of its own, so it runs beside the default lane's runs. The
+    // settings are held for the life of the process, so the scenario runs in a child.
+    let test = "the_queue_runs_what_is_due";
+    if !in_child(test, JOB_LANE, "[lane.jobs]\ntys = [2]\n").unwrap() {
+        return;
+    }
     // Given a store with events from the app's forgr factory at status 0: two whose flow has no
     // job step, one whose flow has a job step, one whose run_at is a short wait away, and one
     // whose ty has no flow
@@ -314,8 +349,8 @@ async fn the_queue_runs_what_is_due() {
 /// settings file it opens with.
 const HOUR_LANE: &str = "RANNOCH_QUEUE_HOUR_LANE";
 
-/// Not a scenario: the queue's own memory of what it took. With an hour-long heartbeat on the
-/// default lane each 1 stays on the lane's heap, so only that memory stops a second signal taking
+/// Not a scenario: the lane's cursor. With an hour-long heartbeat on the default lane each 1
+/// stays on the lane's heap, so only the cursor, past the event, stops a second signal taking
 /// the event again. The settings are held for the life of the process, so it runs in a child.
 #[tokio::test(start_paused = true)]
 async fn an_event_taken_before_its_1_is_kept_is_not_taken_again() {
@@ -355,7 +390,6 @@ async fn an_event_taken_before_its_1_is_kept_is_not_taken_again() {
         flows: HashMap::from([(
             1,
             Arc::new(Flow {
-                job: false,
                 run: Box::new(
                     move |_: &Row, _: &Row, _: &rannoch_core::Sender<Ty, String>| {
                         if let Ok(mut n) = count.lock() {
@@ -417,7 +451,6 @@ async fn a_failing_flow_is_retried_then_binned() {
     let path = database("a_failing_flow_is_retried_then_binned").unwrap();
     let store = migrated(&path).await.unwrap();
     let failing: Arc<Flow<Ty, String>> = Arc::new(Flow {
-        job: false,
         run: Box::new(
             |event: &Row, _: &Row, sender: &rannoch_core::Sender<Ty, String>| {
                 let failure = format!("failed {}", event.id);
@@ -738,7 +771,7 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 7 in the library, its doc example's main, 7 here, 3 in failures.rs and 2 in
-    // queue_settings.rs
-    assert_eq!(runs, 20);
+    // 7 in the library, its doc example's main, 7 here, 3 in failures.rs, 2 in
+    // queue_settings.rs and 4 in fr_rannoch_132.rs
+    assert_eq!(runs, 24);
 }

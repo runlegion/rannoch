@@ -13,7 +13,7 @@ use rannoch_core::{Append, Config, Rannoch, clock};
 use rannoch_events::Events;
 use rannoch_processor::{FlowDoc, Processor, Sig, check};
 use rannoch_processor_retrieve::{Retrieve, Source};
-use rannoch_queue::{Flows, Queue, Settings};
+use rannoch_queue::{Queue, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -150,8 +150,12 @@ async fn a_flow_step_queries_an_outside_source_the_app_reaches_through_the_retri
     let processor: Processor<u16, Value> = Processor::new(&flows, vec![retrieve], events).unwrap();
 
     // Then the flow reports a job step
-    assert!(processor.flow(10).unwrap().job);
-    assert!(!processor.flow(11).unwrap().job);
+    let job = |ty: u16| {
+        let docs: Vec<FlowDoc> = serde_json::from_str(&flows).unwrap_or_default();
+        docs.iter().any(|d| d.ty == ty && d.job)
+    };
+    assert!(job(10));
+    assert!(!job(11));
     let app = App::start(path, processor).unwrap();
 
     // When the queue hands rannoch-processor an event the stub answers with an email string

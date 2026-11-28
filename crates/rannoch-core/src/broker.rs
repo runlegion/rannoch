@@ -68,26 +68,61 @@ impl<T, D> Default for Config<T, D> {
     }
 }
 
-/// One `[lane.<name>]` section of the app's settings.
-#[derive(Debug, Deserialize)]
+/// One lane as the app's settings give it: a `[lane.<name>]` section, or the defaults for the
+/// default and the scheduled lane when the settings have no section for it.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
-struct LaneSettings {
+pub struct LaneSettings {
+    /// The lane's name: the `<name>` of its section.
+    #[serde(skip)]
+    pub name: String,
     /// The `ty` values whose events go to the lane.
-    tys: Vec<u16>,
-    /// The size of the lane's heap, in bytes, at which its batch is written: 8 MB by default.
-    memory_limit_bytes: usize,
+    pub tys: Vec<u16>,
+    /// The size of the lane's heap, in bytes, at which its batch is written, and the most the
+    /// lane's dispatcher holds of the events it has read: 8 MB by default.
+    pub memory_limit_bytes: usize,
     /// How long the lane waits after a batch before it writes the next: 20 ms by default.
-    heartbeat_ms: u64,
+    pub heartbeat_ms: u64,
+    /// How many of the lane's events its dispatcher runs at once: 1 by default, a serial lane.
+    pub workers: usize,
 }
 
 impl Default for LaneSettings {
     fn default() -> Self {
         Self {
+            name: String::new(),
             tys: Vec::new(),
             memory_limit_bytes: 8 * 1024 * 1024,
             heartbeat_ms: 20,
+            workers: 1,
         }
     }
+}
+
+/// The lanes the app's settings give: the default lane, then the scheduled lane, then one for
+/// each other `[lane.<name>]` section, in name order. A `[lane.default]` or `[lane.scheduled]`
+/// section sets that lane's.
+#[must_use]
+pub fn lane_settings() -> Vec<LaneSettings> {
+    settings_of(rannoch_settings::section("lane"))
+}
+
+/// The lanes `sections` give, after the default and the scheduled lane.
+fn settings_of(sections: BTreeMap<String, LaneSettings>) -> Vec<LaneSettings> {
+    let mut lanes: Vec<LaneSettings> = ["default", "scheduled"]
+        .map(|name| LaneSettings {
+            name: name.to_owned(),
+            ..LaneSettings::default()
+        })
+        .into();
+    for (name, settings) in sections {
+        let made = LaneSettings { name, ..settings };
+        match lanes.iter().position(|l| l.name == made.name) {
+            Some(i) => lanes[i] = made,
+            None => lanes.push(made),
+        }
+    }
+    lanes
 }
 
 /// The lane for every `ty` no lane lists.
@@ -307,26 +342,19 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
 fn lanes<T: PartialEq + TryFrom<u16>, D>(
     sections: BTreeMap<String, LaneSettings>,
 ) -> Result<Vec<Lane<T, D>>, Error> {
-    let lane = |name: String, settings: LaneSettings| -> Result<Lane<T, D>, Error> {
+    let lane = |settings: LaneSettings| -> Result<Lane<T, D>, Error> {
         let tys = settings.tys.into_iter().map(T::try_from);
         Ok(Lane::new(
-            name,
+            settings.name,
             tys.collect::<Result<_, _>>().map_err(|_| Error::Config)?,
             settings.memory_limit_bytes,
             Duration::from_millis(settings.heartbeat_ms),
         ))
     };
-    let mut lanes = Vec::new();
-    for name in ["default", "scheduled"] {
-        lanes.push(lane(name.to_owned(), LaneSettings::default())?);
-    }
-    for (name, settings) in sections {
-        let made = lane(name, settings)?;
-        match lanes.iter().position(|l| l.name == made.name) {
-            Some(i) => lanes[i] = made,
-            None => lanes.push(made),
-        }
-    }
+    let lanes = settings_of(sections)
+        .into_iter()
+        .map(lane)
+        .collect::<Result<Vec<_>, _>>()?;
     for (i, a) in lanes.iter().enumerate() {
         if lanes[i + 1..]
             .iter()
@@ -368,7 +396,7 @@ impl<T: PartialEq, D> Sender<T, D> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Append, Config, LaneSettings, Rannoch, Storage, lanes, lock};
+    use super::{Append, Config, LaneSettings, Rannoch, Storage, lanes, lock, settings_of};
     use crate::{Error, Event, Status, clock};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -533,6 +561,24 @@ mod tests {
         let names: Vec<&str> = made.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["default", "scheduled"]);
         assert_eq!(made[0].heartbeat, Duration::from_millis(500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lane_settings_give_each_lanes_workers_one_by_default() {
+        let mut sections = assets(&["assets"]);
+        sections.insert(
+            "long".to_owned(),
+            LaneSettings {
+                workers: 4,
+                ..LaneSettings::default()
+            },
+        );
+        let made = settings_of(sections);
+        let lanes: Vec<(&str, usize)> = made.iter().map(|l| (l.name.as_str(), l.workers)).collect();
+        assert_eq!(
+            lanes,
+            [("default", 1), ("scheduled", 1), ("assets", 1), ("long", 4)]
+        );
     }
 
     #[tokio::test(start_paused = true)]
