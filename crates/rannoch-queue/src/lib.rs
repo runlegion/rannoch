@@ -26,10 +26,11 @@
 //! than the limit is read alone. It runs `workers` of its events at once, 1 by default, a serial
 //! lane, each on a blocking thread.
 //!
-//! Every lane but the scheduled lane sends each event's 1, with the data `"taken"`, as it reads
-//! it, and runs its events in id order. The scheduled lane sends an event's 1 once its `run_at`
-//! comes, and runs it at the lowest priority: only while no other lane holds an event it has read
-//! and not started. For each event the dispatcher asks [`Flows::flow`] for its flow; an event
+//! Each lane sends an event's 1, with the data `"taken"`, when it reads the event to be
+//! processed: as it starts the event's run, so an event it holds and has not started has no 1.
+//! Every lane but the scheduled lane runs its events in id order. The scheduled lane runs an
+//! event once its `run_at` comes, at the lowest priority: only while no other lane holds an event
+//! it has read and not started. For each event the dispatcher asks [`Flows::flow`] for its flow; an event
 //! whose `ty` has no flow gets a -1 with the data `"no processor"` and no retry. When rannoch
 //! refuses the 1, the event stays at 0 and is not run. Every status the queue sends goes through
 //! the app's [`rannoch_core::Sender`], so it is written with its lane's next batch, like any
@@ -103,8 +104,8 @@
 //! # Stopping
 //!
 //! The queue stops when every sender on its signal channel has dropped: each dispatcher reads
-//! nothing more, the scheduled lane starts nothing more, and every other lane runs the events it
-//! holds, whose 1s are sent. The sender in the append
+//! nothing more, the scheduled lane starts nothing more, and every other lane starts the events
+//! it holds, whose 1s rannoch then refuses, so they stay at 0. The sender in the append
 //! drops when rannoch shuts down, so a signal sender the app keeps, or an `Arc` of the append it
 //! holds, keeps the queue running and [`Queue::join`] waiting. After
 //! [`rannoch_core::Rannoch::shutdown`], every send fails with `Closed`, the queue's and the

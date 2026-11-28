@@ -2058,12 +2058,16 @@ async fn after_shutdown_a_send_is_closed_and_join_waits_for_signal_senders_and_r
     let writes = app.processor.writes();
     let holding = writes.lock().unwrap();
 
-    // And payments the queue has taken: each 1 is on disk, so each run is the queue's, held
+    // And payments in the serial lane: the first is taken, its 1 on disk, so its run is the
+    // queue's, held; the others wait behind it with no 1, each sent only as its run starts
     let data = |i: i64| json!({ "order": format!("o{i}"), "amount": i * 10 });
     let paid: Vec<Uuid> = (0..3).map(|i| app.hand(86, &data(i)).unwrap()).collect();
-    for event in &paid {
-        assert!(advancing(WAIT, || app.statuses(*event) == [1]).await);
-    }
+    assert!(advancing(WAIT, || app.statuses(paid[0]) == [1]).await);
+    assert!(
+        paid[1..]
+            .iter()
+            .all(|event| app.statuses(*event).is_empty())
+    );
 
     // When the app shuts rannoch down while they run, and drops its signal sender
     let sender = app.rannoch.sender();
@@ -2083,19 +2087,20 @@ async fn after_shutdown_a_send_is_closed_and_join_waits_for_signal_senders_and_r
         "a run still going keeps join waiting"
     );
 
-    // And returns once they have finished: each ran after the drop and none after join, each
-    // keeping the row its 2 could not carry
+    // And returns once it has finished: it ran after the drop and none after join, keeping the
+    // row its 2 could not carry; the payments not started get no 1, refused, and stay at 0
     drop(holding);
     assert_eq!(joining.await.unwrap(), Ok(()));
     let held = || writes.lock().map_or(0, |w| w.len());
     let at_join = held();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(held(), at_join, "a run went on after join returned");
-    assert_eq!(
-        (at_drop, at_join),
-        (0, paid.len()),
-        "the runs ran after the drop"
-    );
+    assert_eq!((at_drop, at_join), (0, 1), "the run ran after the drop");
+    let about = "SELECT count(*) FROM _events WHERE source = ?1";
+    for event in &paid[1..] {
+        let count = app.read.query_row(about, [event.to_string()], |r| r.get(0));
+        assert_eq!(count, Ok(0_i64), "{event} was taken");
+    }
 
     // Given another app, with nothing running, that shuts rannoch down and keeps its signal
     // sender
