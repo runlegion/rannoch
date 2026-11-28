@@ -86,7 +86,8 @@ impl<T, D> Clone for Context<T, D> {
 struct Ready<T, D> {
     flow: Arc<Flow<T, D>>,
     row: Row,
-    root: Row,
+    /// The event's root, or `None` when the event is its own root, so it is held once.
+    root: Option<Row>,
     before: u32,
     ty: T,
 }
@@ -135,6 +136,7 @@ where
         send(&ctx.sender, row.id, ty, "no processor", Status::Binned);
         return Prepared::Done;
     };
+    let root = (root.id != row.id).then_some(root);
     Prepared::Ready(Ready {
         flow,
         row,
@@ -361,7 +363,8 @@ where
                     ty,
                 } = ready;
                 let ran = panic::catch_unwind(AssertUnwindSafe(|| {
-                    attempt(&flow, &row, &root, before, ty, &sender, settings);
+                    let root = root.as_ref().unwrap_or(&row);
+                    attempt(&flow, &row, root, before, ty, &sender, settings);
                 }));
                 if ran.is_err() {
                     log::error!("the run of {} panicked outside its flow", row.id);
