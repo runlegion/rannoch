@@ -28,7 +28,7 @@
 //!     }
 //! }
 //!
-//! let sig: Sig = serde_json::from_value(json!({ "action": "rate", "job": true,
+//! let sig: Sig = serde_json::from_value(json!({ "action": "rate",
 //!     "takes": { "text": "string" }, "gives": { "severity": "number" } }))?;
 //! let rater = Arc::new(Rater(AtomicUsize::new(0)));
 //! let rate = AgentAction::new(sig, rater.clone());
@@ -71,8 +71,7 @@ pub struct AgentAction {
 
 impl AgentAction {
     /// The action calling `agent`, with `sig` the one the app declares for the agent in its
-    /// signatures export. `check` reads that export, so its `job` decides whether a flow that
-    /// calls the agent runs as a job.
+    /// signatures export.
     #[must_use]
     pub fn new(sig: Sig, agent: Arc<dyn Agent>) -> Self {
         Self { sig, agent }
@@ -132,7 +131,7 @@ mod tests {
     /// classify, taking text as a string and giving severity as a number, over a stub answering
     /// `answer`; returns its run on `input` and the stub's call count.
     fn classify(answer: &Value, input: &Value) -> (Result<Map<String, Value>, String>, usize) {
-        let sig: Sig = serde_json::from_value(json!({ "action": "classify", "job": true,
+        let sig: Sig = serde_json::from_value(json!({ "action": "classify",
             "takes": { "text": "string" }, "gives": { "severity": "number" } }))
         .unwrap();
         let stub = Arc::new(Stub(answer.clone(), AtomicUsize::new(0)));

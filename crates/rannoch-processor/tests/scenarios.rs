@@ -742,19 +742,16 @@ impl Fixture {
 #[tokio::test(start_paused = true)]
 async fn the_apps_build_checks_its_flow_docs() -> Result<()> {
     let _one = CARGO.lock().unwrap_or_else(PoisonError::into_inner);
-    // Given an app whose flow docs are a valid set over the actions of a test processor crate,
-    // one of whose actions is a job
+    // Given an app whose flow docs are a valid set over the actions of a test processor crate
     let app = Fixture::copy("the_apps_build_checks")?;
 
     // When the app is built
     // Then the build succeeds
     assert_eq!(app.build("valid", false)?, Ok(()));
 
-    // And each flow that uses the job action reports a job step, and each flow that uses none
-    // does not
     // And the built app runs its flows with the flow doc files removed from disk
     let ran = app.run_without_docs()?;
-    assert_eq!(ran, "10 false\n15 false\n20 false\n30 true\n");
+    assert_eq!(ran, "10 true\n15 true\n20 true\n30 true\n");
 
     // When the app is built with each bad flow doc in turn (a step naming nope; options for
     // greet with the unknown field salut; upper taking text nothing gives; upper taking text as
@@ -1492,8 +1489,6 @@ async fn the_hunt_resends_an_event_a_crash_dropped() {
 //   file and SQLite locks per connection.
 // - A heap with "no size limit", a hand-over tried again "with no limit", a kept signal sender
 //   making `join` wait "for good": a scenario sees them for as long as it watches.
-// - `join` waiting for a job, and the hunt leaving a job the running queue holds: an app gets a
-//   job only from a job signature, and no built-in step has one.
 
 impl App {
     /// Sends an event of `ty` with `data` through rannoch, as a producer does.
