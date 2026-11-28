@@ -476,3 +476,39 @@ where
     *held = kept;
     again
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::queries;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lanes_read_is_a_range_read_from_its_cursor_in_id_order() {
+        let store = rannoch_core::forgr::empty_store();
+        let mut select = store
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", queries::LANE))
+            .unwrap();
+        let keys = rusqlite::params![uuid::Uuid::nil().to_string(), false, "[1]", true, "[1]"];
+        let plan: Vec<String> = select
+            .query_map(keys, |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        println!("{}", plan.join("\n"));
+
+        // The lane's own rows are read by a range on the (status, id) index from the cursor, in
+        // id order: no scan of the table and no sort of what it reads.
+        assert_eq!(
+            plan.first().map(String::as_str),
+            Some("SEARCH e USING INDEX _events_status_id (status=? AND id>?)"),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.starts_with("SCAN e")),
+            "{plan:#?}"
+        );
+    }
+}
