@@ -7,8 +7,9 @@
 //! a developer's edit never touches the real checkout.
 //!
 //! Every test runs with the clock frozen and calls [`Rannoch::shutdown`] through
-//! `spawn_blocking`. The first two scenarios of `fr_rannoch_131.feature` check the clock itself;
-//! the third runs clippy on a copy of this workspace.
+//! `spawn_blocking`. The first scenario of `fr_rannoch_131.feature` checks the clock itself; the
+//! second lives in `clock_advance.rs`, the only frozen clock in its process; the third runs clippy
+//! on a copy of this workspace.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,7 +20,7 @@ use std::{env, fs, process};
 
 use chrono::TimeDelta;
 use log::{Level, Log, Metadata, Record};
-use rannoch_core::{Append, Config, Error, Event, InboxConfig, Rannoch, Status, clock};
+use rannoch_core::{Append, Config, Error, Event, Rannoch, Status, clock};
 use rannoch_events::Events;
 use rannoch_store::{Opened, Store};
 use uuid::Uuid;
@@ -652,43 +653,6 @@ async fn a_frozen_clock_does_not_move() {
     for (_, id) in kept {
         assert_eq!(id_millis(id), first.timestamp_millis());
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn advancing_the_clock_moves_time_exactly_and_wakes_the_waits_it_passes() {
-    // Given a frozen clock, and two waits with deadlines 50 ms and 200 ms from now: an inbox at
-    // 50 ms for ty 1 and the default inbox at 200 ms, each holding one event
-    let ids = Arc::new(Ids::default());
-    let rannoch = Rannoch::open(Config {
-        default_interval: TimeDelta::milliseconds(200),
-        inboxes: vec![InboxConfig {
-            name: "short".to_owned(),
-            types: vec![1],
-            interval: TimeDelta::milliseconds(50),
-        }],
-        append: Some(ids.clone() as Arc<dyn Append<u8, String>>),
-        ..Config::default()
-    })
-    .unwrap();
-    rannoch.sender().send(Event { ty: 1, ..event() }).unwrap();
-    rannoch.sender().send(event()).unwrap();
-    // The inboxes' tasks start their waits once they first run.
-    tokio::task::yield_now().await;
-    let (wall, elapsed, id) = (clock::now(), clock::elapsed(), clock::new_id());
-
-    // When the test advances the clock by 100 ms
-    tokio::time::advance(Duration::from_millis(100)).await;
-    // The wait the advance passed wakes its task; the yield lets that task run.
-    tokio::task::yield_now().await;
-
-    // Then the wall time, the elapsed time and a new id's time have each moved by exactly
-    // 100 ms, the 50 ms wait has woken and the 200 ms wait has not
-    assert_eq!(clock::now() - wall, TimeDelta::milliseconds(100));
-    assert_eq!(clock::elapsed() - elapsed, Duration::from_millis(100));
-    assert_eq!(id_millis(clock::new_id()) - id_millis(id), 100);
-    let handed: Vec<u8> = ids.0.lock().unwrap().iter().map(|(ty, _)| *ty).collect();
-    assert_eq!(handed, [1]);
-    shutdown(rannoch).await;
 }
 
 #[tokio::test(start_paused = true)]
