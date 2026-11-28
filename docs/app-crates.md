@@ -7,10 +7,10 @@ Both paths are proven by fixtures in this repo, each built and run by a test:
 - `crates/rannoch-processor/tests/app`: a processor crate, `proc-text`, and an app that builds against it (`the_apps_build_gathers_the_signatures_a_separate_processor_crate_exports`).
 - The same workspace's `onto-pay`, an ontology crate, and `pay-app`, an app whose store holds onto-pay's table and whose flow writes a row into it (`an_apps_ontology_crate_holds_the_table_its_store_step_writes`).
 
-The app takes rannoch's crates from git, one line per crate it uses. 0.2 is on `main` and has no tag yet; the last tag, `v0.1.2`, is 0.1:
+The app takes rannoch's crates from git, pinned to a tag, one line per crate it uses:
 
 ```toml
-rannoch-processor = { git = "https://github.com/runlegion/rannoch", branch = "main" }
+rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.2.0" }
 ```
 
 ## A processor crate
