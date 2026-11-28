@@ -7,8 +7,9 @@
 //! a developer's edit never touches the real checkout.
 //!
 //! Every test runs with the clock frozen and calls [`Rannoch::shutdown`] through
-//! `spawn_blocking`. The first two scenarios of `fr_rannoch_131.feature` check the clock itself;
-//! the third runs clippy on a copy of this workspace.
+//! `spawn_blocking`. The first scenario of `fr_rannoch_131.feature` checks the clock itself; the
+//! second lives in `clock_advance.rs`, the only frozen clock in its process; the third runs clippy
+//! on a copy of this workspace.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -656,47 +657,6 @@ async fn a_frozen_clock_does_not_move() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn advancing_the_clock_moves_time_exactly_and_wakes_the_waits_it_passes() -> Result<()> {
-    let Ok(settings) = env::var(CORE_SETTINGS) else {
-        let lanes =
-            "[lane.default]\nheartbeat_ms = 200\n[lane.short]\ntys = [1]\nheartbeat_ms = 50\n";
-        let settings = settings_file("advancing_the_clock", lanes)?;
-        return with_settings(
-            "advancing_the_clock_moves_time_exactly_and_wakes_the_waits_it_passes",
-            &settings,
-        );
-    };
-    // Given a frozen clock, and two waits with deadlines 50 ms and 200 ms from now: a lane at
-    // 50 ms for ty 1 and the default lane at 200 ms, each holding one event
-    let ids = Arc::new(Ids::default());
-    let rannoch = Rannoch::open(Config {
-        append: Some(ids.clone() as Arc<dyn Append<u8, String>>),
-        settings: Some(settings.into()),
-        ..Config::default()
-    })?;
-    rannoch.sender().send(Event { ty: 1, ..event() })?;
-    rannoch.sender().send(event())?;
-    // The lanes' tasks start their waits once they first run.
-    tokio::task::yield_now().await;
-    let (wall, elapsed, id) = (clock::now(), clock::elapsed(), clock::new_id());
-
-    // When the test advances the clock by 100 ms
-    tokio::time::advance(Duration::from_millis(100)).await;
-    // The wait the advance passed wakes its task; the yield lets that task run.
-    tokio::task::yield_now().await;
-
-    // Then the wall time, the elapsed time and a new id's time have each moved by exactly
-    // 100 ms, the 50 ms wait has woken and the 200 ms wait has not
-    assert_eq!(clock::now() - wall, TimeDelta::milliseconds(100));
-    assert_eq!(clock::elapsed() - elapsed, Duration::from_millis(100));
-    assert_eq!(id_millis(clock::new_id()) - id_millis(id), 100);
-    let handed: Vec<u8> = ids.0.lock().unwrap().iter().map(|(ty, _)| *ty).collect();
-    assert_eq!(handed, [1]);
-    shutdown(rannoch).await;
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
 async fn no_real_time_call_outside_the_clock() {
     // Given the rannoch workspace with clippy's disallowed-methods rule on
     let ws = copy_workspace("no_real_time_call_outside_the_clock").unwrap();
@@ -1006,4 +966,47 @@ async fn shutdown_writes_every_lane() -> Result<()> {
     // Then every accepted event is in _events when shutdown returns
     assert_eq!((rows_of(&path, 0)?, rows_of(&path, 1)?), (2, 3));
     Ok(())
+}
+
+#[test]
+fn ids_from_new_id_keep_their_order_across_frozen_clocks() {
+    const TURNS: usize = 100;
+    // Given two paused runtimes in one process, one clock an hour ahead of the other: each makes
+    // an id with clock::new_id on its turn, in one frozen millisecond, and records it in order
+    let made = Arc::new(Mutex::new(Vec::new()));
+    let turn = Arc::new(std::sync::Barrier::new(2));
+    let runtimes = [Duration::ZERO, Duration::from_secs(3_600)]
+        .into_iter()
+        .enumerate()
+        .map(|(which, ahead)| {
+            let (made, turn) = (Arc::clone(&made), Arc::clone(&turn));
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .start_paused(true)
+                    .build()
+                    .unwrap();
+                runtime.block_on(async move {
+                    tokio::time::advance(ahead).await;
+                    let first = clock::now();
+                    // When they take turns making ids with clock::new_id
+                    for round in 0..TURNS {
+                        if round % 2 == which {
+                            made.lock().unwrap().push(clock::new_id());
+                        }
+                        turn.wait();
+                    }
+                    assert_eq!(clock::now(), first);
+                });
+            })
+        })
+        .collect::<Vec<_>>();
+    for runtime in runtimes {
+        runtime.join().unwrap();
+    }
+
+    // Then all the ids, in the order they were made, strictly increase
+    let made = made.lock().unwrap();
+    assert_eq!(made.len(), TURNS);
+    assert!(made.windows(2).all(|w| w[0] < w[1]), "{made:?}");
 }
