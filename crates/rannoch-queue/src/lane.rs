@@ -92,12 +92,6 @@ struct Ready<T, D> {
     ty: T,
 }
 
-/// An event the lane has read: as read, or ready to run once its 1 is sent.
-enum Item<T, D> {
-    Read(Row),
-    Ready(Ready<T, D>),
-}
-
 /// What preparing a read event came to.
 enum Prepared<T, D> {
     /// Its 1 is sent and it has a flow: it runs.
@@ -202,7 +196,7 @@ struct Dispatcher<T, D> {
     /// The id of the last event the lane read.
     cursor: String,
     /// The events read and not yet started, in id order, each with its size.
-    held: Vec<(Item<T, D>, usize)>,
+    held: Vec<(Row, usize)>,
     /// The size of the events held and running.
     bytes: usize,
     /// The runs going, each giving back its event's size.
@@ -216,9 +210,9 @@ struct Dispatcher<T, D> {
 /// Lane `lane`'s dispatcher. It reads when it starts and each time `wake` signals; it reads more
 /// while what it holds is under the lane's limit, and as each run finishes. The scheduled lane
 /// runs each event once its `run_at` comes and no other lane holds an event it has not started;
-/// every other lane runs its events in id order. Once `wake` closes it reads nothing more: the
-/// scheduled lane starts nothing more, every other lane runs what it holds, whose 1s are sent,
-/// and it returns once its runs have finished.
+/// every other lane runs its events in id order. Each event's 1 is sent as its run is started.
+/// Once `wake` closes it reads nothing more: the scheduled lane starts nothing more, every other
+/// lane starts what it holds, and it returns once its runs have finished.
 pub(crate) async fn dispatch<T, D>(lane: Lane, ctx: Context<T, D>, mut wake: UnboundedReceiver<()>)
 where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
@@ -244,9 +238,6 @@ where
             again |= lane.fill();
         }
         wanted = false;
-        if !lane.lane.scheduled {
-            again |= ready_all(&lane.ctx, &mut lane.held, &mut lane.bytes);
-        }
         let now = rannoch_core::clock::now();
         // Once `wake` closes, the scheduled lane starts nothing more.
         let (blocked, failed) = if open || !lane.lane.scheduled {
@@ -310,47 +301,44 @@ where
         }
         for (row, size) in read {
             log::debug!("lane {} read {}", self.lane.name, row.id);
-            self.held.push((Item::Read(row), size));
+            self.held.push((row, size));
         }
         self.more = stopped;
         !read_all
     }
 
-    /// Starts what the lane's workers have room for: the scheduled lane's due events, while no
-    /// other lane holds an event it has not started, and any other lane's events in id order.
+    /// Starts what the lane's workers have room for, sending each event's 1 as it starts: the
+    /// scheduled lane's due events, while no other lane holds an event it has not started, and
+    /// any other lane's events in id order.
     /// Whether the scheduled lane waits on the other lanes, and whether an event's chain could
     /// not be read, to be tried again after `first_wait`.
     fn start(&mut self, now: DateTime<Utc>, busy: &mut watch::Receiver<usize>) -> (bool, bool) {
         while self.running.len() < self.lane.workers {
             let next = if self.lane.scheduled {
-                let due = self.held.iter().position(|(item, _)| match item {
-                    Item::Read(row) => row.run_at.is_none_or(|at| at <= now),
-                    Item::Ready(_) => true,
-                });
+                let due = self
+                    .held
+                    .iter()
+                    .position(|(row, _)| row.run_at.is_none_or(|at| at <= now));
                 // The scheduled lane runs at the lowest priority.
                 if due.is_some() && *busy.borrow_and_update() > 0 {
                     return (true, false);
                 }
                 due
             } else {
-                let ready = |(item, _): &(Item<T, D>, usize)| matches!(item, Item::Ready(_));
-                self.held.iter().position(ready)
+                (!self.held.is_empty()).then_some(0)
             };
             let Some(at) = next else { break };
-            let (item, size) = self.held.remove(at);
-            let ready = match item {
-                Item::Ready(ready) => ready,
-                Item::Read(row) => match prepare(&self.ctx, row) {
-                    Prepared::Ready(ready) => ready,
-                    Prepared::Done => {
-                        self.bytes -= size;
-                        continue;
-                    }
-                    Prepared::Again(row) => {
-                        self.held.insert(at, (Item::Read(row), size));
-                        return (false, true);
-                    }
-                },
+            let (row, size) = self.held.remove(at);
+            let ready = match prepare(&self.ctx, row) {
+                Prepared::Ready(ready) => ready,
+                Prepared::Done => {
+                    self.bytes -= size;
+                    continue;
+                }
+                Prepared::Again(row) => {
+                    self.held.insert(at, (row, size));
+                    return (false, true);
+                }
             };
             log::debug!("lane {} started {}", self.lane.name, ready.row.id);
             let (sender, settings) = (self.ctx.sender.clone(), self.ctx.settings);
@@ -393,10 +381,7 @@ where
             wait = self
                 .held
                 .iter()
-                .filter_map(|(item, _)| match item {
-                    Item::Read(row) => row.run_at.filter(|at| *at > now),
-                    Item::Ready(_) => None,
-                })
+                .filter_map(|(row, _)| row.run_at.filter(|at| *at > now))
                 .min()
                 .map(|at| (at - now).to_std().unwrap_or(Duration::ZERO));
         }
@@ -406,38 +391,4 @@ where
         }
         wait
     }
-}
-
-/// Prepares each event `held` holds as read, in id order, until one the store could not read
-/// the chain of; drops each that is done with. Whether one is to be prepared again.
-fn ready_all<T, D>(
-    ctx: &Context<T, D>,
-    held: &mut Vec<(Item<T, D>, usize)>,
-    bytes: &mut usize,
-) -> bool
-where
-    T: TryFrom<u16> + Copy + PartialEq,
-    D: From<String>,
-{
-    let mut kept = Vec::with_capacity(held.len());
-    let mut items = std::mem::take(held).into_iter();
-    let mut again = false;
-    for (item, size) in items.by_ref() {
-        let Item::Read(row) = item else {
-            kept.push((item, size));
-            continue;
-        };
-        match prepare(ctx, row) {
-            Prepared::Ready(ready) => kept.push((Item::Ready(ready), size)),
-            Prepared::Done => *bytes -= size,
-            Prepared::Again(row) => {
-                kept.push((Item::Read(row), size));
-                again = true;
-                break;
-            }
-        }
-    }
-    kept.extend(items);
-    *held = kept;
-    again
 }

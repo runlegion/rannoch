@@ -1,6 +1,7 @@
 //! Issue #187's scenarios, from `tests/features/fr_rannoch_132.feature`, one test each, and one
 //! test for its two FR-RANNOCH-129 criteria: the cursor is always on, and it is the id of the
-//! last event read. The settings and the logger are held for the life of the process, so each
+//! last event read. Issue #194's scenarios follow, one test each: the 1 is sent when the event is
+//! read, and one for each of its four FR-RANNOCH-129 criteria. The settings and the logger are held for the life of the process, so each
 //! test re-runs this test binary as a child process that runs it alone with its settings file;
 //! the child records the queue's `debug` lines, which name the lane that read each event and
 //! what the lane holds. Every test runs with the clock frozen.
@@ -540,5 +541,397 @@ async fn the_cursor_reads_each_event_as_it_is_added_and_is_the_last_id_read() ->
     }
     assert!(ids.is_sorted());
     assert_eq!(cursors().len(), 3, "{:?}", cursors());
+    app.stop().await
+}
+
+/// The store `App::start` made for the test `name`.
+fn store_of(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("fr_rannoch_132")
+        .join(format!("{name}-store"))
+        .join("store.db")
+}
+
+/// A row of `_events`: id, source, ty, data, `run_at` and status.
+type Stored = (Uuid, Option<Uuid>, u16, String, Option<DateTime<Utc>>, i64);
+
+/// Every row of `_events` in the store at `path`, in id order.
+fn rows(path: &Path) -> Result<Vec<Stored>> {
+    let conn = ready(path)?;
+    let mut select =
+        conn.prepare("SELECT id, source, ty, data, run_at, status FROM _events ORDER BY id")?;
+    let read = select.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, u16>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, i64>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in read {
+        let (id, source, ty, data, run_at, status) = row?;
+        let source = source.map(|s| s.parse()).transpose()?;
+        let run_at = run_at.map(|t| t.parse()).transpose()?;
+        out.push((id.parse()?, source, ty, data, run_at, status));
+    }
+    Ok(out)
+}
+
+/// The rows at `status` whose source is `id`.
+fn about(rows: &[Stored], id: Uuid, status: i64) -> Vec<Stored> {
+    let about = rows.iter().filter(|r| r.1 == Some(id) && r.5 == status);
+    about.cloned().collect()
+}
+
+/// The event sent with `data`, as the append writes it: a JSON string.
+fn sent(rows: &[Stored], data: &str) -> Option<Stored> {
+    let data = format!("\"{data}\"");
+    rows.iter()
+        .find(|r| r.5 == 0 && r.1.is_none() && r.3 == data)
+        .cloned()
+}
+
+/// The attempts of the chain that starts at `first`: it, then each retry, a 0 whose source is
+/// the attempt before it.
+fn chain(rows: &[Stored], first: &Stored) -> Vec<Stored> {
+    let mut chain = vec![first.clone()];
+    while let Some(retry) = chain.last().and_then(|at| about(rows, at.0, 0).pop()) {
+        chain.push(retry);
+    }
+    chain
+}
+
+/// A flow that sends `result` at `status` about the event it runs, then returns `Err` with that
+/// result when `status` is -1, as a run that fails does.
+fn sends(status: Status, result: &'static str) -> Arc<Flow<Ty, String>> {
+    Arc::new(Flow {
+        run: Box::new(move |event: &Row, _: &Row, sender: &Sender<Ty, String>| {
+            let result = format!("{result} {}", event.id);
+            sender
+                .send(Event {
+                    id: Uuid::nil(),
+                    source: Some(event.id),
+                    ty: Ty(event.ty),
+                    data: result.clone(),
+                    run_at: None,
+                    status,
+                })
+                .map_err(|e| e.to_string())?;
+            if status == Status::Binned {
+                return Err(result);
+            }
+            Ok(())
+        }),
+    })
+}
+
+/// A flow that panics.
+fn panics() -> Arc<Flow<Ty, String>> {
+    Arc::new(Flow {
+        run: Box::new(|_: &Row, _: &Row, _: &Sender<Ty, String>| panic!("boom")),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_1_is_sent_when_the_event_is_read() -> Result<()> {
+    const NAME: &str = "the_1_is_sent_when_the_event_is_read";
+    if !child(NAME, "")? {
+        return Ok(());
+    }
+    // Given a lane holding three events, whose first two runs each wait at a gate
+    let (first, second) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
+    let (_first, _second) = (Opens(first.clone()), Opens(second.clone()));
+    let record: Ran = Arc::default();
+    let (pages, gates) = (record.clone(), (first.clone(), second.clone()));
+    let flows = ByTy(HashMap::from([(
+        30,
+        flow(move |e| {
+            note(&pages, e);
+            match e.data.as_str() {
+                "\"first\"" => gates.0.wait(),
+                "\"second\"" => gates.1.wait(),
+                _ => {}
+            }
+        }),
+    )]));
+    let seed = |conn: &mut Connection| -> Result<()> {
+        for page in ["first", "second", "third"] {
+            _events::factory()
+                .id(clock::new_id().to_string())
+                .ty(30)
+                .data(format!("\"{page}\""))
+                .status(0)
+                .insert(conn)?;
+        }
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    let path = store_of(NAME);
+    let ones = || -> Result<Vec<String>> {
+        let rows = rows(&path)?;
+        let mut read = Vec::new();
+        for page in ["first", "second", "third"] {
+            let event = sent(&rows, page).ok_or(page)?;
+            if !about(&rows, event.0, 1).is_empty() {
+                read.push(page.to_owned());
+            }
+        }
+        Ok(read)
+    };
+    let has = |pages: &[&str]| ones().is_ok_and(|read| read == pages);
+
+    // When its dispatcher reads the first to process it
+    app.signal.send(())?;
+    assert!(until(Duration::from_secs(5), || has(&["first"])).await);
+    let read = lines();
+    assert!(
+        read.iter()
+            .any(|l| l.starts_with("lane default read 3 events")),
+        "{read:?}"
+    );
+
+    // Then only the first has a 1, and the others have none until each is read
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert_eq!(ones()?, ["first"]);
+    first.open();
+    assert!(until(Duration::from_secs(5), || has(&["first", "second"])).await);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert_eq!(ones()?, ["first", "second"]);
+    second.open();
+    let all = || has(&["first", "second", "third"]);
+    assert!(until(Duration::from_secs(5), all).await, "{:?}", ones());
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_queue_only_adds_rows_to_events() -> Result<()> {
+    const NAME: &str = "the_queue_only_adds_rows_to_events";
+    if !child(NAME, "[queue]\nattempts = 3\nfirst_wait_ms = 100\n")? {
+        return Ok(());
+    }
+    // Given a store that notes each change to a row of _events or removal of one
+    let seed = |conn: &mut Connection| -> Result<()> {
+        conn.execute_batch(
+            "CREATE TABLE changed (what TEXT NOT NULL);
+            CREATE TRIGGER updated BEFORE UPDATE ON _events
+            BEGIN INSERT INTO changed VALUES ('updated ' || old.id); END;
+            CREATE TRIGGER deleted BEFORE DELETE ON _events
+            BEGIN INSERT INTO changed VALUES ('deleted ' || old.id); END;",
+        )?;
+        Ok(())
+    };
+    let flows = ByTy(HashMap::from([
+        (1, sends(Status::Processed, "made")),
+        (2, sends(Status::Binned, "failed")),
+    ]));
+    let app = App::start(NAME, flows, seed).await?;
+    let path = store_of(NAME);
+
+    // When the queue runs an event that succeeds, one that fails until its chain is dead, and
+    // one with no flow
+    app.send(1, "made", None)?;
+    app.send(2, "fails", None)?;
+    app.send(3, "lost", None)?;
+    let done = || -> Result<bool> {
+        let rows = rows(&path)?;
+        let (Some(made), Some(fails), Some(lost)) = (
+            sent(&rows, "made"),
+            sent(&rows, "fails"),
+            sent(&rows, "lost"),
+        ) else {
+            return Ok(false);
+        };
+        let chain = chain(&rows, &fails);
+        let dead = chain.len() == 3 && chain.iter().all(|a| about(&rows, a.0, -1).len() == 1);
+        Ok(dead && !about(&rows, made.0, 2).is_empty() && !about(&rows, lost.0, -1).is_empty())
+    };
+    assert!(until(Duration::from_secs(30), || done().unwrap_or(false)).await);
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    // Then the queue has added rows, and changed and deleted none
+    let conn = ready(&path)?;
+    let mut select = conn.prepare("SELECT what FROM changed")?;
+    let changed: Vec<String> = select
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(changed, Vec::<String>::new());
+    drop(select);
+    drop(conn);
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_retry_comes_due_later_than_the_one_before_it() -> Result<()> {
+    const NAME: &str = "each_retry_comes_due_later_than_the_one_before_it";
+    // Given a flow that fails every time, in a lane whose batches, and so each failed attempt's
+    // -1, land well after the attempt's retry comes due
+    let toml = "[queue]\nattempts = 4\nfirst_wait_ms = 100\n\n[lane.slow]\ntys = [2]\nheartbeat_ms = 1000\n";
+    if !child(NAME, toml)? {
+        return Ok(());
+    }
+    let flows = ByTy(HashMap::from([(2, sends(Status::Binned, "failed"))]));
+    let app = App::start(NAME, flows, |_| Ok(())).await?;
+    let path = store_of(NAME);
+
+    // When an event is sent and its attempts fail
+    app.send(2, "fails", None)?;
+    let retries = || -> Result<Vec<Stored>> {
+        let rows = rows(&path)?;
+        let Some(first) = sent(&rows, "fails") else {
+            return Ok(Vec::new());
+        };
+        Ok(chain(&rows, &first).split_off(1))
+    };
+    let three = || retries().is_ok_and(|r| r.len() >= 3);
+    assert!(
+        until(Duration::from_secs(30), three).await,
+        "{:?}",
+        retries()
+    );
+
+    // Then each retry is a new event, and each retry's run_at is later than the one before it
+    let retries = retries()?;
+    let ids: Vec<Uuid> = retries.iter().map(|r| r.0).collect();
+    assert!(ids.is_sorted(), "{ids:?}");
+    let due: Vec<DateTime<Utc>> = retries.iter().filter_map(|r| r.4).collect();
+    assert_eq!(due.len(), retries.len(), "a retry with no run_at");
+    assert!(due.windows(2).all(|w| w[0] < w[1]), "{due:?}");
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_minus_1_carries_its_reason() -> Result<()> {
+    const NAME: &str = "every_minus_1_carries_its_reason";
+    if !child(NAME, "[queue]\nattempts = 2\nfirst_wait_ms = 100\n")? {
+        return Ok(());
+    }
+    // Given a flow that fails every time, a flow that panics, and a ty with no flow
+    let flows = ByTy(HashMap::from([
+        (2, sends(Status::Binned, "failed")),
+        (4, panics()),
+    ]));
+    let app = App::start(NAME, flows, |_| Ok(())).await?;
+    let path = store_of(NAME);
+
+    // When an event of each is sent, and the failing one's chain runs out of attempts
+    app.send(2, "fails", None)?;
+    app.send(3, "lost", None)?;
+    app.send(4, "panics", None)?;
+    let done = || -> Result<bool> {
+        let rows = rows(&path)?;
+        let (Some(fails), Some(lost), Some(panics)) = (
+            sent(&rows, "fails"),
+            sent(&rows, "lost"),
+            sent(&rows, "panics"),
+        ) else {
+            return Ok(false);
+        };
+        let chain = chain(&rows, &fails);
+        let dead = chain.len() == 2 && chain.iter().all(|a| about(&rows, a.0, -1).len() == 1);
+        Ok(dead && !about(&rows, lost.0, -1).is_empty() && !about(&rows, panics.0, -1).is_empty())
+    };
+    assert!(until(Duration::from_secs(30), || done().unwrap_or(false)).await);
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    // Then the dead letter is a -1, and every -1 carries its reason
+    let rows = rows(&path)?;
+    let reason = |event: &Stored| -> Result<String> {
+        let minus = about(&rows, event.0, -1);
+        let [(.., data, _, _)] = minus.as_slice() else {
+            return Err(format!("{} has {} -1s", event.0, minus.len()).into());
+        };
+        Ok(serde_json::from_str::<String>(data)?)
+    };
+    let fails = sent(&rows, "fails").ok_or("fails")?;
+    let chain = chain(&rows, &fails);
+    let dead = chain.last().ok_or("no attempt")?;
+    assert_eq!(reason(dead)?, format!("failed {}", dead.0));
+    assert_eq!(reason(&sent(&rows, "lost").ok_or("lost")?)?, "no processor");
+    let panicked = reason(&sent(&rows, "panics").ok_or("panics")?)?;
+    assert_eq!(panicked, "the run panicked: boom");
+    for minus in rows.iter().filter(|r| r.5 == -1) {
+        let why: String = serde_json::from_str(&minus.3)?;
+        assert!(!why.trim().is_empty(), "the -1 {} has no reason", minus.0);
+    }
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_event_has_the_event_that_added_it_as_its_source() -> Result<()> {
+    const NAME: &str = "every_event_has_the_event_that_added_it_as_its_source";
+    if !child(NAME, "[queue]\nattempts = 2\nfirst_wait_ms = 100\n")? {
+        return Ok(());
+    }
+    // Given a flow that succeeds, a flow that fails every time, and a ty with no flow
+    let flows = ByTy(HashMap::from([
+        (1, sends(Status::Processed, "made")),
+        (2, sends(Status::Binned, "failed")),
+    ]));
+    let app = App::start(NAME, flows, |_| Ok(())).await?;
+    let path = store_of(NAME);
+
+    // When an event of each is sent and the queue has done with them
+    app.send(1, "made", None)?;
+    app.send(2, "fails", None)?;
+    app.send(3, "lost", None)?;
+    let done = || -> Result<bool> {
+        let rows = rows(&path)?;
+        let (Some(made), Some(fails), Some(lost)) = (
+            sent(&rows, "made"),
+            sent(&rows, "fails"),
+            sent(&rows, "lost"),
+        ) else {
+            return Ok(false);
+        };
+        let chain = chain(&rows, &fails);
+        let dead = chain.len() == 2 && chain.iter().all(|a| about(&rows, a.0, -1).len() == 1);
+        Ok(dead && !about(&rows, made.0, 2).is_empty() && !about(&rows, lost.0, -1).is_empty())
+    };
+    assert!(until(Duration::from_secs(30), || done().unwrap_or(false)).await);
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    // Then every event but the three sent has a source, the event that added it
+    let rows = rows(&path)?;
+    let sent3: Vec<Stored> = ["made", "fails", "lost"]
+        .iter()
+        .filter_map(|data| sent(&rows, data))
+        .collect();
+    assert_eq!(sent3.len(), 3);
+    for row in rows.iter().filter(|r| !sent3.contains(r)) {
+        let source = row.1.ok_or(format!("{} has no source", row.0))?;
+        let added = rows.iter().find(|r| r.0 == source);
+        let added = added.ok_or(format!("{}'s source {source} is not in _events", row.0))?;
+        assert_eq!(added.5, 0, "{}'s source is a status, not an event", row.0);
+    }
+
+    // And each event the queue added itself has its own: each 1 the event it read, the -1 the
+    // event with no flow, and the retry the attempt that failed before it
+    let events: Vec<&Stored> = rows.iter().filter(|r| r.5 == 0).collect();
+    for event in &events {
+        assert_eq!(
+            about(&rows, event.0, 1).len(),
+            1,
+            "{} has no one 1",
+            event.0
+        );
+    }
+    let lost = sent(&rows, "lost").ok_or("lost")?;
+    let minus = about(&rows, lost.0, -1);
+    let [(.., why, _, _)] = minus.as_slice() else {
+        return Err("the event with no flow has no one -1".into());
+    };
+    assert_eq!(why, "\"no processor\"");
+    let fails = sent(&rows, "fails").ok_or("fails")?;
+    let chain = chain(&rows, &fails);
+    assert_eq!(chain.len(), 2);
+    assert_eq!(
+        chain[1].1,
+        Some(fails.0),
+        "the retry's source is not the failed attempt"
+    );
+    assert_eq!(events.len(), 4, "{events:?}");
     app.stop().await
 }

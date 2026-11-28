@@ -18,3 +18,36 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
     Given a lane with a 1 MB memory limit and 50 MB of its events waiting in _events
     When its dispatcher runs
     Then it never holds more than 1 MB of read events, and every event is dispatched
+
+  @module-rannoch-core @criterion-01a2214e-8662-7f93-aff9-aae6ae6e7fab
+  Scenario: The 1 is sent when the event is read
+    Given a lane holding three events
+    When its dispatcher reads the first to process it
+    Then only the first has a 1, and the others have none until each is read
+
+  # Hand-written for FR-RANNOCH-129's criteria (#194).
+
+  @module-rannoch-queue @criterion-01a21e2b-b8d8-7660-9d83-1dd1af0972c2
+  Scenario: The queue only adds rows to _events
+    Given a store that notes each change to a row of _events or removal of one
+    When the queue runs an event that succeeds, one that fails until its chain is dead, and one with no flow
+    Then the queue has added rows, and changed and deleted none
+
+  @module-rannoch-queue @criterion-01a21e2b-b8d8-7660-9d83-1dfefdd28a6c
+  Scenario: Each retry comes due later than the one before it
+    Given a flow that fails every time, in a lane whose batches, and so each failed attempt's -1, land well after the attempt's retry comes due
+    When an event is sent and its attempts fail
+    Then each retry is a new event, and each retry's run_at is later than the one before it
+
+  @module-rannoch-queue @criterion-01a21e2b-b8d8-7660-9d83-1e0a7441b2d2
+  Scenario: Every -1 carries its reason
+    Given a flow that fails every time, a flow that panics, and a ty with no flow
+    When an event of each is sent, and the failing one's chain runs out of attempts
+    Then the dead letter is a -1, and every -1 carries its reason
+
+  @module-rannoch-queue @criterion-01a21e2b-b8d8-7660-9d83-1e16e2ee5fef
+  Scenario: Every event has the event that added it as its source
+    Given a flow that succeeds, a flow that fails every time, and a ty with no flow
+    When an event of each is sent and the queue has done with them
+    Then every event but the three sent has a source, the event that added it
+    And each event the queue added itself has its own: each 1 the event it read, the -1 the event with no flow, and the retry the attempt that failed before it
