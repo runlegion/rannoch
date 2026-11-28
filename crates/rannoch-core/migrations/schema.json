@@ -8,11 +8,6 @@
     },
     {
       "type": "index",
-      "name": "_events_status",
-      "sql": "CREATE INDEX \"_events_status\" ON \"_events\" (\"status\")"
-    },
-    {
-      "type": "index",
       "name": "_events_status_id",
       "sql": "CREATE INDEX \"_events_status_id\" ON \"_events\" (\"status\", \"id\")"
     },
