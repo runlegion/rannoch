@@ -1311,12 +1311,15 @@ dependencies = [
 name = "rannoch-events-trim"
 version = "0.1.2"
 dependencies = [
+ "log",
  "rannoch-core",
  "rannoch-events",
  "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
  "rannoch-store",
  "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",
