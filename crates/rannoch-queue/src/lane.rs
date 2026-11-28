@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use crate::report::Board;
 use crate::{Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, root, row_of, send};
 
 /// Which of `_events`' rows a lane reads, by the rule the broker puts each event in its lane:
@@ -67,6 +68,8 @@ pub(crate) struct Context<T, D> {
     pub(crate) settings: Settings,
     /// The events the lanes other than the scheduled lane have read and not yet started.
     pub(crate) waiting: Arc<watch::Sender<usize>>,
+    /// Every lane's state, which the report is answered from.
+    pub(crate) board: Arc<Board>,
 }
 
 impl<T, D> Clone for Context<T, D> {
@@ -77,6 +80,7 @@ impl<T, D> Clone for Context<T, D> {
             flows: Arc::clone(&self.flows),
             settings: self.settings,
             waiting: Arc::clone(&self.waiting),
+            board: Arc::clone(&self.board),
         }
     }
 }
@@ -103,7 +107,8 @@ enum Prepared<T, D> {
 }
 
 /// Prepares `row` to run: the -1 when its `ty` is not the app's, its chain back to its root, its
-/// 1, and the -1 when its `ty` has no flow.
+/// 1, and the -1 when its `ty` has no flow. A report event, whose `ty` is the settings' `report`,
+/// gets its 1 and then its 2, whose data is the report, answered from the lanes' state alone.
 fn prepare<T, D>(ctx: &Context<T, D>, row: Row) -> Prepared<T, D>
 where
     T: TryFrom<u16> + Copy + PartialEq,
@@ -113,6 +118,19 @@ where
         not_the_apps(&lock(&ctx.conn), row.id, row.ty);
         return Prepared::Done;
     };
+    if ctx.settings.report == Some(row.ty) {
+        ctx.board.done(row.id, false);
+        if send(&ctx.sender, row.id, ty, "taken", Status::InProgress) {
+            send(
+                &ctx.sender,
+                row.id,
+                ty,
+                &ctx.board.answer(),
+                Status::Processed,
+            );
+        }
+        return Prepared::Done;
+    }
     let chain = root(&lock(&ctx.conn), row.clone());
     let (root, before) = match chain {
         Ok(Some(found)) => found,
@@ -193,14 +211,16 @@ fn read(
 struct Dispatcher<T, D> {
     lane: Lane,
     ctx: Context<T, D>,
+    /// The lane's place on the context's board.
+    place: usize,
     /// The id of the last event the lane read.
     cursor: String,
     /// The events read and not yet started, in id order, each with its size.
     held: Vec<(Row, usize)>,
     /// The size of the events held and running.
     bytes: usize,
-    /// The runs going, each giving back its event's size.
-    running: JoinSet<usize>,
+    /// The runs going, each giving back its event's id and size.
+    running: JoinSet<(Uuid, usize)>,
     /// How many of `held` the lane has counted in the context's `waiting`.
     counted: usize,
     /// Whether the last read stopped at the lane's limit, so a finished run reads more.
@@ -213,8 +233,12 @@ struct Dispatcher<T, D> {
 /// every other lane runs its events in id order. Each event's 1 is sent as its run is started.
 /// Once `wake` closes it reads nothing more: the scheduled lane starts nothing more, every other
 /// lane starts what it holds, and it returns once its runs have finished.
-pub(crate) async fn dispatch<T, D>(lane: Lane, ctx: Context<T, D>, mut wake: UnboundedReceiver<()>)
-where
+pub(crate) async fn dispatch<T, D>(
+    lane: Lane,
+    place: usize,
+    ctx: Context<T, D>,
+    mut wake: UnboundedReceiver<()>,
+) where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
     D: From<String> + Send + 'static,
 {
@@ -222,6 +246,7 @@ where
     let mut lane = Dispatcher {
         lane,
         ctx,
+        place,
         cursor: Uuid::nil().to_string(),
         held: Vec::new(),
         bytes: 0,
@@ -260,7 +285,9 @@ where
                 wanted = true;
             }
             Some(finished) = lane.running.join_next() => {
-                lane.bytes -= finished.unwrap_or_default();
+                let (id, size) = finished.unwrap_or_default();
+                lane.ctx.board.done(id, true);
+                lane.bytes -= size;
             }
             () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
                 wanted |= again;
@@ -299,8 +326,16 @@ where
                 self.bytes
             );
         }
+        let rows = read.iter().map(|(row, _)| row);
+        self.ctx.board.read(self.place, &self.cursor, rows);
         for (row, size) in read {
             log::debug!("lane {} read {}", self.lane.name, row.id);
+            // A report is answered as it is read, so it never waits behind a run.
+            if !self.lane.scheduled && self.ctx.settings.report == Some(row.ty) {
+                prepare(&self.ctx, row);
+                self.bytes -= size;
+                continue;
+            }
             self.held.push((row, size));
         }
         self.more = stopped;
@@ -329,18 +364,20 @@ where
             };
             let Some(at) = next else { break };
             let (row, size) = self.held.remove(at);
-            let ready = match prepare(&self.ctx, row) {
-                Prepared::Ready(ready) => ready,
-                Prepared::Done => {
+            let ready = match (row.id, prepare(&self.ctx, row)) {
+                (_, Prepared::Ready(ready)) => ready,
+                (id, Prepared::Done) => {
+                    self.ctx.board.done(id, false);
                     self.bytes -= size;
                     continue;
                 }
-                Prepared::Again(row) => {
+                (_, Prepared::Again(row)) => {
                     self.held.insert(at, (row, size));
                     return (false, true);
                 }
             };
             log::debug!("lane {} started {}", self.lane.name, ready.row.id);
+            self.ctx.board.start(ready.row.id);
             let (sender, settings) = (self.ctx.sender.clone(), self.ctx.settings);
             self.running.spawn_blocking(move || {
                 let Ready {
@@ -357,7 +394,7 @@ where
                 if ran.is_err() {
                     log::error!("the run of {} panicked outside its flow", row.id);
                 }
-                size
+                (row.id, size)
             });
         }
         (false, false)
@@ -390,5 +427,41 @@ where
             wait = Some(wait.map_or(first, |w: Duration| w.min(first)));
         }
         wait
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::queries;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lanes_read_is_a_range_read_from_its_cursor_in_id_order() {
+        let store = rannoch_core::forgr::empty_store();
+        let mut select = store
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", queries::LANE))
+            .unwrap();
+        let keys = rusqlite::params![uuid::Uuid::nil().to_string(), false, "[1]", true, "[1]"];
+        let plan: Vec<String> = select
+            .query_map(keys, |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        println!("{}", plan.join("\n"));
+
+        // The lane's own rows are read by a range on the (status, id) index from the cursor, in
+        // id order: no scan of the table and no sort of what it reads.
+        assert_eq!(
+            plan.first().map(String::as_str),
+            Some("SEARCH e USING INDEX _events_status_id (status=? AND id>?)"),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.starts_with("SCAN e")),
+            "{plan:#?}"
+        );
     }
 }

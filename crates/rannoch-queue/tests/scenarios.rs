@@ -670,35 +670,63 @@ async fn the_hunt_reruns_a_dropped_run() {
 
 #[tokio::test(start_paused = true)]
 async fn the_app_reads_the_queues_report() {
-    // Given a store with rows from the app's forgr factory at each of the four statuses
+    // Given a store
     let path = database("the_app_reads_the_queues_report").unwrap();
-    migrated(&path).await.unwrap();
+    let store = migrated(&path).await.unwrap();
     let conn = ready(&path).unwrap();
-    for (status, rows) in [(-1, 1), (0, 2), (1, 3), (2, 4)] {
-        for _ in 0..rows {
-            _events::factory()
-                .id(new_id().to_string())
-                .ty(1)
-                .data("{}")
-                .status(status)
-                .insert(&conn)
-                .unwrap();
-        }
-    }
 
-    // When the app asks the queue for its report
-    let report = rannoch_queue::report(&conn).unwrap();
-
-    // Then it gives the number of _events rows at each status
-    assert_eq!(
-        report,
-        [
-            (Status::Binned, 1),
-            (Status::Added, 2),
-            (Status::InProgress, 3),
-            (Status::Processed, 4),
-        ]
+    // When the app asks the queue for its report: a report event, of ty 8
+    let settings = Settings {
+        report: Some(8),
+        ..Settings::new(Duration::from_millis(100))
+    };
+    let (signal, wake) = mpsc::unbounded_channel();
+    let rannoch = Rannoch::open(Config {
+        store: Some(store),
+        append: Some(Arc::new(Events::new(ready(&path).unwrap(), signal.clone()))
+            as Arc<dyn Append<Ty, String>>),
+        ..Config::default()
+    })
+    .unwrap();
+    let flows = Arc::new(Fake {
+        flows: HashMap::new(),
+    });
+    let queue = Queue::start(
+        ready(&path).unwrap(),
+        wake,
+        rannoch.sender(),
+        flows,
+        settings,
     );
+    let report = Event {
+        id: Uuid::nil(),
+        source: None,
+        ty: Ty(8),
+        data: String::new(),
+        run_at: None,
+        status: Status::Added,
+    };
+    rannoch.sender().send(report).unwrap();
+
+    // Then its answer, the 2 about it, gives each lane's counts, from the lanes' state
+    let answer = || -> Option<serde_json::Value> {
+        let text: String = conn
+            .query_row(
+                "SELECT data FROM _events WHERE ty = 8 AND status = 2",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        serde_json::from_str(&serde_json::from_str::<String>(&text).ok()?).ok()
+    };
+    assert!(until(Duration::from_secs(5), || answer().is_some()).await);
+    let answer = answer().unwrap();
+    let lanes = answer["lanes"].as_array().unwrap();
+    assert!(lanes.iter().any(|lane| lane["lane"] == "default"));
+    assert!(lanes.iter().all(|lane| lane["counts"].is_object()));
+
+    drop(signal);
+    stop(rannoch, queue).await.unwrap();
 }
 
 /// Every `.rs` file of rannoch-queue's code and tests, with its path.
@@ -771,7 +799,7 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 7 in the library, its doc example's main, 7 here, 3 in failures.rs, 2 in
-    // queue_settings.rs and 9 in fr_rannoch_132.rs
-    assert_eq!(runs, 29);
+    // 8 in the library, its doc example's main, 7 here, 3 in failures.rs, 2 in
+    // queue_settings.rs and 10 in fr_rannoch_132.rs
+    assert_eq!(runs, 31);
 }
