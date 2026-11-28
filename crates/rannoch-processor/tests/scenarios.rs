@@ -142,10 +142,6 @@ async fn join(queue: Queue) -> std::result::Result<(), Error> {
     }
 }
 
-/// Held for each scenario's whole run, so the scenarios take turns: ids made in the same frozen
-/// millisecond keep their order only while no other test's paused runtime makes ids beside them.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn ready(path: &Path) -> Result<Connection> {
     match rannoch_store::open(path, &rannoch_core::migrator())? {
         Opened::Ready(conn) => Ok(conn),
@@ -385,7 +381,6 @@ const WAIT: Duration = Duration::from_secs(5);
 
 #[tokio::test(start_paused = true)]
 async fn rannoch_processor_runs_the_flow_for_an_event_the_queue_hands_it() {
-    let _turn = TURN.lock().await;
     // Given an app built with a flow whose step is the chain trim.upper.greet, from a test
     // processor crate, ending in a next with a delay of 500 whose shape fills who with or and
     // builds msg with $concat
@@ -460,7 +455,6 @@ async fn rannoch_processor_runs_the_flow_for_an_event_the_queue_hands_it() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failing_link_fails_the_step_and_the_retry_reruns_the_chain() {
-    let _turn = TURN.lock().await;
     // Given an app built with a flow whose step is a chain with a link limit that fails on text
     // longer than 5
     let app = App::start("a_failing_link", 2).await.unwrap();
@@ -498,7 +492,6 @@ async fn a_failing_link_fails_the_step_and_the_retry_reruns_the_chain() {
 
 #[tokio::test(start_paused = true)]
 async fn branch_and_each_send_their_nexts() {
-    let _turn = TURN.lock().await;
     // Given an app built with a flow whose branch has a case when crash naming ty 31, a case when
     // question naming ty 32, and an else
     // And a flow whose branch has a case when level is the number 1, and an else
@@ -545,7 +538,6 @@ async fn branch_and_each_send_their_nexts() {
 
 #[tokio::test(start_paused = true)]
 async fn a_two_step_flow_sends_its_next_only_when_every_step_succeeds() {
-    let _turn = TURN.lock().await;
     // Given an app built with a two-step flow whose step 0 sends a next and whose step 1 runs a
     // test action that fails on the first attempt and succeeds on the next
     let app = App::start("a_two_step_flow", 2).await.unwrap();
@@ -587,7 +579,6 @@ async fn a_two_step_flow_sends_its_next_only_when_every_step_succeeds() {
 
 #[tokio::test(start_paused = true)]
 async fn an_actions_real_output_is_checked_at_run_time() {
-    let _turn = TURN.lock().await;
     // Given an app built with a flow whose step runs a test action that declares it gives
     // severity
     let app = App::start("an_actions_real_output", 1).await.unwrap();
@@ -831,7 +822,6 @@ async fn an_apps_ontology_crate_holds_the_table_its_store_step_writes() -> Resul
 
 #[tokio::test(start_paused = true)]
 async fn a_wait_kept_in_events_matches_times_out_and_sends_a_late_match_to_late_across_a_restart() {
-    let _turn = TURN.lock().await;
     // Given an app built with a flow whose step waits for a payment keyed by its order, with a
     // timeout, a match next, a timeout next and a late next
     let app = App::start("a_wait_kept_in_events", 1).await.unwrap();
@@ -909,7 +899,6 @@ async fn a_wait_kept_in_events_matches_times_out_and_sends_a_late_match_to_late_
 /// dropped event's data.
 #[tokio::test(start_paused = true)]
 async fn the_hunts_resend_runs_the_dropped_events_flow_on_its_data() {
-    let _turn = TURN.lock().await;
     // Given a store with an event of the flow that uses as, whose 1 is an hour old with nothing
     // after it, as a crash leaves it
     let path = database("the_hunts_resend").unwrap();
@@ -1007,7 +996,6 @@ async fn waiting(path: &Path, about: &[(i64, i64, Value)]) -> Result<Uuid> {
 /// Not a scenario: #91. The hunt's resend of a wait a crash dropped sends the wait's timeout.
 #[tokio::test(start_paused = true)]
 async fn a_wait_the_hunt_resends_sends_its_timeout_once_and_its_2_says_timeout() {
-    let _turn = TURN.lock().await;
     // Given a store with o9's wait, whose 1 is on disk with nothing after it, as a crash leaves it
     let path = database("a_wait_the_hunt_resends").unwrap();
     let wait = waiting(&path, &[]).await.unwrap();
@@ -1046,7 +1034,6 @@ async fn a_wait_the_hunt_resends_sends_its_timeout_once_and_its_2_says_timeout()
 /// Not a scenario: #91. The queue's retry of a wait whose run failed sends the wait's timeout.
 #[tokio::test(start_paused = true)]
 async fn a_wait_the_queue_retries_sends_its_timeout_once_and_its_2_says_timeout() {
-    let _turn = TURN.lock().await;
     // Given a store with o9's wait, whose run failed, and the queue's retry of it
     let path = database("a_wait_the_queue_retries").unwrap();
     let failed = json!("database is locked");
@@ -1096,7 +1083,6 @@ async fn pays_late(app: &App, wait: Uuid, first: (i64, Value), paid: u64) -> Res
 /// sends the wait's late, once.
 #[tokio::test(start_paused = true)]
 async fn a_wait_the_hunt_resends_sends_late_on_the_first_match_after_its_timeout() {
-    let _turn = TURN.lock().await;
     // Given a store with o9's wait, whose 1 is on disk with nothing after it, as a crash leaves it
     let path = database("a_wait_the_hunt_resends_late").unwrap();
     let wait = waiting(&path, &[]).await.unwrap();
@@ -1124,7 +1110,6 @@ async fn a_wait_the_hunt_resends_sends_late_on_the_first_match_after_its_timeout
 /// sends the wait's late, once.
 #[tokio::test(start_paused = true)]
 async fn a_wait_the_queue_retries_sends_late_on_the_first_match_after_its_timeout() {
-    let _turn = TURN.lock().await;
     // Given a store with o9's wait, whose run failed, and the queue's retry of it
     let path = database("a_wait_the_queue_retries_late").unwrap();
     let failed = json!("database is locked");
@@ -1149,7 +1134,6 @@ async fn a_wait_the_queue_retries_sends_late_on_the_first_match_after_its_timeou
 /// a signal.
 #[tokio::test(start_paused = true)]
 async fn a_queue_that_starts_takes_the_events_already_due_without_a_signal() {
-    let _turn = TURN.lock().await;
     // Given a store with two events at 0 with nothing after them, as a crash leaves them: one
     // with no run_at, and one whose run_at has passed
     let path = database("a_queue_that_starts").unwrap();
@@ -1207,7 +1191,6 @@ const PAYMENTS: &str = "CREATE TABLE payments (order_id TEXT PRIMARY KEY, amount
 
 #[tokio::test(start_paused = true)]
 async fn a_flow_of_built_in_steps_runs_with_no_action_of_the_apps() {
-    let _turn = TURN.lock().await;
     // Given an app whose flow has an emit step that branches on a field and an emit step that
     // waits for another event, and no action of its own
     // When the app's build checks the flow and an event of its ty is handed to it
@@ -1264,7 +1247,6 @@ async fn a_flow_of_built_in_steps_runs_with_no_action_of_the_apps() {
 
 #[tokio::test(start_paused = true)]
 async fn store_keeps_one_row_with_the_events_2() {
-    let _turn = TURN.lock().await;
     // Given a table with a key, and a flow whose step stores a row shaped from the event's fields
     // into it
     let app = App::built_in("store_keeps_one_row", &built_in().unwrap())
@@ -1311,7 +1293,6 @@ async fn store_keeps_one_row_with_the_events_2() {
 
 #[tokio::test(start_paused = true)]
 async fn store_refuses_a_table_it_does_not_have() {
-    let _turn = TURN.lock().await;
     // Given a flow whose step stores a row into a table the store does not have
     let app = App::built_in("store_refuses_a_table", &built_in().unwrap())
         .await
@@ -1380,7 +1361,6 @@ async fn a_refused_row_gets_a_minus_1(
 
 #[tokio::test(start_paused = true)]
 async fn a_row_that_breaks_not_null_gets_a_minus_1_and_no_2() {
-    let _turn = TURN.lock().await;
     let payments = "CREATE TABLE payments (order_id TEXT PRIMARY KEY, amount INTEGER NOT NULL)";
     let absent = json!({ "order": "o1" });
     let reason = "store: NOT NULL constraint failed: payments.amount";
@@ -1391,7 +1371,6 @@ async fn a_row_that_breaks_not_null_gets_a_minus_1_and_no_2() {
 
 #[tokio::test(start_paused = true)]
 async fn a_row_that_breaks_a_foreign_key_gets_a_minus_1_and_no_2() {
-    let _turn = TURN.lock().await;
     let payments = format!("{ORDERS}; INSERT INTO orders (id) VALUES ('o2')");
     let unknown = json!({ "order": "o1", "amount": 5 });
     let reason = "store: FOREIGN KEY constraint failed";
@@ -1402,7 +1381,6 @@ async fn a_row_that_breaks_a_foreign_key_gets_a_minus_1_and_no_2() {
 
 #[tokio::test(start_paused = true)]
 async fn a_number_above_i64_max_gets_a_minus_1_and_no_2() {
-    let _turn = TURN.lock().await;
     let payments = "CREATE TABLE payments (order_id TEXT PRIMARY KEY, amount INTEGER NOT NULL)";
     let above = json!({ "order": "o1", "amount": u64::MAX });
     let reason = "store: 18446744073709551615 cannot be held exactly: payments.amount";
@@ -1428,7 +1406,6 @@ fn hunting(window: Duration, hunt: Duration) -> Settings {
 /// holds: waiting its turn, going, or with its 2 not yet on disk.
 #[tokio::test(start_paused = true)]
 async fn the_hunt_does_not_resend_a_run_the_queue_still_holds() {
-    let _turn = TURN.lock().await;
     // Given a store with a backlog of events of a flow of built-in steps, each at 0 with nothing
     // after it
     let path = database("the_hunt_leaves_held_runs").unwrap();
@@ -1465,7 +1442,6 @@ async fn the_hunt_does_not_resend_a_run_the_queue_still_holds() {
 /// and no running queue holds, as a crash leaves it.
 #[tokio::test(start_paused = true)]
 async fn the_hunt_resends_an_event_a_crash_dropped() {
-    let _turn = TURN.lock().await;
     // Given a store with an event of a flow of built-in steps whose 1 is an hour old with nothing
     // after it
     let path = database("the_hunt_resends_a_crash_dropped").unwrap();
@@ -1676,7 +1652,6 @@ fn failed_hand_overs() -> Vec<usize> {
 
 #[tokio::test(start_paused = true)]
 async fn an_accepted_event_is_in_memory_until_its_inbox_hands_it_over() {
-    let _turn = TURN.lock().await;
     // Given an app whose default inbox hands over every 400 ms; under Config::default, every 20
     assert_eq!(
         Config::<Ty, Value>::default().default_interval,
@@ -1742,7 +1717,6 @@ async fn an_accepted_event_is_in_memory_until_its_inbox_hands_it_over() {
 
 #[tokio::test(start_paused = true)]
 async fn a_batch_the_store_never_takes_stops_its_inbox_and_is_lost_at_shutdown() {
-    let _turn = TURN.lock().await;
     let _errors = logged().await;
     // Given an app whose payments must name an order the store has by the time their batch
     // commits, whose default inbox hands over every 300 ms, and whose queued tickets have an inbox
@@ -1812,7 +1786,6 @@ async fn a_batch_the_store_never_takes_stops_its_inbox_and_is_lost_at_shutdown()
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_hand_over_is_tried_again_ahead_of_what_arrived_since() {
-    let _turn = TURN.lock().await;
     let _errors = logged().await;
     // Given an app whose default inbox hands over every 300 ms, and another connection holding
     // the store's write lock past the append's busy timeout of 5 s
@@ -1882,7 +1855,6 @@ async fn a_failed_hand_over_is_tried_again_ahead_of_what_arrived_since() {
 
 #[tokio::test(start_paused = true)]
 async fn the_queue_takes_each_due_event_once() {
-    let _turn = TURN.lock().await;
     // Given an app whose default inbox hands over every 300 ms, so each 1 is on the heap a while
     let app = built_in_with("taken_once", every(300)).await.unwrap();
 
@@ -1914,7 +1886,6 @@ async fn the_queue_takes_each_due_event_once() {
 
 #[tokio::test(start_paused = true)]
 async fn the_hunt_runs_a_hunt_after_the_queue_starts_then_every_hunt_on_the_stalled_events_data() {
-    let _turn = TURN.lock().await;
     // Given the queue's defaults: a 20-minute window and an hour between hunts
     let defaults = Settings::new(Duration::from_millis(100));
     assert_eq!(
@@ -1971,7 +1942,6 @@ async fn the_hunt_runs_a_hunt_after_the_queue_starts_then_every_hunt_on_the_stal
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_run_is_retried_with_backoff_and_an_event_with_no_flow_gets_no_processor() {
-    let _turn = TURN.lock().await;
     // Given the queue's default of 10 attempts
     assert_eq!(Settings::new(Duration::from_millis(100)).attempts, 10);
 
@@ -2045,7 +2015,6 @@ async fn advancing(limit: Duration, done: impl Fn() -> bool) -> bool {
     reason = "the writes are held across the scenario's waits, so the runs cannot finish"
 )]
 async fn after_shutdown_a_send_is_closed_and_join_waits_for_signal_senders_and_runs() {
-    let _turn = TURN.lock().await;
     // Given an app whose payment flow's step stores each payment's row, and the processor's writes
     // held, so a payment's run cannot put its row there and finish until they are let go
     let app = App::built_in("after_shutdown", &built_in().unwrap())
@@ -2114,7 +2083,6 @@ async fn after_shutdown_a_send_is_closed_and_join_waits_for_signal_senders_and_r
 
 #[tokio::test(start_paused = true)]
 async fn a_second_app_on_the_same_store_is_not_stopped() {
-    let _turn = TURN.lock().await;
     // Given an app whose default inbox hands over every second
     let path = database("second_app").unwrap();
     let open = async || {
@@ -2180,7 +2148,6 @@ async fn failed(app: &App, event: Uuid) -> Vec<Value> {
 /// Not a scenario: #109. A next due further on than a time can hold fails its step.
 #[tokio::test(start_paused = true)]
 async fn a_next_delayed_past_the_last_time_fails_its_step() {
-    let _turn = TURN.lock().await;
     // Given a flow whose emit step sends a next with a delay_ms of u64::MAX
     let app = App::built_in("a_next_delayed_past", &failing().unwrap())
         .await
@@ -2198,7 +2165,6 @@ async fn a_next_delayed_past_the_last_time_fails_its_step() {
 /// Not a scenario: #109. A due wait whose `$wait` names no ty fails its step.
 #[tokio::test(start_paused = true)]
 async fn a_due_wait_whose_for_is_not_a_ty_fails_its_step() {
-    let _turn = TURN.lock().await;
     // Given the ticket flow, which waits for its answer
     let app = App::built_in("a_due_wait_whose_for", &failing().unwrap())
         .await
@@ -2220,7 +2186,6 @@ async fn a_due_wait_whose_for_is_not_a_ty_fails_its_step() {
 /// Not a scenario: #109. An each over a field that is absent or not a list fails its step.
 #[tokio::test(start_paused = true)]
 async fn each_over_a_field_that_is_not_a_list_fails_its_step() {
-    let _turn = TURN.lock().await;
     // Given a flow whose emit step sends one next per item of items
     let app = App::built_in("each_over_a_field", &failing().unwrap())
         .await
@@ -2241,7 +2206,6 @@ async fn each_over_a_field_that_is_not_a_list_fails_its_step() {
 /// the wait all the same, so a later reply with the same key runs.
 #[tokio::test(start_paused = true)]
 async fn a_reply_a_waits_next_cannot_be_shaped_from_fails_once_and_a_later_reply_runs() {
-    let _turn = TURN.lock().await;
     // Given t1's asked event, whose wait for its reply sends one next per item of its items
     let app = App::built_in("a_reply_a_waits_next", &failing().unwrap())
         .await
