@@ -1,5 +1,6 @@
 # #134's scenarios, from FR-RANNOCH-125 (revision 11) and FR-RANNOCH-127 (revision 2), and
-# #135's, from FR-RANNOCH-126 (revision 6), and #136's, from FR-RANNOCH-128 (revision 7). Each
+# #135's, from FR-RANNOCH-126 (revision 6), and #136's, from FR-RANNOCH-128 (revision 7), and the
+# fix #211's, which traces to no requirement. Each
 # scenario names the test that drives it: in tests/scenarios.rs, or in src/ for the utils alone.
 Feature: rannoch-graph is utils over the app's ontology tables, and every read is an event
 
@@ -69,6 +70,12 @@ Feature: rannoch-graph is utils over the app's ontology tables, and every read i
     Given an app whose d1 cites d2 and d3, and d2 cites d4, each weighing its time
     When the app sends a read by each scorer, each as an event
     Then each read returns the scores of the nodes near d1, highest first
+
+  @module-rannoch-graph @issue-211
+  Scenario: A pagerank read over a node whose row weights sum to 0 returns no NaN score (issue_211_pagerank_over_a_node_whose_weights_sum_to_zero)
+    Given an app whose d1's one cite, of d2, weighs 0, so d1's rows sum to 0; and d2 cites d4
+    When the app sends a pagerank read from d1, weighing each cite by its column
+    Then every node the read scores has a score, and none is NaN
 
   @module-rannoch-graph @criterion-FR-RANNOCH-128-c2
   Scenario: No part of rannoch-graph stores or uses vectors (fr_rannoch_128_c2)

@@ -77,6 +77,11 @@ const FLOWS: &str = r#"[
     "steps": [{"do": "learned", "with": {"learned": {
       "via": {"cites": {"from": "doc", "to": "cited", "weight": "written"}}, "cap": 10}},
       "next": {"ty": 64, "shape": {"scores": "$scores"}}}]}],
+  ["pagerank_weighed.json", {"name": "pagerank weighed", "ty": 66, "takes": {"node": "string"},
+    "steps": [{"do": "pagerank", "with": {"pagerank": {
+      "via": {"cites": {"from": "doc", "to": "cited", "weight": "written"}}, "hops": 2,
+      "restart": 0.5, "cap": 10}},
+      "next": {"ty": 64, "shape": {"scores": "$scores"}}}]}],
   ["scored.json", {"name": "scored", "ty": 64, "takes": {"scores": "any"}, "steps": []}],
   ["walked.json", {"name": "walked", "ty": 60, "takes": {"walk": "any"}, "steps": []}],
   ["explained.json", {"name": "explained", "ty": 61, "takes": {"why": "list<string>"},
@@ -457,6 +462,30 @@ async fn fr_rannoch_128_c1() {
     assert_eq!(scored(&shared), [("d4", 1.0)]);
     assert_eq!(scored(&learned), [("d3", 2_000.0), ("d2", 1_000.0)]);
     assert_eq!(katz["scores"]["cut"], json!(false));
+    app.stop().await;
+}
+
+/// #211: a pagerank read over a node whose row weights sum to 0 returns no NaN score.
+#[tokio::test(start_paused = true)]
+async fn issue_211_pagerank_over_a_node_whose_weights_sum_to_zero() {
+    let _one = ONE.lock().await;
+    // Given an app whose d1's one cite, of d2, weighs 0, so d1's rows sum to 0; and d2 cites d4
+    let app = App::start("zero-weights").await.unwrap();
+    let cite = "INSERT INTO cites VALUES (?1, ?2, ?3)";
+    for (doc, cited, at) in [("d1", "d2", 0), ("d2", "d4", 1)] {
+        app.conn.execute(cite, params![doc, cited, at]).unwrap();
+    }
+
+    // When the app sends a pagerank read from d1, weighing each cite by its column
+    let pagerank = app.read(66, &json!({ "node": "d1" })).await.unwrap();
+
+    // Then every node the read scores has a score, and none is NaN
+    let nodes = pagerank["scores"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for node in nodes {
+        let score = node["score"].as_f64();
+        assert!(score.is_some_and(|s| !s.is_nan()), "{node}");
+    }
     app.stop().await;
 }
 
