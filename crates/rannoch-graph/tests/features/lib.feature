@@ -70,6 +70,12 @@ Feature: rannoch-graph is utils over the app's ontology tables, and every read i
     When the app sends a read by each scorer, each as an event
     Then each read returns the scores of the nodes near d1, highest first
 
+  @module-rannoch-graph @issue-211
+  Scenario: A pagerank read over a node whose row weights sum to 0 returns no NaN score (issue_211_pagerank_over_a_node_whose_weights_sum_to_zero)
+    Given an app whose d1's one cite, of d2, weighs 0, so d1's rows sum to 0; and d2 cites d4
+    When the app sends a pagerank read from d1, weighing each cite by its column
+    Then every node the read scores has a score, and none is NaN
+
   @module-rannoch-graph @criterion-FR-RANNOCH-128-c2
   Scenario: No part of rannoch-graph stores or uses vectors (fr_rannoch_128_c2)
     Given rannoch-graph's signatures and manifest

@@ -66,10 +66,12 @@ pub(crate) fn score(
         Tuned::Shared { .. } => 2,
         Tuned::Learned => 1,
     };
-    // What a row passes on: from the hop it is in, its weight and its node's whole weight.
+    // What a row passes on: from the hop it is in, its weight and its node's whole weight. A
+    // node whose rows' weights sum to 0 passes nothing on in page rank.
     let pass = |hop: i64, w: f64, whole: f64| match tuned {
         Tuned::Katz { beta, .. } => beta * w,
-        Tuned::PageRank { restart, .. } => (1.0 - restart) * w / whole,
+        Tuned::PageRank { restart, .. } if whole.abs() > 0.0 => (1.0 - restart) * w / whole,
+        Tuned::PageRank { .. } => 0.0,
         Tuned::Shared { rare: true } if hop == 1 => w / whole.max(2.0).ln(),
         Tuned::Shared { .. } | Tuned::Learned => w,
     };
