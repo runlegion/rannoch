@@ -1,5 +1,6 @@
 # #134's scenarios, from FR-RANNOCH-125 (revision 11) and FR-RANNOCH-127 (revision 2), and
-# #135's, from FR-RANNOCH-126 (revision 6), and #136's, from FR-RANNOCH-128 (revision 7). Each
+# #135's, from FR-RANNOCH-126 (revision 6), and #136's, from FR-RANNOCH-128 (revision 7), and the
+# fix #211's, which traces to no requirement. Each
 # scenario names the test that drives it: in tests/scenarios.rs, or in src/ for the utils alone.
 Feature: rannoch-graph is utils over the app's ontology tables, and every read is an event
 
