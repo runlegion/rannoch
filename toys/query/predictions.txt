@@ -1,0 +1,78 @@
+query toy: predictions, written before any toy code ran (2026-11-30, kessel)
+
+For FR-RANNOCH-133 revision 4: "rannoch has query next to send; a query can send an event
+when done, to log it." The operator, 2026-11-30: "lets add query next to send, query can
+::send an event on query done to log it"; "we have proofs for this and add some new ones as
+needed".
+
+What this toy is. An app on rannoch main at 6467bdb (v0.2.0 plus two test chores), every crate
+by path, none changed. Its ontology is one table, cites (doc, cited, written). Rows are written
+by the built-in store step, through Events with the processor's writes, in a Warm. The
+existing read path is kept as the control: an event of ty 50 whose flow calls rannoch-graph's
+walk step and returns the result as an event of ty 60 (README, "A read is an event too").
+
+query, as the toy makes it. App code, not a flow: it takes the walk step from
+rannoch_graph::actions(&hoods), the same Hoods the flows use, and calls the step's
+Action::run with the walk's options and the node. It returns the step's result to the caller.
+When logging is on, its last act is one Sender::send of an event of ty 70 whose data is
+{"query": {"do": "walk", "with": <options>, "node": <node>}}. Nothing in rannoch is changed
+for this; whether that works is prediction P1.
+
+Read from the source before writing these, not run:
+- Sender::send returns Result<Status, Error>; the id the event is accepted with is not
+  returned (broker.rs). So an app cannot name the event it just sent, and cannot send a 2
+  about it.
+- An event with no source is set to status 0 at accept (Event docs). An event whose ty has no
+  flow gets a -1 saying "no processor" (README, "How it fails").
+- The read results of the existing path go to flows with no steps (scenarios.rs: "walked",
+  ty 60, steps []). A logged query can do the same.
+
+Data. 20,000 docs, d0 to d19999; doc i cites i+1, 2i and 3i+7, each mod 20,000: 60,000 cite
+events sent through Sender::send. Walk options: via cites from doc to cited, hops 2, cap 50.
+
+P1 query works on unchanged rannoch. Action::run called from app code, outside any flow,
+   returns a walk. For 200 nodes, query's result equals the walk in the ty 60 event that the
+   ty 50 read of the same node returns. 200 of 200.
+
+P2 query and the flows share hoods. For 2,000 nodes never read before, the first query of each
+   (cold) and the second (warm): warm p50 is at least 5 times faster than cold p50.
+   Cold p50 at most 500 us. Warm p50 at most 20 us.
+
+P3 the event read costs heartbeats. For 200 nodes, one at a time, the time from send of the
+   ty 50 event to its ty 60 result being readable on disk: p50 between 20 ms and 80 ms
+   (default heartbeat 20 ms: one batch for the 50, one for the 60 and the 2). So a warm query
+   is at least 1,000 times faster than the event read.
+
+P4 the log is one ordinary event per query. 10,000 warm queries with logging on, ty 70 with a
+   flow of no steps: _events then holds exactly 10,000 events of ty 70 at status 0; each has
+   exactly one 1 and one 2 about it and no -1; the data of each is the query sent, and the
+   multiset of nodes in them equals the nodes queried.
+
+P5 logging costs the caller little. Warm query with logging: p50 at most 10 us more than
+   without. The 10,000 logged queries return to the caller in at most 0.5 s in total, and
+   all 10,000 of their 2s are on disk within 3 s of the last query returning.
+
+P6 a logged query with no flow is binned. 100 queries logging to ty 71, which has no flow:
+   each ty 71 event gets exactly one -1 whose data is "no processor", no 2, and no retry
+   event. (Least sure: whether a 1 comes first, and whether the queue retries. Guess: one 1,
+   no retry, since a retry is for a failed run.)
+
+P7 a write drops the hood query reads. For 200 warm nodes: send a cite event from the node to
+   a doc its walk did not reach; once that event's 2 is readable on disk, query the node. The
+   result holds the new doc and equals a fresh walk made straight on a connection. At least
+   198 of 200; the misses, if any, are the window the crate docs name (after the append
+   commits, before the Warm drops).
+
+P8 with the events log set up, the query is in the log. Log::new around the append, its file
+   in the store's directory, default lanes: after the run the file holds one JSON line for
+   each of the 10,000 ty 70 events, and the data in each line is the query.
+
+P9 the lane decides. Run again with a settings file that puts ty 70 in its own lane:
+   (a) [lane.queries] tys = [70], events_log = false: the log file holds no ty 70 line, and
+       _events still holds all 10,000.
+   (b) [lane.queries] tys = [70], events_trim = true, with Trimmed around the append: once
+       every 2 is written, _events holds no ty 70 event and no status event about one.
+
+Not tested here: a query function inside rannoch-graph (this is app code calling a step); a
+caller-supplied log event for an app whose ty is its own enum; reads on a hood without the
+store; decay; any change to Sender.

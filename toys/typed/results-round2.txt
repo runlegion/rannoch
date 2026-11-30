@@ -1,0 +1,12 @@
+T1 no hood warm, rows into other: 10000 events at their 2 in 1.624580531s; the fold was handed 10000 rows in 263 calls: 24 ns a row, 916 ns a call
+planet hood seeded in 164.324229ms: nodes by hop [1, 15390, 2022, 318]
+T1a rows into a table no hood walks: 10000 events at their 2 in 1.203689556s; the fold was handed 10000 rows in 92 calls: 78 ns a row, 8474 ns a call
+T1b rows from nodes in no hood: 10000 events at their 2 in 1.09137556s; the fold was handed 10000 rows in 76 calls: 260 ns a row, 34149 ns a call
+T1b hood unchanged true
+T1c rows from the last hop: 10000 events at their 2 in 1.298207481s; the fold was handed 10000 rows in 83 calls: 1101 ns a row, 132686 ns a call
+T1c hood unchanged true; equals a fresh seed true
+T1d rows from inside: 10000 events at their 2 in 1.60604189s; the fold was handed 10000 rows in 115 calls: 2387 ns a row, 207524 ns a call
+T1d hood grew 17731 to 27731; equals a fresh seed true; seeds 1
+T4a 200 trigger events: the hood holds 200 of 200 at hop 3; equals a fresh seed true
+T4b 200 new placements of outside entities: whole in the hood, area row first 100 of 100, entity row first 100 of 100; equals a fresh seed true; seeds 1
+stopped: clean

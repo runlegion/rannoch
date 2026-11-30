@@ -1,0 +1,4 @@
+settings: [lane.default] memory_limit_bytes = 65536 
+100000 sent in 88.475474ms; 100000 rows written in 10.63352847s: 9404 events/s
+settings: [lane.default] memory_limit_bytes = 1048576 
+100000 sent in 69.400919ms; 100000 rows written in 14.025837793s: 7130 events/s

@@ -1,0 +1,6 @@
+hood run 1: 100000 sent in 63.197021ms; 100000 rows written in 65.659296868s: 1523 events/s
+typed run 1: 100000 sent in 81.358225ms; 100000 rows written in 78.778024448s: 1269 events/s
+hood run 2: 100000 sent in 63.959949ms; 100000 rows written in 71.742161822s: 1394 events/s
+typed run 2: 100000 sent in 59.356593ms; 100000 rows written in 79.061686439s: 1265 events/s
+hood run 3: 100000 sent in 59.44221ms; 100000 rows written in 84.773510199s: 1180 events/s
+typed run 3: 100000 sent in 59.427364ms; 100000 rows written in 75.352320006s: 1327 events/s

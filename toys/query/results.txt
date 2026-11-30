@@ -1,0 +1,50 @@
+query toy: results (2026-11-30, kessel). Predictions: predictions.txt, written first.
+Runs: results-plain.txt, results-nolog.txt, results-trim.txt (one process each; the store is
+one per process). rannoch main at 6467bdb, no crate changed. Release build, one machine (rzr),
+each run capped at 4 GB.
+
+P1 HOLDS. query works on unchanged rannoch: Action::run called from app code returns the
+   walk. Equal to the event read's result for 200 of 200 nodes, in all three runs, in both
+   orders (query first, event first).
+P2 HOLDS. Cold p50 163 to 165 us, warm p50 3.6 to 3.7 us: warm is 44 to 45 times faster.
+   Shared hoods: a query of a node the flow had read first took p50 13 us, against 165 us
+   cold. (13 us and not 3.7: those queries ran between event reads, with the queue busy.)
+P3 HOLDS in plain (p50 23.8 ms, predicted 20 to 80). nolog and trim: p50 45 ms. A warm query
+   is 6,477 to 12,454 times faster than the event read.
+P4 HOLDS (plain, nolog). 10,000 ty 70 events at 0 with no source; each with exactly one 1 and
+   one 2, no -1; 2,000 nodes, each logged 5 times, the data of each the query sent.
+P5 HOLDS (plain, nolog). Logging adds 1.6 to 2.2 us at p50. 10,000 logged queries returned to
+   the caller in 64 to 72 ms; all their 2s were on disk 0.65 to 0.82 s after the last.
+P6 HOLDS, and settles the guess. A log event of a ty with no flow: one 1 ("taken"), then one
+   -1 ("no processor"), no 2, no retry event. 100 of 100.
+P7 HOLDS (plain, nolog): the new doc is in the query's result 200 of 200, equal to a walk made
+   straight on a connection 200 of 200, none stale.
+P8 HOLDS. plain: the log file holds 10,000 ty 70 lines, each with the query as its data.
+P9a HOLDS. events_log = false on the queries lane: 0 ty 70 lines in the file, 10,000 ty 70
+   events in _events.
+P9b HOLDS at the end, FAILS on time. events_trim = true: at the end _events holds no ty 70 row
+   at all. But 30 s after the last query 9,365 of the 10,000 were still there, and for that
+   time every lane's writes were slow: 10 of P7's 200 cite events had no 2 within 10 s, and
+   P6's rows arrived after its 12 s wait.
+
+NOT PREDICTED
+
+1. Trimmed is slow on a large _events, and the cause is one query plan. TRIM_DONE
+   (crates/rannoch-events-trim/src/queries.rs) asks EXISTS (SELECT 1 FROM _events s WHERE
+   s.source = ?1 AND s.status = 2). SQLite answers it through _events_status_id (status = ?),
+   so it reads every 2 in the table for each event it trims. Measured on this toy's store
+   (71,000 rows at 2): 19.9 ms each by the planner's choice, 0.006 ms each when told to use
+   _events_source. Trimming 10,000 events therefore takes minutes and holds the write lock
+   while it does.
+
+2. The load was slow and uneven: 60,000 cite events sent through Sender::send reached their 2
+   in 22.7 s, 40.9 s and 56.8 s over the three runs (1,050 to 2,650 events/s), against the
+   README's 46,000 events/s for the store flow, which was measured with the events inserted
+   straight into _events. Not explained here. The toy polled count(*) of the 2s every 10 ms on
+   its own connection during the load, which may be part of it.
+
+READ FROM THE SOURCE, NOT RUN
+
+Sender::send returns Result<Status, Error> and not the id the event was accepted with, so an
+app cannot send a 2 about the event it just sent. A log event that needs no work therefore
+takes a flow with no steps, as the existing read results do (P4), or is binned (P6).

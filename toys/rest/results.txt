@@ -1,0 +1,21 @@
+rest toy: raw output is results-run.txt. Predictions: predictions.tsv, emitted to legion's
+uncertainty engine before the run (prediction-ids.tsv). They are witnessed by an agent that
+did not run the toy (../witness-brief.md), not by kessel. What follows is only what was not
+predicted, and what was not done.
+
+NOT PREDICTED
+- S3: walking is_a backwards from the planet's entities pulled 6,732 nodes into hop 3, where
+  the plain planet has 318 trigger targets there: the placements of the same entities in other
+  areas. The lookup filters them out by hop.
+- S4: 200 rows that touched the capped hood caused one reseed, not 200: the fold reads a hood
+  again once for a batch.
+- S7: with one mutex, more reader threads completed fewer calls in total than one thread.
+
+NOT DONE
+- A row that removes an edge. The store step only inserts, and nothing says how an app marks
+  that an edge has ended, so there was no design to toy.
+- The relay rerun on its own data (eavesdrop's T4 file): the file is not on this machine.
+- kessel's T1 to T3 from the rannoch-query RFC, re-aimed at query next to send.
+- The last-hop cost (1,101 ns a row in toys/typed) is still not explained.
+- Rows carried in a hood are read once at seed and when a node joins; a later change to a
+  carried row is not folded.

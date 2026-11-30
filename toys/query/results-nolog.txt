@@ -1,0 +1,26 @@
+mode nolog; settings: [lane.queries]
+tys = [70]
+events_log = false
+load: 60000 cite events sent, 60000 at their 2 in 40.850008543s, 59996 rows in cites
+P1 query equals the event read: 200 of 200
+P1 sample, d5: {"cut":false,"nodes":[{"hops":1,"id":"d10"},{"hops":1,"id":"d22"},{"hops":1,"id":"d6"},{"hops":2,"id":"d11"},{"hops":2,"id":"d12"},{"hops":2,"id":"d20"},{"hops":2,"id":"d23"},{"hops":2,"id":"d25"},{"hops":2,"id":"d37"},{"hops":2,"id":"d44"},{"hops":2,"id":"d7"},{"hops":2,"id":"d73"}]}
+P2 query cold: n 2000 p50 158.879µs p99 294.279µs min 142.788µs max 1.124883ms
+P2 query warm: n 2000 p50 3.61µs p99 8.347µs min 2.733µs max 19.999µs
+P2 warm is 44.0 times faster than cold
+P2 query of a node the flow read first: n 100 p50 15.054µs p99 32.977µs min 6.672µs max 34.847µs
+P3 event read, send to result on disk: n 200 p50 44.959487ms p99 86.450755ms min 22.900629ms max 87.690829ms
+P3 a warm query is 12454 times faster than the event read
+P5 warm query, no log: n 10000 p50 3.444µs p99 8.617µs min 2.581µs max 23.063µs
+P5 warm query, logged: n 10000 p50 5.615µs p99 32.858µs min 3.54µs max 217.443µs
+P5 logging adds 2.171µs at p50; 10,000 logged queries returned in 71.569705ms
+P5 2s of the logged queries on disk: 10000 after 650.833655ms from the last query
+P4 ty 70 events at 0 with no source: 10000; with exactly one 1, one 2, no -1: 10000; rows about them: 20000
+P4 nodes logged: 2000, each 5 times with the query as its data: 2000
+P4 sample data: {"query":{"do":"walk","node":"d1000","with":{"cap":50,"hops":2,"via":{"cites":{"from":"doc","to":"cited"}}}}}
+P6 ty 71 rows at status -1, with a source true: 100; data like "no processor"
+P6 ty 71 rows at status 0, with a source false: 100; data like {"query":{"do":"walk","node":"d1000","with":{"cap":50,"hops":2,"via":{"cites":{"from":"doc
+P6 ty 71 rows at status 1, with a source true: 100; data like "taken"
+P7 after a write: query holds the new doc 200 of 200; equals a straight walk 200 of 200; stale 0
+P8/P9 log file: 183300 lines, 0 ty 70 events, 0 with the query as data
+P8/P9 _events: 10000 ty 70 events, 30000 ty 70 rows in all
+stopped: clean

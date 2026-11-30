@@ -1,0 +1,23 @@
+[package]
+name = "toy-rest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+uuid = { version = "1", features = ["v7"] }
+rannoch-core = { path = "../../../typed-inplace/crates/rannoch-core" }
+rannoch-events = { path = "../../../typed-inplace/crates/rannoch-events" }
+rannoch-graph = { path = "../../../typed-inplace/crates/rannoch-graph" }
+rannoch-processor = { path = "../../../typed-inplace/crates/rannoch-processor" }
+rannoch-queue = { path = "../../../typed-inplace/crates/rannoch-queue" }
+rannoch-settings = { path = "../../../typed-inplace/crates/rannoch-settings" }
+rannoch-store = { path = "../../../typed-inplace/crates/rannoch-store" }
+
+[profile.release]
+debug = false

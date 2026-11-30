@@ -1,0 +1,106 @@
+hood toy: predictions, written before any toy code ran (2026-11-30, kessel)
+
+For FR-RANNOCH-127 revision 3: a hood returns something on which more queries and walks run
+in memory, without reading the store; a hood not accessed for its decay time is released;
+each access resets its decay. And the operator, 2026-11-30, on warden reading the combat log
+against a whole planet: "that stays warm for any calls?"; on legion's folding plan (research
+01a13819): "zero reason to fold and take that performance hit if there is no hood with this
+data in it or to be added"; "adjust and retoy".
+
+What is under test. A hood made by this toy's own code (src/hood.rs), not rannoch-graph's:
+- It is opened from a root over named via tables (table, from, to) to a number of hops, with
+  no cap. It holds each node with its hop count, and the edges out of every node inside the
+  last hop.
+- Calls run on it in memory: whether a node is in it and at what hop, and reach(node, hops),
+  a walk from any node inside it. A call opens no connection.
+- After the append commits a batch, its store rows are folded in, by these rules in order:
+  1. no hood is warm: nothing is done, and the batch's rows are not read;
+  2. the row's table is one no hood walks: skipped on the table's name;
+  3. the row's from-node is in no hood: skipped after one lookup;
+  4. the from-node is in a hood at the last hop: no fold, and the hood is kept;
+  5. else the edge is added, and the far node when it is new. A new node inside the last hop
+     has its own edges read from the store, so what it reaches joins too.
+- Each hood has a last-used time on tokio's clock, reset by every call. A hood idle for the
+  decay time is released by the next call, fold or keeper tick.
+
+rannoch main at 6467bdb, every crate by path, none changed. Today's code is the control:
+rannoch-graph's walk step and its Warm append.
+
+Data. Three tables filled by SQL straight from ~/swtor/data/spice.sqlite (kessel's output for
+the live game, 2026-11-09), not through events:
+  in_area (area, placement)    from area_log_ids and placements with an entity
+  is_a (placement, entity)     from placements
+  triggers (placeable, target, kind)  from the placeable_triggers view
+229,687 placements, 29,452 trigger rows. The planet is log area 137438986595: 15,390
+placements of 2,022 entities. Its hood: root the area, via in_area, is_a and triggers, 3 hops.
+
+H1 the hood is the planet. Seeding reads the store once, in at most 300 ms. Its nodes and hop
+   counts equal a set built by straight SQL joins: 15,390 at hop 1, 2,022 at hop 2, and the
+   distinct trigger targets of those entities at hop 3 (not counted beforehand; guess under
+   3,000). Exact.
+
+H2 any call stays warm. For every one of the 15,390 placements, reach(placement, 2), its
+   entity and what the entity triggers, equals a straight SQL join. 15,390 of 15,390. p50 at
+   most 2 us. The whole pass opens no connection.
+
+H3 today's code on the same job.
+   a. The planet as one walk (rannoch-graph's walk step from the area, 3 hops, cap 100,000):
+      cold 50 to 400 ms; a warm call at least 500 us at p50, because each call copies the
+      whole result. So H2's call is at least 250 times faster than today's warm call.
+   b. One walk step per placement (2 hops), 2,000 placements: cold p50 100 to 250 us each.
+      So H2's call is at least 50 times faster than a cold walk per log line.
+
+H4 memory. The process grows by at most 15 MB when the planet hood is seeded.
+
+H5 what a batch costs, by case. 10,000 store rows in one batch, through the append wrapper
+   over an inner append that does nothing; this toy's wrapper against today's Warm.
+   a. No hood warm. This toy: at most 50 us for the whole batch. Today's Warm: at least 3 ms
+      (it reads and parses every row, and builds a key for each column).
+   b. A hood warm, rows into a table it does not walk. This toy: at most 500 ns a row.
+   c. Rows into triggers from nodes in no hood. This toy: at most 700 ns a row; the hood is
+      unchanged.
+   d. Rows into triggers from 10,000 of its hop-3 nodes, the last hop. This toy: no fold, the
+      hood unchanged and still warm. Today's Warm: drops the planet walk, so its next call is
+      cold (at least 20 times its warm call).
+   e. Rows into triggers from its hop-2 nodes, each to a new target. This toy: at most 5 us a
+      row; the hood then equals a hood seeded fresh. Today's Warm: drops the walk.
+
+H6 the same through real events. The app running, the planet hood warm, rows written by the
+   store step and folded by the wrapper around Events.
+   a. 200 events, each a trigger from a planet entity to a new target: after their 2s the
+      hood holds all 200 at hop 3 and equals a fresh seed. It was seeded once.
+   b. 100 new placements of entities that are not on the planet and have triggers, the
+      in_area row sent before the is_a row; 100 more with the is_a row first. After their
+      2s the hood holds each placement at hop 1, its entity at hop 2 and that entity's
+      existing triggers at hop 3, and equals a fresh seed. 200 of 200.
+
+H7 decay, on a frozen tokio clock, decay 30 s.
+   a. Opened, then 31 s with no call: released.
+   b. A call at 29 s, then another 29 s: still warm. Then 31 s with no call: released.
+   c. After release nothing of it is indexed: a batch costs what H5a costs.
+   d. A call on a released hood says it is gone; opening it again seeds it again.
+
+Not tested: caps; as-of hoods; a row that removes an edge (the store step only inserts); one
+lock for each hood (this toy has one for all); rows carried in the hood (warden's match on
+position needs the placement's x, y and z, and this hood holds ids and edges only).
+
+ROUND 2, written before its code ran (2026-11-30). The operator, on the copy and second parse
+that made H5b and H5c fail: "move the json to a single call".
+
+Change. The wrapper no longer copies and parses every row. Before the append, holding the
+processor's writes, it looks at each row's JSON where it lies, by reference: the table's
+name, then each value as a node. Only a row that will change a hood (rules 1 to 4 all
+passed) is copied and parsed, once, and folded after the append commits. So a row's JSON is
+parsed by Events when it writes it, and nowhere else unless the row changes a hood.
+A hood opened between that look and the commit could miss a row; any hood seeded in that
+window is released after the commit, and its next call seeds it again.
+
+R1 a table no hood walks (H5b's batch): at most 150 ns a row through the wrapper (was 1,412
+   to 1,611).
+R2 nodes in no hood (H5c's batch): at most 300 ns a row (was 1,836 to 1,973).
+R3 rows from the last hop (H5d's batch): at most 400 ns a row (was 2,393 to 3,062); the hood
+   unchanged.
+R4 rows from inside (H5e's batch): at most 4 us a row, as before; the hood equals a fresh
+   seed.
+R5 H1, H2, H6a and H6b hold as in round 1.
+R6 a hood seeded between the look and the commit is released after the commit (a test).

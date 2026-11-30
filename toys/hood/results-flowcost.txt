@@ -1,0 +1,6 @@
+JSON path, round 1, rows into a table no hood walks: the wrapper looked at 10000 rows: 197 ns a row
+JSON path, round 1, rows from nodes in no hood: the wrapper looked at 10000 rows: 428 ns a row
+JSON path, round 2, rows into a table no hood walks: the wrapper looked at 10000 rows: 224 ns a row
+JSON path, round 2, rows from nodes in no hood: the wrapper looked at 10000 rows: 391 ns a row
+JSON path, round 3, rows into a table no hood walks: the wrapper looked at 10000 rows: 279 ns a row
+JSON path, round 3, rows from nodes in no hood: the wrapper looked at 10000 rows: 409 ns a row

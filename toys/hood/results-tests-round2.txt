@@ -1,0 +1,5 @@
+test hood::tests::fold_rules ... ok
+test hood::tests::h7_decay ... ok
+test hood::tests::h7_keeper_releases_with_no_call ... ok
+test hood::tests::r6_a_hood_seeded_in_the_window_is_released ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

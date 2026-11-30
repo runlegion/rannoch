@@ -1,0 +1,21 @@
+data: in_area 229687, is_a 229687, triggers 26479 rows, copied in 9.127116915s
+H1 seeded in 133.836897ms, 1 connection opened; nodes by hop [1, 15390, 2022, 318]; straight SQL [1, 15390, 2022, 318]; equal true
+H4 the process grew by 3.0 MB at the seed
+H2 reach(placement, 2) equals straight SQL: 15390 of 15390; p50 654ns p99 2.827µs; connections opened 0, store reads 0
+H3a today's planet walk: 17730 nodes, cut false; cold 128.872663ms; warm call p50 6.397045ms p99 12.193038ms; grew 80.9 MB
+H3a the hood's call is 9781 times faster than today's warm call
+H3b today's walk per placement, cold: p50 194.63µs p99 418.25µs; the hood's call is 298 times faster
+H5a no hood warm: this toy 1.642µs for the batch; today's Warm 28.784963ms (2878 ns a row)
+H5b rows into a table no hood walks: this toy 253 ns a row; today's Warm 1795 ns a row
+H5c rows from nodes in no hood: this toy 348 ns a row, hood unchanged true; today's Warm 2396 ns a row
+H5b the fold alone, rows already parsed: 47 ns a row (Folded { watched: 0, touched: 0, folded: 0 })
+H5c the fold alone, rows already parsed: 140 ns a row (Folded { watched: 10000, touched: 0, folded: 0 })
+H5c today's planet walk after b and c: 6.231484ms (warm p50 was 6.397045ms)
+H5d rows from the last hop: this toy 475 ns a row; hood unchanged true; reseeded false
+H5d today's Warm 5578 ns a row; its next planet walk took 100.39324ms, 16 times its warm call
+H5e rows from inside: this toy 2442 ns a row; hood grew 17731 to 27731; equals a fresh seed true; reseeded false; connections opened 0
+H5e today's Warm 7837 ns a row; its next planet walk took 140.80408ms (the rewarm before it 6.694065ms)
+H6a 200 trigger events, 200 at their 2: the hood holds 200 of 200 at hop 3; equals a fresh seed true; reseeded false
+H6b 200 new placements of outside entities, 400 events at their 2: whole in the hood, area row first 100 of 100, entity row first 100 of 100; equals a fresh seed true; reseeded false
+hood at the end: nodes by hop [1, 15590, 2222, 10681]; seeds 1, store reads 17813
+stopped: clean

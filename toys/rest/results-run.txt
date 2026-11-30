@@ -1,0 +1,20 @@
+S1 check before the index: 1 error(s): ["is_a<-: no index on is_a leads with entity"]
+S2 200 hoods over is_a backwards, no index on is_a(entity): 3.164942595s, 720 placements reached
+S2 200 hoods over is_a backwards, with the index: 17.767483ms, 720 placements reached
+S2 without the index it takes 178 times as long
+S1 check after the index: 0 error(s): []
+S3 hood with rows and is_a backwards: seeded in 223.466649ms, grew 39.0 MB, nodes by hop [1, 15390, 2022, 6732]
+S3 nearest placement of the entity within 10 units: equals straight SQL 2000 of 2000; p50 10.835µs
+S8 app's own ty enum: 100 of 100 queries answered; 100 log events of ty Queried at their 2
+S5 as of 2000: unchanged true; equals a fresh as-of seed true; holds 0 of the 200 later targets. No as-of: gained 200 of 200; equals a fresh seed true
+S4 cap 5,000: holds 5000 nodes besides the root, cut true; after 200 rows from its root: equals a fresh capped seed true, cut true (fresh true); seeded again 1 times
+S6 5,000 one-event writes: equal to a fresh seed at 10 of 10 checkpoints. Sent again, 5000 at their 2: rows added 0, folded 0; equals a fresh seed true
+S7 one mutex, 1 reader thread(s): 1327192 calls/s, 1.00 times one thread
+S7 read-write lock, 1 reader thread(s): 1540664 calls/s, 1.00 times one thread
+S7 one mutex, 2 reader thread(s): 975909 calls/s, 0.74 times one thread
+S7 read-write lock, 2 reader thread(s): 2924997 calls/s, 1.90 times one thread
+S7 one mutex, 4 reader thread(s): 891969 calls/s, 0.67 times one thread
+S7 read-write lock, 4 reader thread(s): 5180779 calls/s, 3.36 times one thread
+S7 one mutex, 8 reader thread(s): 825221 calls/s, 0.62 times one thread
+S7 read-write lock, 8 reader thread(s): 5868160 calls/s, 3.81 times one thread
+stopped: clean

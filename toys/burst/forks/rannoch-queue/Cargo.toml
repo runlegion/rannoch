@@ -1,0 +1,29 @@
+[package]
+name = "rannoch-queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["alloc", "clock"] }
+log = "0.4"
+rannoch-core = { path = "../../../../crates/rannoch-core" }
+rannoch-settings = { path = "../../../../crates/rannoch-settings" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+rannoch-core = { path = "../../../../crates/rannoch-core", features = ["testing"] }
+rannoch-events = { path = "../../../../crates/rannoch-events" }
+rannoch-processor = { path = "../rannoch-processor" }
+rannoch-store = { path = "../../../../crates/rannoch-store" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "test-util"] }
+uuid = { version = "1", features = ["v7"] }
+
+[lints]
+workspace = true

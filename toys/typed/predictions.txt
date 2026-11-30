@@ -1,0 +1,55 @@
+typed-rows toy: predictions, written before any of its code ran (2026-11-30, kessel)
+
+From the hood toy (toys/hood/results.txt): the fold costs 47 ns a row for a table no hood
+walks and 140 ns for a node in no hood, but reaching the fold cost 253 to 475 ns a row even
+after round 2, because a row is JSON from the store step until each reader parses it. The
+operator: "it would be faster to deserialize and reserialize around the actions, no?"; "ok".
+
+Change, in copies of two crates under toys/typed/forks (rannoch main at 6467bdb; the crates
+in crates/ are not touched):
+- rannoch-events: the processor's writes hold typed items, not JSON values. An item is a
+  store row, already parsed, or any other value. Events writes a store row from the typed
+  row with no parse. Events takes an optional fold: after a batch commits it is handed, by
+  reference, the store rows of the 2s that batch wrote.
+- rannoch-processor: where a step's action hands back its $graph, each item is made typed
+  once, there. Actions keep their JSON interface.
+The hood is toys/hood's, without its wrapper: the fold is the function Events calls.
+
+Data and planet as in the hood toy: log area 137438986595 from spice.
+
+T1 reaching the fold costs nothing more. With the planet hood warm, 10,000 events each
+   writing one row through the real store flow, the time spent inside the fold, per row:
+   a. rows into a table no hood walks: at most 100 ns (the fold alone was 47);
+   b. rows into triggers from nodes in no hood: at most 190 ns (the fold alone was 140);
+   c. rows into triggers from the hood's last hop: at most 250 ns; the hood unchanged;
+   d. rows into triggers from inside the hood: at most 3 us; the hood equals a fresh seed.
+   And with no hood warm, the fold is called and returns in at most 100 ns a batch.
+
+T2 the store flow's rate does not fall. rannoch-processor's own ignored test,
+   the_store_flow_rate (100,000 events, one store row each), run three times on the crates
+   as they are and three times on the copies: the copies' median rate is at least 95% of the
+   originals'.
+
+T3 the copies still behave. rannoch-processor's scenario tests pass against the copies, the
+   store-row scenarios among them (a refused row, a table the store does not have). All pass.
+
+T4 folding still works end to end, as H6a and H6b: 200 triggers and 200 new placements of
+   outside entities, in both row orders; the hood equals a fresh seed; seeded once.
+
+Not done here: the copies' unit tests inside src/ are not updated to the typed items, so
+they are not run; only the scenario tests are. Warm and rannoch-graph are not ported to the
+typed writes.
+
+ROUND 2, written before its code ran (2026-11-30). Round 1: T1a held (93 ns a row); T1b and
+T1c failed (518 and 1,507 ns a row against 190 and 250). Suspected cause, in this toy's own
+fold: it looks up every column of a row in the node index, three lookups for a triggers row,
+each in a large map that is cold between batches; and for a row from the last hop it copies
+the row's strings before it checks the hop. The fold alone, measured in the hood toy on
+10,000 rows in one tight loop, had the maps hot.
+
+Change: the fold looks up only the columns some hood walks from in that table, one for
+triggers, and checks the hop before it copies anything.
+
+U1 rows from nodes in no hood: at most 250 ns a row (was 518).
+U2 rows from the last hop: at most 400 ns a row (was 1,507); the hood unchanged.
+U3 rows from inside: at most 3 us a row; the hood equals a fresh seed. T4 holds as before.

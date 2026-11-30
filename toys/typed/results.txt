@@ -1,0 +1,54 @@
+typed-rows toy: results (2026-11-30, kessel). Predictions: predictions.txt, written first.
+Runs: results-run.txt (round 1), results-round2.txt (round 2), results-rate.txt (T2).
+rannoch main at 6467bdb; rannoch-events and rannoch-processor are the changed copies under
+forks/; crates/ is untouched. Release build, rzr, 4 GB cap.
+
+Each T1 number is the time inside the fold per row, for 10,000 events each writing one row
+through the real store flow. Round 1, then round 2 (the fold looks up only the columns a hood
+walks from, and checks the hop before copying).
+
+T1  no hood warm: FAILS as worded (at most 100 ns a batch): 682 / 916 ns a call, 23 / 24 ns a
+    row.
+T1a a table no hood walks: HOLDS. 93 / 78 ns a row (at most 100).
+T1b nodes in no hood: FAILS. 518 ns a row in round 1 (at most 190); 260 in round 2 (U1, at
+    most 250). Hood unchanged.
+T1c rows from the last hop: FAILS. 1,507 ns a row in round 1 (at most 250); 1,101 in round 2
+    (U2, at most 400). Hood unchanged, and equal to a fresh seed. Not explained: three or four
+    lookups in large maps that are cold between batches account for part of it.
+T1d rows from inside: HOLDS. 2,739 / 2,387 ns a row (at most 3 us); the hood grew from 17,731
+    to 27,731 nodes and equals a fresh seed; seeded once.
+T4  HOLDS. 200 triggers: 200 of 200 at hop 3. 200 new placements of outside entities, both
+    row orders: 100 of 100 each. The hood equals a fresh seed; seeded once.
+
+T2  NOT RUN AS PREDICTED, and FAILS on the number by the method used. The test the README
+    names, the_store_flow_rate, is not in the tree at 6467bdb. In its place one program
+    (src/bin/rate.rs, the same source in toys/hood and toys/typed): 100,000 events, one store
+    row each, sent through Sender::send, timed until every row is written.
+      crates as they are: 1,523, 1,394, 1,180 events/s   (median 1,394)
+      typed copies:       1,269, 1,265, 1,327 events/s   (median 1,269, 91% of the originals')
+    The two ranges overlap, so this does not show the copies are slower; it does not show they
+    are as fast either.
+
+T3  FAILS as worded (all pass). rannoch-processor's scenario tests against the copies: 28 of
+    31 pass. The 3 that fail build an app fixture that looks for rannoch's other crates
+    beside the crate under test, and the copy does not sit among them
+    (an_apps_ontology_crate_holds_the_table_its_store_step_writes,
+    the_apps_build_checks_its_flow_docs,
+    the_apps_build_gathers_the_signatures_a_separate_processor_crate_exports). So one
+    store-row scenario was not checked against the typed copies. The same 31 pass against
+    the crates as they are.
+
+NOT PREDICTED
+
+1. The store flow is slow under a burst, on the unchanged crates. 100,000 events are accepted
+   by send in 60 ms and take 65 to 85 s to reach their rows: 1,200 to 1,500 events/s. 10,000
+   events take about 1 s (round 1 and 2 above). So ten times the events took about seventy
+   times as long. The README's 46,000 events/s names a test that is no longer in the tree.
+   Seen before: the query toy's load (60,000 events in 23 to 57 s). Not looked into.
+
+2. The hood toy's numbers and these are not measured the same way. The hood toy timed one
+   batch of 10,000 rows in a tight loop, with the hood's maps hot; this toy times the fold in
+   the running app, about 100 rows a call, with the maps cold between calls. This toy has no
+   number for the JSON path in the running app, so "typed is faster in the running app" rests
+   on the mechanism (the copy and the second parse are gone) and on the hood toy's tight-loop
+   measure of that copy and parse (about 1,400 ns a row), not on a like-for-like run.

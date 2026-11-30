@@ -1,0 +1,4 @@
+test an_apps_ontology_crate_holds_the_table_its_store_step_writes ... ok
+test the_apps_build_checks_its_flow_docs ... ok
+test the_apps_build_gathers_the_signatures_a_separate_processor_crate_exports ... ok
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.28s

@@ -1,0 +1,73 @@
+hood toy: results (2026-11-30, kessel). Predictions: predictions.txt, written first.
+Runs: results-run.txt (first), results-run2.txt (second, with one measurement added after the
+first: the fold timed apart from the wrapper), results-tests.txt (H7). rannoch main at
+6467bdb, no crate changed; the hood is src/hood.rs. Release build, rzr, 4 GB cap. Numbers
+below are run 1, then run 2.
+
+Data: one planet from spice, log area 137438986595: 15,390 placements, 2,022 entities, 318
+trigger targets; 17,731 nodes with the root.
+
+H1 HOLDS. Seeded in 143 / 139 ms on one connection; nodes and hop counts equal straight SQL
+   exactly: [1, 15390, 2022, 318].
+H2 HOLDS. reach(placement, 2) equals straight SQL for 15,390 of 15,390; p50 723 / 568 ns,
+   p99 3.7 / 2.7 us; no connection opened, no store read.
+H3a HOLDS. Today's planet walk: cold 135 / 117 ms; a warm call 6.4 / 5.6 ms at p50. The hood's
+   call is 8,843 times faster than today's warm call.
+H3b HOLDS. Today's walk per placement, cold: p50 222 us. The hood's call is 307 times faster.
+H4 HOLDS. The process grew by 3.1 MB at the seed.
+H5a HOLDS. No hood warm: 1 to 2 us for a batch of 10,000 rows; today's Warm 23 to 29 ms.
+H5b FAILS as predicted (at most 500 ns a row): 1,611 / 1,412 ns a row through the wrapper.
+H5c FAILS as predicted (at most 700 ns a row): 1,973 / 1,836 ns a row through the wrapper;
+   the hood unchanged.
+   Cause, measured in run 2: the fold itself costs 43 ns a row for a table no hood walks and
+   133 ns a row for a node in no hood. The rest, about 1,400 to 1,700 ns a row, is the
+   wrapper copying each row out of the processor's writes and parsing it before the fold
+   sees it, as today's Warm does (2,000 to 2,300 ns a row). Rules 2 and 3 are cheap; reaching
+   them is not, while the wrapper parses first.
+H5d HOLDS for this toy: rows from the last hop fold nothing, the hood is unchanged and was not
+   seeded again. For today's Warm the number FAILS (predicted at least 20 times its warm
+   call): the planet walk was dropped and its next call took 109 / 92 ms, 17 / 16 times its
+   warm call. The drop happened; the ratio is low because today's warm call is itself slow.
+H5e HOLDS. Rows from inside: 3,706 / 3,413 ns a row through the wrapper; the hood grew from
+   17,731 to 27,731 nodes, equals a hood seeded fresh, was not seeded again, and opened no
+   connection. Today's Warm dropped the walk: its next call took 163 / 152 ms.
+H6a HOLDS. 200 trigger events through the store step: all 200 targets in the hood at hop 3;
+   equals a fresh seed; seeded once.
+H6b HOLDS. 200 new placements of entities from outside the planet: placement at hop 1, entity
+   at hop 2, the entity's existing triggers at hop 3, in both orders of the two rows, 100 of
+   100 each; equals a fresh seed; seeded once.
+H7 HOLDS. On a frozen clock with a 30 s decay: released after 31 s idle; a call at 29 s keeps
+   it; released 31 s after the last call; nothing of it indexed after release; a call on a
+   released hood says it is gone; opening it again seeds it again. The keeper task releases an
+   idle hood with no call made.
+
+NOT PREDICTED
+
+1. Today's planet walk cost 80.9 MB of process memory, against 3.1 MB for the hood holding
+   the same 17,731 nodes and their edges. Not looked into; the walk's SQL and the kept JSON
+   are the likely places.
+2. A warm call on today's planet walk is 6 ms, not microseconds: it copies all 17,730 nodes
+   on each call.
+
+WHAT THE FOLD NEEDS FROM THE APPEND
+
+To make rules 2 and 3 cost what the fold costs, the fold must see a batch's rows without a
+copy and a second parse. Events already parses each row to write it.
+
+ROUND 2 (results-round2.txt, results-tests-round2.txt). The wrapper looks at each row's JSON
+where it lies and parses only the rows that change a hood.
+
+R1 FAILS on the number (at most 150 ns a row): 253 ns a row for a table no hood walks, down
+   from 1,412 to 1,611.
+R2 FAILS on the number (at most 300): 348 ns a row for nodes in no hood, down from 1,836 to
+   1,973.
+R3 FAILS on the number (at most 400): 475 ns a row for rows from the last hop, down from 2,393
+   to 3,062; the hood unchanged.
+R4 HOLDS. Rows from inside: 2,442 ns a row; the hood equals a fresh seed.
+R5 HOLDS. H1, H2, H6a and H6b as in round 1.
+R6 HOLDS. A hood seeded between the look and the commit is released after the commit.
+
+The fold alone, on rows already parsed, is still 47 and 140 ns a row. What is left between
+that and 253 to 475 is finding each event's rows in the processor's writes by id and reading
+fields out of JSON values. Rows held as typed values from the store step onward would remove
+it.
