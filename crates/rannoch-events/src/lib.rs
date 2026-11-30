@@ -144,7 +144,41 @@ pub const MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migration
 
 /// rannoch-processor's graph writes and store rows by the id of the event they are about, until
 /// the append that carries its 2 takes them.
-pub type Writes = Arc<Mutex<HashMap<Uuid, Vec<Value>>>>;
+pub type Writes = Arc<Mutex<HashMap<Uuid, Vec<Item>>>>;
+
+/// One item a step's action gave in its `$graph`, made typed once, where the action hands it
+/// back: a store row, or any other value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// A store row, parsed.
+    Row(StoreRow),
+    /// Anything else, as given.
+    Other(Value),
+}
+
+impl From<Value> for Item {
+    fn from(value: Value) -> Self {
+        if value.get("store").is_some()
+            && let Ok(row) = StoreRow::deserialize(&value)
+        {
+            return Self::Row(row);
+        }
+        Self::Other(value)
+    }
+}
+
+/// What `Events` calls after a batch commits, with the store rows of the 2s it wrote.
+#[derive(Clone)]
+pub struct Fold(pub Arc<Folder>);
+
+/// The function a [`Fold`] holds.
+pub type Folder = dyn Fn(&[&StoreRow]) + Send + Sync;
+
+impl std::fmt::Debug for Fold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fold")
+    }
+}
 
 /// The row rannoch-processor's `store` step carries to the append that writes its event's 2,
 /// `{"store": {"table": T, "row": {column: value}}}`; any other field is refused.
@@ -183,6 +217,7 @@ pub struct Events {
     conn: Mutex<Connection>,
     queue: UnboundedSender<()>,
     writes: Writes,
+    fold: Option<Fold>,
 }
 
 impl Events {
@@ -193,6 +228,7 @@ impl Events {
             conn: Mutex::new(conn),
             queue,
             writes: Writes::default(),
+            fold: None,
         }
     }
 
@@ -201,6 +237,15 @@ impl Events {
     #[must_use]
     pub fn with_writes(self, writes: Writes) -> Self {
         Self { writes, ..self }
+    }
+
+    /// The append, handing `fold` the store rows of each batch's 2s once the batch commits.
+    #[must_use]
+    pub fn with_fold(self, fold: Fold) -> Self {
+        Self {
+            fold: Some(fold),
+            ..self
+        }
     }
 }
 
@@ -213,6 +258,18 @@ impl<T: Copy + Into<u16>, D: Serialize + From<String>> Append<T, D> for Events {
             let graph = || Ok(Err("graph: Events writes no graph rows".to_owned()));
             let replies = write_in(&mut tx, batch, taken, |_, _, _| graph())?;
             tx.commit().map_err(|_| Error::Store)?;
+            if let Some(fold) = &self.fold {
+                // A 2 the batch refused wrote no row.
+                let wrote = |source: &Uuid| !replies.iter().any(|r| r.source == Some(*source));
+                let rows = taken.iter().filter(|(s, _)| wrote(s)).flat_map(|(_, items)| items);
+                let rows: Vec<&StoreRow> = rows
+                    .filter_map(|item| match item {
+                        Item::Row(row) => Some(row),
+                        Item::Other(_) => None,
+                    })
+                    .collect();
+                (fold.0)(&rows);
+            }
             Ok(replies)
         })?;
         let _ = self.queue.send(());
@@ -227,7 +284,7 @@ impl<T: Copy + Into<u16>, D: Serialize + From<String>> Append<T, D> for Events {
 pub fn taking<T, D, R>(
     writes: &Writes,
     batch: &[Event<T, D>],
-    commit: impl FnOnce(&[(Uuid, Vec<Value>)]) -> Result<R, Error>,
+    commit: impl FnOnce(&[(Uuid, Vec<Item>)]) -> Result<R, Error>,
 ) -> Result<R, Error> {
     let held = || writes.lock().unwrap_or_else(PoisonError::into_inner);
     let twos = batch.iter().filter(|e| e.status == Status::Processed);
@@ -289,7 +346,7 @@ where
 pub fn write_in<T, D>(
     tx: &mut Transaction<'_>,
     batch: &[Event<T, D>],
-    taken: &[(Uuid, Vec<Value>)],
+    taken: &[(Uuid, Vec<Item>)],
     mut other: impl FnMut(&Connection, &Uuid, &Value) -> Result<Result<(), String>, Error>,
 ) -> Result<Vec<Event<T, D>>, Error>
 where
@@ -324,9 +381,12 @@ where
     for (source, items) in taken.iter().filter(|(s, _)| !unstored.contains(s)) {
         let point = tx.savepoint().map_err(|_| Error::Store)?;
         let written = items.iter().try_for_each(|item| {
-            if store_in(&point, item)? {
-                return Ok(());
-            }
+            let item = match item {
+                Item::Row(row) => return store_in(&point, row),
+                // An item with a store key that did not read as a store row fails the batch.
+                Item::Other(item) if item.get("store").is_some() => return Err(Unwritten::Failed),
+                Item::Other(item) => item,
+            };
             let written = other(&point, source, item).map_err(|_| Unwritten::Failed)?;
             written.map_err(Unwritten::Refused)
         });
@@ -371,12 +431,8 @@ enum Unwritten {
 
 /// Inserts `item` on `conn` when it has a `store` key, as a [`StoreRow`]: true; false for an item
 /// with no `store` key, left to the caller.
-fn store_in(conn: &Connection, item: &Value) -> Result<bool, Unwritten> {
-    if item.get("store").is_none() {
-        return Ok(false);
-    }
-    let stored = StoreRow::deserialize(item).map_err(|_| Unwritten::Failed)?;
-    let StoreRow::Store { table, row } = &stored;
+fn store_in(conn: &Connection, stored: &StoreRow) -> Result<(), Unwritten> {
+    let StoreRow::Store { table, row } = stored;
     let mut insert = stored.insert(conn).map_err(|_| Unwritten::Failed)?;
     let values = row.iter().map(|(column, value)| {
         Ok(match value {
@@ -398,7 +454,7 @@ fn store_in(conn: &Connection, item: &Value) -> Result<bool, Unwritten> {
     });
     let values = values.collect::<Result<Vec<_>, Unwritten>>()?;
     match insert.execute(params_from_iter(values)) {
-        Ok(_) => Ok(true),
+        Ok(_) => Ok(()),
         // A value an INTEGER PRIMARY KEY cannot hold is a mismatch, not a constraint.
         Err(e)
             if matches!(
@@ -539,7 +595,7 @@ mod tests {
         // the second's adds none.
         for _ in 0..2 {
             let source = new_id();
-            writes.lock().unwrap().insert(source, vec![item("t")]);
+            writes.lock().unwrap().insert(source, vec![item("t").into()]);
             Append::append(&events, &[two(source)]).unwrap();
             assert_eq!(signals.try_recv(), Ok(()));
         }
@@ -549,17 +605,17 @@ mod tests {
 
         // A store row into a table the store does not have fails the batch, which puts it back.
         let source = new_id();
-        writes.lock().unwrap().insert(source, vec![item("nope")]);
+        writes.lock().unwrap().insert(source, vec![item("nope").into()]);
         let failed = Append::append(&events, &[event(new_id()), two(source)]);
         assert_eq!(failed.err(), Some(Error::Store));
         assert!(signals.try_recv().is_err());
         assert_eq!(count(&events.conn.lock().unwrap()), 2);
-        assert_eq!(writes.lock().unwrap()[&source], [item("nope")]);
+        assert_eq!(writes.lock().unwrap()[&source], [super::Item::from(item("nope"))]);
 
         // An item with a store key that is not a StoreRow fails the batch the same way.
         let near = new_id();
         let item = json!({ "store": { "table": "t" } });
-        writes.lock().unwrap().insert(near, vec![item]);
+        writes.lock().unwrap().insert(near, vec![item.into()]);
         let failed = Append::append(&events, &[two(near)]);
         assert_eq!(failed.err(), Some(Error::Store));
     }
@@ -581,7 +637,7 @@ mod tests {
     /// A 2 whose source's store row `item` is in `writes`.
     fn two_with(writes: &Writes, item: serde_json::Value) -> Event<Ty, String> {
         let source = new_id();
-        writes.lock().unwrap().insert(source, vec![item]);
+        writes.lock().unwrap().insert(source, vec![item.into()]);
         Event {
             source: Some(source),
             status: Status::Processed,
@@ -655,7 +711,7 @@ mod tests {
         // A store row, then an item that is not one.
         let source = new_id();
         let op = json!({ "set": { "node": "n", "key": "k", "value": 1 } });
-        writes.lock().unwrap().insert(source, vec![row("b"), op]);
+        writes.lock().unwrap().insert(source, vec![row("b").into(), op.into()]);
         let bad = Event {
             source: Some(source),
             status: Status::Processed,
@@ -720,7 +776,7 @@ mod tests {
         };
         let (x, y) = (new_id(), new_id());
         let row = json!({ "store": { "table": "t", "row": { "k": "a" } } });
-        writes.lock().unwrap().insert(x, vec![row]);
+        writes.lock().unwrap().insert(x, vec![row.into()]);
         // A 2 of x, with a store row; a 0 the app sent with y as its source; and one that serializes
         let two = at(Some(x), Status::Processed, unwritable());
         let sourced = at(Some(y), Status::Added, unwritable());

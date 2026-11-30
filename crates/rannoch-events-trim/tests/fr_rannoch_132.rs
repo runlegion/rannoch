@@ -117,7 +117,7 @@ async fn a_private_lane_keeps_nothing_in_the_log_and_trims_behind_itself() -> Re
 
     for (ty, id, lane) in [(PRIVATE, private, "private"), (OPEN, open, "open")] {
         let row = json!({ "store": { "table": "notes", "row": { "lane": lane } } });
-        writes.lock().map_err(|_| "poisoned")?.insert(id, vec![row]);
+        writes.lock().map_err(|_| "poisoned")?.insert(id, vec![row.into()]);
         sender.send(event(ty, Some(id), Status::Processed))?;
     }
     let done = || count(&path, PRIVATE) == 0 && count(&path, OPEN) == 3;

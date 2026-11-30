@@ -392,7 +392,7 @@ impl Action for Store {
     }
 }
 
-pub use rannoch_events::Writes;
+pub use rannoch_events::{Item, Writes};
 
 /// The app's flows, one [`Flow`] for each flow's `ty`: the queue's [`Flows`]. `T` is the app's
 /// event type, made from each `ty` with `TryFrom<u16>`, and `D` its data, made from a JSON value.
@@ -648,7 +648,7 @@ fn run(
     flow: &FlowDoc,
     actions: &HashMap<String, Arc<dyn Action>>,
     data: Map<String, Value>,
-    graph: &mut Vec<Value>,
+    graph: &mut Vec<Item>,
 ) -> Result<Vec<(u16, Map<String, Value>, u64)>, String> {
     let (mut vals, mut nexts) = (data, Vec::new());
     for (i, step) in flow.steps.iter().enumerate() {
@@ -665,7 +665,7 @@ fn run(
                 {
                     return Err(format!("{link} gave a store row in $graph"));
                 }
-                Some(Value::Array(mut writes)) => graph.append(&mut writes),
+                Some(Value::Array(writes)) => graph.extend(writes.into_iter().map(Item::from)),
                 Some(g) => return Err(format!("{link} gave $graph as {}, not list", type_of(&g))),
                 None => {}
             }
@@ -826,14 +826,14 @@ mod tests {
 
         assert_eq!(calls.lock().unwrap()[1].1, obj(&json!({ "x": "a" })));
         assert_eq!(ran.unwrap(), [(2, obj(&json!({ "got": { "x": "a" } })), 0)]);
-        assert_eq!(graph, [json!({ "node": 1 }), json!({ "node": 2 })]);
+        assert_eq!(graph, [super::Item::from(json!({ "node": 1 })), super::Item::from(json!({ "node": 2 }))]);
     }
 
     /// Runs an event of `ty`, whose root is another event, through the processor's flow for
     /// `ty`: 70 gives a write and succeeds, 71 gives a write and then fails, 72 gives a write and
     /// then a `$graph` that is not a list. Returns the run's result, the event's id, what the
     /// processor's writes then hold and what it sent.
-    async fn wrote(ty: u16) -> (Result<(), String>, Uuid, HashMap<Uuid, Vec<Value>>, Sent) {
+    async fn wrote(ty: u16) -> (Result<(), String>, Uuid, HashMap<Uuid, Vec<super::Item>>, Sent) {
         let flows = json!([
             { "name": "writes", "ty": 70, "takes": {}, "steps": [{ "do": "a" }] },
             { "name": "fails", "ty": 71, "takes": {}, "steps": [{ "do": "a.fail" }] },
@@ -881,7 +881,7 @@ mod tests {
         let (ran, event, writes, _) = wrote(70).await;
         assert_eq!(ran, Ok(()));
         let node = json!({ "node": "n1" });
-        assert_eq!(writes, HashMap::from([(event, vec![node])]));
+        assert_eq!(writes, HashMap::from([(event, vec![node.into()])]));
     }
 
     #[tokio::test(start_paused = true)]

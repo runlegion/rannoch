@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rannoch_core::{Append, Error, Event, Status};
-use rannoch_events::{StoreRow, Writes};
+use rannoch_events::{Item, StoreRow, Writes};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -158,7 +158,7 @@ impl<A> Warm<A> {
 impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
     fn append(&self, batch: &[Event<T, D>]) -> Result<Vec<Event<T, D>>, Error> {
         // The items of each 2, read before the append takes them.
-        let items: Vec<(Uuid, Vec<Value>)> = {
+        let items: Vec<(Uuid, Vec<Item>)> = {
             let held = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
             let twos = batch.iter().filter(|e| e.status == Status::Processed);
             twos.filter_map(|e| Some((e.source?, held.get(&e.source?)?.clone())))
@@ -168,7 +168,10 @@ impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
         // A 2 the append refused wrote no row; dropping a hood it names only makes it read again.
         let rows = items.into_iter().flat_map(|(_, items)| items);
         let rows: Vec<StoreRow> = rows
-            .filter_map(|i| serde_json::from_value(i).ok())
+            .filter_map(|i| match i {
+                Item::Row(row) => Some(row),
+                Item::Other(_) => None,
+            })
             .collect();
         self.hoods.cool(&rows);
         Ok(replies)
@@ -328,8 +331,8 @@ mod tests {
         let touching =
             json!({ "store": { "table": "cites", "row": { "doc": "d2", "cited": "d5" } } });
         let (one, two) = (rannoch_core::clock::new_id(), rannoch_core::clock::new_id());
-        writes.lock().unwrap().insert(one, vec![touching.clone()]);
-        writes.lock().unwrap().insert(two, vec![touching]);
+        writes.lock().unwrap().insert(one, vec![touching.clone().into()]);
+        writes.lock().unwrap().insert(two, vec![touching.into()]);
 
         let failing = Warm::new(Stub(writes.clone(), true), writes.clone(), hoods.clone());
         assert!(failing.append(&[event(two, Status::Processed)]).is_err());
