@@ -118,7 +118,7 @@ mod broker;
 pub mod clock;
 mod lane;
 
-pub use broker::{Append, Config, LaneSettings, Rannoch, Sender, Storage, lane_settings};
+pub use broker::{Append, Ask, Config, LaneSettings, Rannoch, Sender, Storage, lane_settings};
 
 use std::fmt;
 

@@ -400,6 +400,99 @@ pub use rannoch_events::Writes;
 pub struct Processor<T, D> {
     flows: HashMap<u16, Arc<Flow<T, D>>>,
     writes: Writes,
+    asks: Asks,
+}
+
+/// What a query's run needs: the flow docs, the actions, and a connection to see when the
+/// events a flow sent are done.
+struct Asks {
+    docs: Arc<Vec<FlowDoc>>,
+    actions: HashMap<String, Arc<dyn Action>>,
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl std::fmt::Debug for Asks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Asks")
+    }
+}
+
+impl<T, D> rannoch_core::Ask<T, D> for Processor<T, D>
+where
+    T: TryFrom<u16> + Into<u16> + Copy + PartialEq + std::fmt::Debug + Send + Sync + 'static,
+    D: From<Value> + Serialize + std::fmt::Debug + Send + Sync + 'static,
+{
+    fn ask(&self, ty: T, data: D, sender: &Sender<T, D>) -> Result<D, String> {
+        let ty: u16 = ty.into();
+        let doc = self.asks.docs.iter().find(|d| d.ty == ty);
+        let doc = doc.ok_or_else(|| format!("no flow for ty {ty}"))?;
+        let Value::Object(data) = serde_json::to_value(&data).map_err(|e| e.to_string())? else {
+            return Err("a query's data is not an object".to_owned());
+        };
+        // The rows a store step gives have no 2 to be written with: a query has no event.
+        let mut rows = Vec::new();
+        let (vals, nexts) = run_vals(doc, &self.asks.actions, data, &mut rows)?;
+        let mut sent = Vec::new();
+        for (to, data, delay) in nexts {
+            let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();
+            let at = at.and_then(|d| clock::now().checked_add_signed(d));
+            let to = T::try_from(to).map_err(|_| format!("ty {to} is not the app's"))?;
+            let event = Event {
+                id: Uuid::nil(),
+                source: None,
+                ty: to,
+                data: D::from(Value::Object(data)),
+                run_at: at,
+                status: Status::Added,
+            };
+            sent.push(sender.send_id(event).map_err(|e| e.to_string())?);
+        }
+        self.done(sent)?;
+        Ok(D::from(Value::Object(vals)))
+    }
+}
+
+impl<T, D> Processor<T, D> {
+    /// Waits until every event in `sent`, and every event sent about one of them, has a 2 or a
+    /// -1 on disk.
+    fn done(&self, mut sent: Vec<Uuid>) -> Result<(), String> {
+        let ended = "SELECT EXISTS (SELECT 1 FROM _events INDEXED BY _events_source
+            WHERE source = ?1 AND status IN (2, -1))";
+        let sends = "SELECT id FROM _events INDEXED BY _events_source WHERE source = ?1 AND status = 0";
+        let start = clock::elapsed();
+        while !sent.is_empty() {
+            let mut waiting = false;
+            {
+                let conn = lock(&self.asks.conn);
+                let mut i = 0;
+                while i < sent.len() {
+                    let id = sent[i].to_string();
+                    i += 1;
+                    let mut st = conn.prepare_cached(sends).map_err(|e| e.to_string())?;
+                    let more = st.query_map([&id], |r| r.get::<_, String>(0));
+                    for child in more.map_err(|e| e.to_string())?.flatten() {
+                        if let Ok(child) = Uuid::parse_str(&child)
+                            && !sent.contains(&child)
+                        {
+                            sent.push(child);
+                        }
+                    }
+                    let over = conn.query_row(ended, [&id], |r| r.get::<_, bool>(0));
+                    waiting |= !over.map_err(|e| e.to_string())?;
+                }
+            }
+            if !waiting {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(120) {
+                return Err("the events the flow sent were not done in 120 s".to_owned());
+            }
+            // A query's run is a blocking task of rannoch's runtime, so it can wait on tokio's time.
+            let wait = tokio::time::sleep(Duration::from_millis(2));
+            tokio::runtime::Handle::current().block_on(wait);
+        }
+        Ok(())
+    }
 }
 
 impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<T, D> {
@@ -490,9 +583,15 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
             let run = Box::new(process);
             by_ty.insert(ty, Arc::new(Flow { run }));
         }
+        let asks = Asks {
+            docs,
+            actions: by_name,
+            conn,
+        };
         Ok(Self {
             flows: by_ty,
             writes,
+            asks,
         })
     }
 }
@@ -650,6 +749,17 @@ fn run(
     data: Map<String, Value>,
     graph: &mut Vec<Value>,
 ) -> Result<Vec<(u16, Map<String, Value>, u64)>, String> {
+    run_vals(flow, actions, data, graph).map(|(_, nexts)| nexts)
+}
+
+/// As [`run`], giving the flow's values as they stand after its last step, with its nexts.
+#[expect(clippy::type_complexity, reason = "a run's values and its nexts")]
+fn run_vals(
+    flow: &FlowDoc,
+    actions: &HashMap<String, Arc<dyn Action>>,
+    data: Map<String, Value>,
+    graph: &mut Vec<Value>,
+) -> Result<(Map<String, Value>, Vec<(u16, Map<String, Value>, u64)>), String> {
     let (mut vals, mut nexts) = (data, Vec::new());
     for (i, step) in flow.steps.iter().enumerate() {
         let (mut input, mut result) = (vals.clone(), Map::new());
@@ -701,7 +811,7 @@ fn run(
         };
         nexts.extend(shaped(to, &vals)?);
     }
-    Ok(nexts)
+    Ok((vals, nexts))
 }
 
 /// The nexts `to` sends from `vals`: one, or with `each` one per item of the list it names,

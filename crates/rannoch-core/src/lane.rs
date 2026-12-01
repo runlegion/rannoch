@@ -144,6 +144,9 @@ mod tests {
 
     fn broker(lanes: Vec<Lane<u8, ()>>) -> Arc<Mutex<Broker<u8, ()>>> {
         Arc::new(Mutex::new(Broker {
+            asks: None,
+            queries: Vec::new(),
+            handle: None,
             lanes,
             closed: false,
             ids: ContextV7::new(),
