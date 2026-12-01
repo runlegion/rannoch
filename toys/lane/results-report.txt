@@ -1,0 +1,9 @@
+branch toys/query-lane; settings: [lane.queries]; tys = [80, 83, 86, 87]; events = false
+R4 1,000 runs with no `later`: 1000 gave their own values with the right sum; rows in _events before 0, after 0
+R1 100 runs whose answer comes from the last of three events: 100 got the last flow's values, with the value asked with
+R2 the row the flow before it stored: seen by the answering flow when it ran 100 of 100; in the store when the caller got its answer 100 of 100
+R7 an event flow's step after its own store step saw the stored row 0 of 100 times (100 answered)
+R3 when the storing flow is the one that answers: the row was in the store when the caller got its answer 0 of 100
+afterwards the store holds 200 of the 200 rows those flows stored
+R6 50 runs with no event whose own flow has a store step: 50 failed naming the store row and the missing event; rows written 0; the error: Some(Err("direct gave a store row, and a run on a lane that carries no events has no event to carry it"))
+stopped: clean
