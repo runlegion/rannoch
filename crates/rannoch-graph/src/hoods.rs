@@ -173,6 +173,16 @@ impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
         self.hoods.cool(&rows);
         Ok(replies)
     }
+
+    fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+        self.append.rows(rows)?;
+        let rows: Vec<StoreRow> = rows
+            .iter()
+            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .collect();
+        self.hoods.cool(&rows);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

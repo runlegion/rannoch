@@ -128,4 +128,8 @@ impl<T: Copy + Into<u16>, D: Serialize, A: Append<T, D>> Append<T, D> for Log<A>
         }
         Ok(replies)
     }
+
+    fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        self.append.rows(rows)
+    }
 }

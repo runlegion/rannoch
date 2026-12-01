@@ -218,6 +218,18 @@ impl<T: Copy + Into<u16>, D: Serialize + From<String>> Append<T, D> for Events {
         let _ = self.queue.send(());
         Ok(replies)
     }
+
+    fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+        let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = conn.transaction().map_err(|_| Error::Store)?;
+        for row in rows {
+            // Anything but a store row the table takes fails the write, and nothing is written.
+            if !matches!(store_in(&tx, row), Ok(true)) {
+                return Err(Error::Store);
+            }
+        }
+        tx.commit().map_err(|_| Error::Store)
+    }
 }
 
 /// Takes the items `writes` holds under the source of each 2 in `batch` and hands them to

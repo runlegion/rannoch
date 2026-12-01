@@ -147,6 +147,7 @@ mod tests {
             asks: None,
             queries: Vec::new(),
             handle: None,
+            append: None,
             lanes,
             closed: false,
             ids: ContextV7::new(),

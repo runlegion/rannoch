@@ -42,6 +42,17 @@ pub trait Append<T, D>: fmt::Debug + Send + Sync {
     /// `Store` when the write fails. The lane then logs the failure, puts the batch back on its
     /// heap ahead of the events sent since, and hands all of them over at its next batch.
     fn append(&self, batch: &[Event<T, D>]) -> Result<Vec<Event<T, D>>, Error>;
+
+    /// Writes rows that no event carries, as one write: the store rows of a run on a lane that
+    /// carries no events. An append that cannot write them says so.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the write fails, a row is refused, or the append writes no rows.
+    fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        let _ = rows;
+        Err(Error::Store)
+    }
 }
 
 /// What core needs to answer a query: the flows, run with no event.
@@ -164,6 +175,8 @@ pub(crate) struct Broker<T, D> {
     pub(crate) asks: Option<Arc<dyn Ask<T, D>>>,
     /// The runtime each query's run is spawned on.
     pub(crate) handle: Option<Handle>,
+    /// The append, for the rows a run with no event hands over.
+    pub(crate) append: Option<Arc<dyn Append<T, D>>>,
 }
 
 impl<T, D> Broker<T, D> {
@@ -330,6 +343,7 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
             queries,
             asks: config.asks,
             handle: handle.clone(),
+            append: config.append.clone(),
         }));
         let (finished, done) = mpsc::channel::<()>(1);
         if let (Some(append), Some(handle)) = (config.append, handle) {
@@ -372,6 +386,10 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
         {
             let mut held = lock(&self.broker);
             held.closed = true;
+            // The queue keeps a sender, and so the broker, until it is joined: let go of the
+            // append and the flows now, or the append's signal never closes and the join waits.
+            held.append = None;
+            held.asks = None;
             for lane in &held.lanes {
                 lane.wake.notify_one();
             }
@@ -445,6 +463,24 @@ impl<T: PartialEq, D> Sender<T, D> {
     /// `Closed` when rannoch is shutting down; `Config` for a ty of a lane that carries queries.
     pub fn send_id(&self, event: Event<T, D>) -> Result<Uuid, Error> {
         lock(&self.broker).send_id(event)
+    }
+
+    /// Hands the append rows that no event carries: the store rows of a run on a lane that
+    /// carries no events. They are in the store when this returns.
+    ///
+    /// # Errors
+    ///
+    /// `Closed` when rannoch is shutting down; `Config` when the configuration has no append;
+    /// `Store` when the append cannot write them.
+    pub fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        let append = {
+            let held = lock(&self.broker);
+            if held.closed {
+                return Err(Error::Closed);
+            }
+            held.append.clone().ok_or(Error::Config)?
+        };
+        append.rows(rows)
     }
 }
 

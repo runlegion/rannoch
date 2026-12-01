@@ -515,8 +515,7 @@ impl Action for Answer {
 
 impl<T: TryFrom<u16> + PartialEq, D: From<Value>> Processor<T, D> {
     /// Runs `doc` on `data` with no event behind the run, sends what it sends, and gives its
-    /// values. A store row fails the run: a row is written with an event's 2, and this run has
-    /// none.
+    /// values. Its store rows go to the append before its events are sent.
     fn run_asked(
         &self,
         doc: &FlowDoc,
@@ -525,11 +524,10 @@ impl<T: TryFrom<u16> + PartialEq, D: From<Value>> Processor<T, D> {
     ) -> Result<Map<String, Value>, String> {
         let mut rows = Vec::new();
         let (vals, nexts) = run_vals(doc, &self.asks.actions, data, &mut rows)?;
+        // A row is written with its event's 2, and this run has none: its lane hands the rows to
+        // the append itself, so a flow means the same here as on any lane.
         if !rows.is_empty() {
-            let name = &doc.name;
-            return Err(format!(
-                "{name} gave a store row, and a run on a lane that carries no events has no event to carry it"
-            ));
+            sender.rows(&rows).map_err(|e| format!("store: {e}"))?;
         }
         for (to, data, delay) in nexts {
             let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();

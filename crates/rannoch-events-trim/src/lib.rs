@@ -163,4 +163,8 @@ impl<T: Copy + Into<u16>, D, A: Append<T, D>> Append<T, D> for Trimmed<A> {
         }
         Ok(replies)
     }
+
+    fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        self.append.rows(rows)
+    }
 }
