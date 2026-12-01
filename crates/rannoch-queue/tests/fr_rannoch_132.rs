@@ -1146,3 +1146,86 @@ async fn a_restart_resumes_each_lane_from_its_last_read() -> Result<()> {
     assert_eq!(ran(&record).len(), 2, "{:?}", ran(&record));
     app.stop().await
 }
+
+/// The data of each event that has a 1, in the order the 1s were sent, which is the order of the
+/// 1s' ids.
+fn ones_in_order(path: &Path) -> Result<Vec<String>> {
+    let rows = rows(path)?;
+    let mut ones = Vec::new();
+    for one in rows.iter().filter(|r| r.5 == 1) {
+        let event = rows.iter().find(|r| Some(r.0) == one.1).ok_or("no event")?;
+        ones.push(event.3.clone());
+    }
+    Ok(ones)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_starts_its_held_events_in_id_order() -> Result<()> {
+    const NAME: &str = "a_lane_starts_its_held_events_in_id_order";
+    if !child(NAME, "")? {
+        return Ok(());
+    }
+    // Given a lane whose dispatcher has read several events
+    let pages: Vec<String> = (0..8).map(|i| format!("\"page{i}\"")).collect();
+    let flows = ByTy(HashMap::from([(30, flow(|_| {}))]));
+    let seed = |conn: &mut Connection| -> Result<()> {
+        for page in &pages {
+            _events::factory()
+                .id(clock::new_id().to_string())
+                .ty(30)
+                .data(page.clone())
+                .status(0)
+                .insert(conn)?;
+        }
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    let path = store_of(NAME);
+
+    // When it starts them
+    app.signal.send(())?;
+    let all = || ones_in_order(&path).is_ok_and(|ones| ones.len() == pages.len());
+    assert!(until(Duration::from_secs(5), all).await);
+
+    // Then their 1s are sent in id order
+    assert_eq!(ones_in_order(&path)?, pages);
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_scheduled_lane_starts_the_first_held_event_that_is_due() -> Result<()> {
+    const NAME: &str = "the_scheduled_lane_starts_the_first_held_event_that_is_due";
+    if !child(NAME, "")? {
+        return Ok(());
+    }
+    // Given the scheduled lane holds an event not yet due before one that is due
+    let (later, due) = (
+        clock::now() + TimeDelta::hours(1),
+        clock::now() - TimeDelta::minutes(1),
+    );
+    let seed = |conn: &mut Connection| -> Result<()> {
+        for (data, run_at) in [("\"later\"", later), ("\"due\"", due)] {
+            _events::factory()
+                .id(clock::new_id().to_string())
+                .ty(30)
+                .data(data)
+                .run_at(run_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .status(0)
+                .insert(conn)?;
+        }
+        Ok(())
+    };
+    let flows = ByTy(HashMap::from([(30, flow(|_| {}))]));
+    let app = App::start(NAME, flows, seed).await?;
+    let path = store_of(NAME);
+
+    // When it starts its next event
+    app.signal.send(())?;
+    let one = || ones_in_order(&path).is_ok_and(|ones| !ones.is_empty());
+    assert!(until(Duration::from_secs(5), one).await);
+
+    // Then the 1 it sends is for the one that is due
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert_eq!(ones_in_order(&path)?, ["\"due\""]);
+    app.stop().await
+}
