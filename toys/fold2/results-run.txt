@@ -1,0 +1,16 @@
+--- run 1
+F1 2,000 rows into a random graph (1974 written, 26 ignored by the store), 5 hoods checked after each: 0 differences from rannoch's walk of the store
+F4 walks answered from inside a hood, every held node, every allowed hops, caps 3 and 1000, at 20 checkpoints: 31096 compared, 0 differences; 0 that the rule allows were refused
+F2 200 rows the store ignored: the fold that reads again differs 0 times, the fold that trusts the row 0 times; 200 rows never written: 0 differences
+F3 chain before [("A", 1), ("B", 2), ("C", 3)]; after a row R to B the hood gives [("A", 1), ("B", 1), ("C", 2), ("D", 3)]; equal to the store true
+F5 500 rows, 5 hoods with a cap of 20, checked after each: 0 differences in nodes, hops, order and cut; the hood was cut in 2500 of 2,500 checks
+F6 500 rows with times on both sides of 1000 (246 later), 5 hoods as of 1000, checked after each: 0 differences
+store reads by the 5 uncapped hoods over F1: 1341
+--- run 2
+F1 2,000 rows into a random graph (1974 written, 26 ignored by the store), 5 hoods checked after each: 0 differences from rannoch's walk of the store
+F4 walks answered from inside a hood, every held node, every allowed hops, caps 3 and 1000, at 20 checkpoints: 31096 compared, 0 differences; 0 that the rule allows were refused
+F2 200 rows the store ignored: the fold that reads again differs 0 times, the fold that trusts the row 0 times; 200 rows never written: 0 differences
+F3 chain before [("A", 1), ("B", 2), ("C", 3)]; after a row R to B the hood gives [("A", 1), ("B", 1), ("C", 2), ("D", 3)]; equal to the store true
+F5 500 rows, 5 hoods with a cap of 20, checked after each: 0 differences in nodes, hops, order and cut; the hood was cut in 2500 of 2,500 checks
+F6 500 rows with times on both sides of 1000 (246 later), 5 hoods as of 1000, checked after each: 0 differences
+store reads by the 5 uncapped hoods over F1: 1341

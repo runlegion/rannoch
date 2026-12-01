@@ -1,0 +1,6 @@
+--- run 1
+F2b (added after the first run) 200 ignored rows whose far node is outside the hood: the fold that reads again differs 0 times, the fold that trusts the row 200 times
+F5b (added after the first run) 500 rows, 5 hoods with a cap of 15, 0 cut at the start: 4 went from uncut to cut during folds; 0 differences in nodes, hops, order and cut
+--- run 2
+F2b (added after the first run) 200 ignored rows whose far node is outside the hood: the fold that reads again differs 0 times, the fold that trusts the row 200 times
+F5b (added after the first run) 500 rows, 5 hoods with a cap of 15, 0 cut at the start: 4 went from uncut to cut during folds; 0 differences in nodes, hops, order and cut
