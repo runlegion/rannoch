@@ -1,0 +1,9 @@
+D1 typed hood: 25001 nodes, by kind {"a": 1, "b": 20000, "c": 5000}; straight SQL: 25001 nodes, by kind {"a": 1, "b": 20000, "c": 5000}; equal with hop counts true
+D1 hood of bare ids over the same relations: 20000 nodes (5001 fewer than typed)
+D2 nodes of one kind equal straight SQL for 3 of 3 kinds
+D3 check of the true declaration: 0 error(s) [], in 27.635699ms
+D3 check with uses declared as going to kind a: 1 error(s) ["uses: 59864 rows hold in c_id a value that is no key of kind a"]
+C1 perspectives equal to a hood of their own: 204 of 204
+C2 live heap: a hood each (nodes and hop counts only, no edges kept) 5222552 bytes; the shared cluster with its perspectives and its edges 5783583 bytes: 111 percent
+C2 the cluster holds 25001 nodes and the edges of 25001 of them
+C3 100 new rows: applied to the cluster 100 times; perspectives equal to a hood built fresh on its own: 204 of 204

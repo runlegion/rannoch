@@ -1,0 +1,9 @@
+A1-no-event	0.8	rannoch.query-lane	rannoch main at 6467bdb with a lane setting events = false and a query call on the sender (branch toys/query-lane): 1,000 queries of a ty on that lane, whose flow has one step that adds two numbers, each return the flow's values with the right sum, and _events holds no more rows after them than before.
+A2-sends-event	0.75	rannoch.query-lane	A query whose flow sends one event (to a flow that stores a row): that event gets a 1 and a 2 in _events like any other, no row of the query's own ty is ever in _events, and when the query returns the row is already in the store. 200 of 200.
+A3-chain	0.6	rannoch.query-lane	A query whose flow sends an event whose flow sends another, which stores a row: the query returns only after the row is in the store. 100 of 100.
+A4-refused	0.7	rannoch.query-lane	Sender::send of an event whose ty is listed in a lane that carries queries is refused with an error, and a query of a ty that is not on such a lane is refused with an error.
+A5-store-step	0.5	rannoch.query-lane	A store step directly in a query's flow writes no row (a query has no 2 to carry it) and the query still returns its values. 50 of 50 queries, 0 rows.
+A6-wait	0.7	rannoch.query-lane	A query whose flow has a wait as a step's next fails: the wait is an event of the flow's own ty, and that ty's lane carries no events. The query returns an error.
+B1-fan-out	0.7	rannoch.query-lane	64 queries, each with a step that takes 300 ms, sent together all return within 1.5 s of the first being sent.
+B2-quick	0.75	rannoch.query-lane	A quick query (the sum) sent while those 64 are running returns in under 50 ms.
+B3-rate	0.5	rannoch.query-lane	10,000 quick queries sent from 8 threads complete at 5,000 queries a second or more.

@@ -1,0 +1,27 @@
+lane toy: raw output is results-run.txt. Predictions: predictions.tsv, emitted to legion's
+uncertainty engine before the run (prediction-ids.tsv), witnessed by an agent that did not
+run the toy (../witness-brief-2.md). What follows is what the run showed about the design,
+not a reading of the predictions.
+
+WHAT A FLOW RUN WITH NO EVENT MEETS IN rannoch 0.2.0 (found building branch toys/query-lane)
+
+1. A flow's run never pauses. The steps run in order to the end; a next, a branch or a wait
+   does not stop them (rannoch-processor's docs, "How a flow runs"). So "the query waits for
+   the flow to be done" cannot mean the run waits: the run is over in microseconds. In this
+   toy it means: the lane holds the query until every event the run sent, and every event
+   sent about one of those, has a 2 or a -1.
+2. That cannot be told from the store alone. A next is sent with a run_at, so it goes to the
+   scheduled lane, while its sender's 2 goes to the lane of its ty: two lanes, two batches.
+   The 2 can be on disk before the event it sent is. A3 shows it: 1 of 100.
+3. A wait is itself an event of the flow's own ty. On a lane that carries no events that ty
+   cannot be an event, so a flow with a wait fails on a query lane (A6).
+4. A store step's row is written with the running event's 2. A query has no 2, so the row is
+   never written and nothing says so (A5).
+5. A flow's answer is its values after its last step. What the events it sent went on to
+   produce is not in them.
+
+WHAT DID NOT NEED A NEW IDEA
+
+The broker already routes by ty; a lane that carries no events is a setting. Each query runs
+as its own blocking task of rannoch's runtime, which is the fan-out. rannoch's 211 tests pass
+with the change in place (without rannoch-processor-onnx).

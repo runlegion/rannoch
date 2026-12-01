@@ -1,0 +1,15 @@
+views toy: raw output is results-run1.txt (first run) and results-run.txt (second run).
+Predictions: predictions.tsv, emitted before the run (prediction-ids.tsv), witnessed by an
+agent that did not run the toy (../witness-brief-2.md).
+
+NOT PREDICTED
+- The check that a relation's columns hold only keys of the kinds declared took 28 ms on
+  85,000 relation rows: it is one anti-join per column.
+- The first memory comparison was against the wrong baseline (hoods with no edges); see the
+  witness brief.
+
+NOT DONE
+- The fold here walks every perspective to see whether it holds the row's from-node. With many
+  perspectives that cost grows with their number.
+- A perspective is its own map of node to hop count, so membership is still held once per
+  perspective; only names and edges are shared.

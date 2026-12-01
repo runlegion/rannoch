@@ -1,0 +1,19 @@
+[package]
+name = "toy-lane"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+uuid = { version = "1", features = ["v7"] }
+rannoch-core = { path = "../../../query-lane/crates/rannoch-core" }
+rannoch-events = { path = "../../../query-lane/crates/rannoch-events" }
+rannoch-processor = { path = "../../../query-lane/crates/rannoch-processor" }
+rannoch-queue = { path = "../../../query-lane/crates/rannoch-queue" }
+rannoch-settings = { path = "../../../query-lane/crates/rannoch-settings" }
+rannoch-store = { path = "../../../query-lane/crates/rannoch-store" }
