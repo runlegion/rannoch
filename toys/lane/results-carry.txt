@@ -1,0 +1,18 @@
+--- run 1, toys/query-lane at 5a51744
+V1 100 runs of add, store, twice, answer in one flow: 100 answers hold the right sum and the right doubled sum; no step reads the store
+V1 sample answer: {"a":5000,"b":1,"query":"01a2328d-5515-72f3-b4f0-750ed215b6e1","sum":5001,"twice":10002}
+V2 100 runs where one flow adds and sends the sum on, and the next doubles and answers: 100 answers hold the right doubled sum
+V3 afterwards the store holds 100 rows for those 100 runs; 100 hold the sum their run answered with
+stopped: clean
+--- run 2, toys/query-lane at 5a51744
+V1 100 runs of add, store, twice, answer in one flow: 100 answers hold the right sum and the right doubled sum; no step reads the store
+V1 sample answer: {"a":5000,"b":1,"query":"01a2328d-7441-775b-9a3b-8a963687ece1","sum":5001,"twice":10002}
+V2 100 runs where one flow adds and sends the sum on, and the next doubles and answers: 100 answers hold the right doubled sum
+V3 afterwards the store holds 100 rows for those 100 runs; 100 hold the sum their run answered with
+stopped: clean
+--- run 3, toys/query-lane at 5a51744
+V1 100 runs of add, store, twice, answer in one flow: 100 answers hold the right sum and the right doubled sum; no step reads the store
+V1 sample answer: {"a":5000,"b":1,"query":"01a2328d-9312-707b-aa94-4883d3a51925","sum":5001,"twice":10002}
+V2 100 runs where one flow adds and sends the sum on, and the next doubles and answers: 100 answers hold the right doubled sum
+V3 afterwards the store holds 100 rows for those 100 runs; 100 hold the sum their run answered with
+stopped: clean
