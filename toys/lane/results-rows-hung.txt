@@ -1,0 +1,15 @@
+--- run 1, toys/query-lane worktree at 5a51744 with uncommitted changes: 7 files
+W1 200 queries whose own flow has a store step: 200 returned their values; the row was in the store when the query returned for 200; rows in _events before 0, after 0
+W2 100 queries of add, store, twice: 100 returned the right sum and doubled sum with the stored row holding that sum
+W3 100 roots: the walk made warm held only the first row for 100; after a query stored a second row from the root, the next walk held both for 100
+W4 50 queries storing a row the table refuses: 50 failed; rows written 0; the error: Some(Err("store: the store failed"))
+--- run 2, toys/query-lane worktree at 5a51744 with uncommitted changes: 7 files
+W1 200 queries whose own flow has a store step: 200 returned their values; the row was in the store when the query returned for 200; rows in _events before 0, after 0
+W2 100 queries of add, store, twice: 100 returned the right sum and doubled sum with the stored row holding that sum
+W3 100 roots: the walk made warm held only the first row for 100; after a query stored a second row from the root, the next walk held both for 100
+W4 50 queries storing a row the table refuses: 50 failed; rows written 0; the error: Some(Err("store: the store failed"))
+--- run 3, toys/query-lane worktree at 5a51744 with uncommitted changes: 7 files
+W1 200 queries whose own flow has a store step: 200 returned their values; the row was in the store when the query returned for 200; rows in _events before 0, after 0
+W2 100 queries of add, store, twice: 100 returned the right sum and doubled sum with the stored row holding that sum
+W3 100 roots: the walk made warm held only the first row for 100; after a query stored a second row from the root, the next walk held both for 100
+W4 50 queries storing a row the table refuses: 50 failed; rows written 0; the error: Some(Err("store: the store failed"))

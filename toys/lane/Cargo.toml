@@ -13,6 +13,7 @@ tokio = { version = "1", features = ["sync", "time", "rt"] }
 uuid = { version = "1", features = ["v7"] }
 rannoch-core = { path = "../../../query-lane/crates/rannoch-core" }
 rannoch-events = { path = "../../../query-lane/crates/rannoch-events" }
+rannoch-graph = { path = "../../../query-lane/crates/rannoch-graph" }
 rannoch-processor = { path = "../../../query-lane/crates/rannoch-processor" }
 rannoch-queue = { path = "../../../query-lane/crates/rannoch-queue" }
 rannoch-settings = { path = "../../../query-lane/crates/rannoch-settings" }
