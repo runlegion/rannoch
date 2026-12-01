@@ -403,12 +403,10 @@ pub struct Processor<T, D> {
     asks: Asks,
 }
 
-/// What a query's run needs: the flow docs, the actions, and a connection to see when the
-/// events a flow sent are done.
+/// What a run with no event needs: the flow docs and the actions.
 struct Asks {
     docs: Arc<Vec<FlowDoc>>,
     actions: HashMap<String, Arc<dyn Action>>,
-    conn: Arc<Mutex<Connection>>,
 }
 
 impl std::fmt::Debug for Asks {
@@ -429,10 +427,110 @@ where
         let Value::Object(data) = serde_json::to_value(&data).map_err(|e| e.to_string())? else {
             return Err("a query's data is not an object".to_owned());
         };
-        // The rows a store step gives have no 2 to be written with: a query has no event.
+        // A run on a lane that carries no events has an id of its own, which its flow can pass
+        // on so that another flow answers it.
+        let id = clock::new_id().to_string();
+        let mut data = data;
+        data.insert("query".to_owned(), json!(id));
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        let held = Waiting {
+            answer: Some(answer),
+            later: false,
+        };
+        lock(&WAITING).insert(id.clone(), held);
+        let ran = self.run_asked(doc, data, sender);
+        let later = lock(&WAITING).get(&id).is_some_and(|w| w.later);
+        let vals = match ran {
+            Ok(_) if later => {
+                // The run is a blocking task of rannoch's runtime, so it waits on tokio's time.
+                let limit = tokio::time::timeout(Duration::from_secs(120), wait);
+                match tokio::runtime::Handle::current().block_on(limit) {
+                    Ok(Ok(vals)) => Ok(vals),
+                    _ => Err("no flow answered in 120 s".to_owned()),
+                }
+            }
+            ran => ran,
+        };
+        lock(&WAITING).remove(&id);
+        vals.map(|vals| D::from(Value::Object(vals)))
+    }
+}
+
+/// A run that waits for its answer: who to give it to, and whether its flow said it comes later.
+struct Waiting {
+    answer: Option<tokio::sync::oneshot::Sender<Map<String, Value>>>,
+    later: bool,
+}
+
+/// The runs waiting, by their id. Rannoch is one per process.
+static WAITING: LazyLock<Mutex<HashMap<String, Waiting>>> = LazyLock::new(Mutex::default);
+
+/// The signatures of `later` and `answer`; the app's build gathers them.
+pub const REPORT_SIGNATURES: &str = r#"[
+  {"action": "later", "takes": {"query": "string"}},
+  {"action": "answer", "takes": {"query": "string"}}
+]"#;
+
+/// `later`: this run's answer comes from another flow. `answer`: give this flow's values to the
+/// run whose id its data carries.
+#[must_use]
+pub fn report_actions() -> Vec<Arc<dyn Action>> {
+    let sigs: Vec<Sig> = serde_json::from_str(REPORT_SIGNATURES).unwrap_or_default();
+    let mut sigs = sigs.into_iter();
+    match (sigs.next(), sigs.next()) {
+        (Some(later), Some(answer)) => vec![Arc::new(Later(later)), Arc::new(Answer(answer))],
+        _ => Vec::new(),
+    }
+}
+
+struct Later(Sig);
+struct Answer(Sig);
+
+impl Action for Later {
+    fn sig(&self) -> &Sig {
+        &self.0
+    }
+    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        let id = input.get("query").and_then(Value::as_str).unwrap_or_default();
+        if let Some(waiting) = lock(&WAITING).get_mut(id) {
+            waiting.later = true;
+        }
+        Ok(Map::new())
+    }
+}
+
+impl Action for Answer {
+    fn sig(&self) -> &Sig {
+        &self.0
+    }
+    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        let id = input.get("query").and_then(Value::as_str).unwrap_or_default();
+        let answer = lock(&WAITING).get_mut(id).and_then(|w| w.answer.take());
+        if let Some(answer) = answer {
+            let _ = answer.send(input.clone());
+        }
+        Ok(Map::new())
+    }
+}
+
+impl<T: TryFrom<u16> + PartialEq, D: From<Value>> Processor<T, D> {
+    /// Runs `doc` on `data` with no event behind the run, sends what it sends, and gives its
+    /// values. A store row fails the run: a row is written with an event's 2, and this run has
+    /// none.
+    fn run_asked(
+        &self,
+        doc: &FlowDoc,
+        data: Map<String, Value>,
+        sender: &Sender<T, D>,
+    ) -> Result<Map<String, Value>, String> {
         let mut rows = Vec::new();
         let (vals, nexts) = run_vals(doc, &self.asks.actions, data, &mut rows)?;
-        let mut sent = Vec::new();
+        if !rows.is_empty() {
+            let name = &doc.name;
+            return Err(format!(
+                "{name} gave a store row, and a run on a lane that carries no events has no event to carry it"
+            ));
+        }
         for (to, data, delay) in nexts {
             let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();
             let at = at.and_then(|d| clock::now().checked_add_signed(d));
@@ -445,53 +543,9 @@ where
                 run_at: at,
                 status: Status::Added,
             };
-            sent.push(sender.send_id(event).map_err(|e| e.to_string())?);
+            sender.send(event).map_err(|e| e.to_string())?;
         }
-        self.done(sent)?;
-        Ok(D::from(Value::Object(vals)))
-    }
-}
-
-impl<T, D> Processor<T, D> {
-    /// Waits until every event in `sent`, and every event sent about one of them, has a 2 or a
-    /// -1 on disk.
-    fn done(&self, mut sent: Vec<Uuid>) -> Result<(), String> {
-        let ended = "SELECT EXISTS (SELECT 1 FROM _events INDEXED BY _events_source
-            WHERE source = ?1 AND status IN (2, -1))";
-        let sends = "SELECT id FROM _events INDEXED BY _events_source WHERE source = ?1 AND status = 0";
-        let start = clock::elapsed();
-        while !sent.is_empty() {
-            let mut waiting = false;
-            {
-                let conn = lock(&self.asks.conn);
-                let mut i = 0;
-                while i < sent.len() {
-                    let id = sent[i].to_string();
-                    i += 1;
-                    let mut st = conn.prepare_cached(sends).map_err(|e| e.to_string())?;
-                    let more = st.query_map([&id], |r| r.get::<_, String>(0));
-                    for child in more.map_err(|e| e.to_string())?.flatten() {
-                        if let Ok(child) = Uuid::parse_str(&child)
-                            && !sent.contains(&child)
-                        {
-                            sent.push(child);
-                        }
-                    }
-                    let over = conn.query_row(ended, [&id], |r| r.get::<_, bool>(0));
-                    waiting |= !over.map_err(|e| e.to_string())?;
-                }
-            }
-            if !waiting {
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(120) {
-                return Err("the events the flow sent were not done in 120 s".to_owned());
-            }
-            // A query's run is a blocking task of rannoch's runtime, so it can wait on tokio's time.
-            let wait = tokio::time::sleep(Duration::from_millis(2));
-            tokio::runtime::Handle::current().block_on(wait);
-        }
-        Ok(())
+        Ok(vals)
     }
 }
 
@@ -586,7 +640,6 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
         let asks = Asks {
             docs,
             actions: by_name,
-            conn,
         };
         Ok(Self {
             flows: by_ty,
