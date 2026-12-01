@@ -1,0 +1,9 @@
+--- run 1, toys/query-lane at 0226094
+W5 100 roots: after a row inserted by SQL outside the append, the warm walk still held only the first row for 100; after a query then stored a row, the next walk held all three for 100
+stopped: clean
+--- run 2, toys/query-lane at 0226094
+W5 100 roots: after a row inserted by SQL outside the append, the warm walk still held only the first row for 100; after a query then stored a row, the next walk held all three for 100
+stopped: clean
+--- run 3, toys/query-lane at 0226094
+W5 100 roots: after a row inserted by SQL outside the append, the warm walk still held only the first row for 100; after a query then stored a row, the next walk held all three for 100
+stopped: clean

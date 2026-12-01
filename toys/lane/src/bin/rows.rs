@@ -152,6 +152,21 @@ fn main() -> Result<()> {
     }
     println!("W3 100 roots: the walk made warm held only the first row for {warm_first}; after a query stored a second row from the root, the next walk held both for {seen}");
 
+    // W5, a control added after the witness asked for it: is the walk warm at all?
+    let (mut stale, mut fresh) = (0, 0);
+    for i in 0..100 {
+        let (root, by_sql, by_query) = (format!("c{i}"), format!("s{i}"), format!("q{i}"));
+        ask(93, json!({"doc": root, "cited": "x0"}))?;
+        ask(92, json!({"node": root}))?;
+        conn.execute("INSERT INTO cites VALUES (?1, ?2)", [&root, &by_sql])?;
+        let after_sql = ids(&ask(92, json!({"node": root}))?);
+        stale += usize::from(after_sql == vec!["x0".to_owned()]);
+        ask(93, json!({"doc": root, "cited": by_query}))?;
+        let after_query = ids(&ask(92, json!({"node": root}))?);
+        fresh += usize::from(after_query.len() == 3 && after_query.contains(&by_sql) && after_query.contains(&by_query));
+    }
+    println!("W5 100 roots: after a row inserted by SQL outside the append, the warm walk still held only the first row for {stale}; after a query then stored a row, the next walk held all three for {fresh}");
+
     // W4: a row the table refuses.
     let outcomes: Vec<std::result::Result<Value, String>> = (0..50).map(|i| ask(94, json!({"a": format!("b{i}")}))).collect();
     let failed = outcomes.iter().filter(|o| o.is_err()).count();
