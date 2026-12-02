@@ -1,7 +1,7 @@
 # #134's scenarios, from FR-RANNOCH-125 (revision 11), and
 # #135's, from FR-RANNOCH-126 (revision 6), and #136's, from FR-RANNOCH-128 (revision 7). Each
 # scenario names the test that drives it: in tests/scenarios.rs, or in src/ for the utils alone.
-Feature: rannoch-graph is utils over the app's ontology tables, and every read is an event
+Feature: rannoch-graph is utils over the app's ontology tables
 
   @module-rannoch-graph @criterion-FR-RANNOCH-125-c1
   Scenario: rannoch-graph has no _nodes or _edges tables (fr_rannoch_125_c1)
@@ -26,7 +26,7 @@ Feature: rannoch-graph is utils over the app's ontology tables, and every read i
     And d1's edges as of 999 are none, as of 1,500 its cite of d2, and after 2,000 both
 
   @module-rannoch-graph @criterion-FR-RANNOCH-125-c4
-  Scenario: Every read is an event, and that event returns its result (fr_rannoch_125_c4)
+  Scenario: A read made by an event's flow returns its result as an event (fr_rannoch_125_c4)
     Given an app whose doc d1 was titled by one event and retitled by the next, at 1,000 and 2,000, and which cites d2 from d1 at 1,000
     When the app sends a walk, a why, and as-of reads of a row, a walk and edges, each as an event
     Then each read event returns its result as an event whose source it is

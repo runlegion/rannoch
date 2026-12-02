@@ -4,8 +4,8 @@
 //! is one the app names in a step's options. The utils are why, capped walks, as-of reads,
 //! warm hoods and the scoring tools.
 //!
-//! A read is an event. Each util is a step, and an app reads by sending an event whose flow
-//! calls it; the step gives the result, and the step's `next` returns it as an event of the
+//! Each util is a step a flow calls: a query's flow, whose values return to its caller, or an
+//! event's flow; the step gives the result, and the step's `next` returns it as an event of the
 //! app's own. The step reaches the one store through rannoch-store's `Store::connection`, which
 //! is only storage. The app adds [`SIGNATURES`] to the signatures its `build.rs` hands
 //! `compile`, and [`actions`] to the actions it hands `Processor::new`:
