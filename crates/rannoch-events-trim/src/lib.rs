@@ -163,4 +163,42 @@ impl<T: Copy + Into<u16>, D, A: Append<T, D>> Append<T, D> for Trimmed<A> {
         }
         Ok(replies)
     }
+    fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        self.append.rows(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use rannoch_core::{Append, Error, Event};
+    use serde_json::{Value, json};
+
+    use super::Trimmed;
+
+    /// An append that keeps the rows it is handed.
+    #[derive(Debug, Default)]
+    struct Rows(Mutex<Vec<Value>>);
+
+    impl Append<u16, ()> for Rows {
+        fn append(&self, _: &[Event<u16, ()>]) -> Result<Vec<Event<u16, ()>>, Error> {
+            Ok(Vec::new())
+        }
+
+        fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+            self.0.lock().unwrap().extend_from_slice(rows);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rows_of_a_query_pass_through_to_the_append() {
+        let wrapped = Trimmed::new(Rows::default());
+        let row = json!({ "store": { "table": "t", "row": { "a": 1 } } });
+
+        Append::<u16, ()>::rows(&wrapped, std::slice::from_ref(&row)).unwrap();
+
+        assert_eq!(*wrapped.append.0.lock().unwrap(), [row]);
+    }
 }

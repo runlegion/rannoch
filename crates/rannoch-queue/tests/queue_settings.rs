@@ -147,6 +147,7 @@ async fn attempts(name: &str, settings: Settings) -> Result<usize> {
     }
     let (signal, wake) = mpsc::unbounded_channel();
     let rannoch = Rannoch::open(Config {
+        asks: None,
         settings: Some(PathBuf::from(env::var(SETTINGS)?)),
         store: Some(store),
         append: Some(

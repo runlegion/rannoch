@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{env, fmt, io, mem};
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::timestamp::context::ContextV7;
 use uuid::{Timestamp, Uuid};
 
@@ -42,10 +42,33 @@ pub trait Append<T, D>: fmt::Debug + Send + Sync {
     /// `Store` when the write fails. The lane then logs the failure, puts the batch back on its
     /// heap ahead of the events sent since, and hands all of them over at its next batch.
     fn append(&self, batch: &[Event<T, D>]) -> Result<Vec<Event<T, D>>, Error>;
+
+    /// Writes `rows`, the store rows of a run that has no event, as one write: all of them or
+    /// none. An append that writes no such rows says so, as this default does.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the write fails, a row is refused, or the append writes no such rows.
+    fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        let _ = rows;
+        Err(Error::Store)
+    }
 }
 
-/// The app's configuration: the app's store, the events crate's append and the settings file
-/// its lanes come from.
+/// What core needs from the processor to answer a query: the flows, run with no event.
+pub trait Ask<T, D>: fmt::Debug + Send + Sync {
+    /// Runs the flow for `ty` on `data`, with no event behind the run, and gives the flow's
+    /// values when its steps end. `sender` is the run's: what the flow sends and stores goes
+    /// through it, and is accepted while rannoch shuts down.
+    ///
+    /// # Errors
+    ///
+    /// The reason the run failed.
+    fn ask(&self, ty: T, data: D, sender: &Sender<T, D>) -> Result<D, String>;
+}
+
+/// The app's configuration: the app's store, the events crate's append, the flows a query runs
+/// and the settings file its lanes come from.
 #[derive(Debug, Clone)]
 pub struct Config<T, D> {
     /// The app's store; with none, open runs no migration check. Rannoch
@@ -53,6 +76,8 @@ pub struct Config<T, D> {
     pub store: Option<Arc<dyn Storage>>,
     /// The events crate's append; with none, no lane hands anything over.
     pub append: Option<Arc<dyn Append<T, D>>>,
+    /// The flows a query runs, the processor; with none, no query is accepted.
+    pub asks: Option<Arc<dyn Ask<T, D>>>,
     /// The app's settings file, which the first open loads when the app has not loaded its
     /// settings itself; with none, `rannoch.config.toml` in the directory of the running binary.
     pub settings: Option<PathBuf>,
@@ -63,6 +88,7 @@ impl<T, D> Default for Config<T, D> {
         Self {
             store: None,
             append: None,
+            asks: None,
             settings: None,
         }
     }
@@ -85,6 +111,10 @@ pub struct LaneSettings {
     pub heartbeat_ms: u64,
     /// How many of the lane's events its dispatcher runs at once: 1 by default, a serial lane.
     pub workers: usize,
+    /// Whether the lane carries events: true by default. A lane with `events = false` carries
+    /// queries, and its other settings do nothing; the default lane and the scheduled lane
+    /// always carry events.
+    pub events: bool,
 }
 
 impl Default for LaneSettings {
@@ -95,6 +125,7 @@ impl Default for LaneSettings {
             memory_limit_bytes: 8 * 1024 * 1024,
             heartbeat_ms: 20,
             workers: 1,
+            events: true,
         }
     }
 }
@@ -134,7 +165,20 @@ const SCHEDULED: usize = 1;
 pub(crate) struct Broker<T, D> {
     /// The default lane, the scheduled lane, then the other lanes the settings name.
     pub(crate) lanes: Vec<Lane<T, D>>,
+    /// Set at shutdown's start: a send or a query the app makes is refused. A running query's
+    /// sends and rows are still accepted.
     pub(crate) closed: bool,
+    /// Set once the running queries have finished: each lane writes what is left and returns.
+    pub(crate) stopping: bool,
+    /// The flows a query runs, until shutdown lets go of them.
+    pub(crate) asks: Option<Arc<dyn Ask<T, D>>>,
+    /// The append, for the rows of a run with no event, until shutdown lets go of it.
+    pub(crate) append: Option<Arc<dyn Append<T, D>>>,
+    /// The runtime each query's run is spawned on.
+    pub(crate) handle: Option<Handle>,
+    /// Cloned into each query's task, so its receiver closes once every running query has
+    /// finished; taken at shutdown.
+    pub(crate) running: Option<mpsc::Sender<()>>,
     /// This rannoch's own id counter, never started over, so its ids strictly increase even
     /// when another rannoch's frozen clock stands later.
     pub(crate) ids: ContextV7,
@@ -165,10 +209,14 @@ impl<T, D> Broker<T, D> {
 
 impl<T: PartialEq, D> Broker<T, D> {
     /// Puts `event` in its lane: the scheduled lane when it has a `run_at`, else the lane its
-    /// `ty` is listed in, else the default lane.
-    pub(crate) fn send(&mut self, event: Event<T, D>) -> Result<Status, Error> {
-        if self.closed {
+    /// `ty` is listed in, else the default lane. An event of a ty a lane that carries no events
+    /// lists is refused. The event of a running query is accepted as rannoch shuts down.
+    pub(crate) fn send(&mut self, event: Event<T, D>, running: bool) -> Result<Status, Error> {
+        if self.closed && !running {
             return Err(Error::Closed);
+        }
+        if self.carries_queries(&event.ty) {
+            return Err(Error::Config);
         }
         let index = if event.run_at.is_some() {
             SCHEDULED
@@ -179,6 +227,12 @@ impl<T: PartialEq, D> Broker<T, D> {
                 .unwrap_or(DEFAULT)
         };
         Ok(self.put(index, event))
+    }
+
+    /// Whether a lane that carries no events lists `ty`.
+    fn carries_queries(&self, ty: &T) -> bool {
+        let lists = |lane: &&Lane<T, D>| lane.tys.contains(ty);
+        self.lanes.iter().filter(lists).any(|lane| !lane.events)
     }
 }
 
@@ -215,6 +269,8 @@ pub struct Rannoch<T, D> {
     broker: Shared<T, D>,
     /// Closes once every lane's task has returned: each holds a sender until then.
     done: mpsc::Receiver<()>,
+    /// Closes once every running query has finished: each holds a sender until then.
+    queries: mpsc::Receiver<()>,
     /// The runtime open started when it was called outside one, kept for as long as rannoch
     /// runs.
     runtime: Option<Runtime>,
@@ -228,9 +284,10 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
     /// Then applies the store's pending migrations. Its lanes are the default lane, the
     /// scheduled lane and one for each `[lane.<name>]` section of the settings, each with the
     /// `tys` it holds, its `memory_limit_bytes` (8 MB by default) and its `heartbeat_ms` (20 by
-    /// default); a `[lane.default]` or `[lane.scheduled]` section sets that lane's. With an
-    /// append, it spawns one task for each lane on the tokio runtime it is called in, or on one
-    /// it starts when called outside a runtime.
+    /// default); a `[lane.default]` or `[lane.scheduled]` section sets that lane's. A lane with
+    /// `events = false` carries queries, not events. With an append, it spawns one task for each
+    /// lane on the tokio runtime it is called in, or on one it starts when called outside a
+    /// runtime; a query runs on that runtime too.
     ///
     /// # Panics
     ///
@@ -240,8 +297,9 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
     /// # Errors
     ///
     /// `Store` when the store cannot tell what is pending or applying fails;
-    /// `Config` when the settings file does not parse, the same `ty` is listed in two lanes, or
-    /// a listed `ty` is not one of the app's.
+    /// `Config` when the settings file does not parse, the same `ty` is listed in two lanes, a
+    /// listed `ty` is not one of the app's, or the default lane or the scheduled lane has
+    /// `events = false`.
     pub fn open(config: Config<T, D>) -> Result<Self, Error>
     where
         T: TryFrom<u16>,
@@ -272,22 +330,30 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
             .iter()
             .map(|lane| (lane.heartbeat, Arc::clone(&lane.wake)))
             .collect();
-        let broker = Arc::new(Mutex::new(Broker {
-            lanes,
-            closed: false,
-            ids: ContextV7::new(),
-            weigh: weigh::<T, D>,
-        }));
-        let (finished, done) = mpsc::channel::<()>(1);
         let mut runtime = None;
-        if let Some(append) = config.append {
-            let handle = Handle::try_current().unwrap_or_else(|_| {
+        let handle = (config.append.is_some() || config.asks.is_some()).then(|| {
+            Handle::try_current().unwrap_or_else(|_| {
                 // Building a runtime fails only when the system refuses its threads or its
                 // driver, as `std::thread::spawn` panicked on before.
                 #[allow(clippy::expect_used)]
                 let started = Runtime::new().expect("rannoch could not start a tokio runtime");
                 runtime.insert(started).handle().clone()
-            });
+            })
+        });
+        let (running, queries) = mpsc::channel::<()>(1);
+        let broker = Arc::new(Mutex::new(Broker {
+            lanes,
+            closed: false,
+            stopping: false,
+            asks: config.asks,
+            append: config.append.clone(),
+            handle: handle.clone(),
+            running: Some(running),
+            ids: ContextV7::new(),
+            weigh: weigh::<T, D>,
+        }));
+        let (finished, done) = mpsc::channel::<()>(1);
+        if let (Some(append), Some(handle)) = (config.append, handle) {
             for (index, (heartbeat, wake)) in tasks.into_iter().enumerate() {
                 let (broker, append, finished) =
                     (Arc::clone(&broker), Arc::clone(&append), finished.clone());
@@ -300,6 +366,7 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
         Ok(Self {
             broker,
             done,
+            queries,
             runtime,
             _store: config.store,
         })
@@ -310,12 +377,16 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
     pub fn sender(&self) -> Sender<T, D> {
         Sender {
             broker: Arc::clone(&self.broker),
+            running: false,
         }
     }
 
-    /// Shuts rannoch down: every send after this fails with `Closed`, each lane hands over what
-    /// is left on its heap, and this blocks until each lane's task has returned. When that last
-    /// hand-over fails, the failure is logged and those events are not written.
+    /// Shuts rannoch down: rannoch stops adding new, and whatever is in process finishes. Once
+    /// it has begun, a `send` or a `query` the app makes fails with `Closed`; the rows and the
+    /// events of a query already running are still accepted, and this waits for every such query
+    /// to finish. Then each lane hands over what is left on its heap, and this blocks until each
+    /// lane's task has returned. When that last hand-over fails, the failure is logged and those
+    /// events are not written.
     ///
     /// It blocks, so async code calls it through `tokio::task::spawn_blocking`.
     ///
@@ -327,6 +398,18 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
         {
             let mut held = lock(&self.broker);
             held.closed = true;
+            held.running = None;
+        }
+        // No query sends; the channel closes once the last running query has finished.
+        let mut queries = self.queries;
+        let _ = queries.blocking_recv();
+        {
+            let mut held = lock(&self.broker);
+            held.stopping = true;
+            // The queue keeps a sender, and so the broker, until it is joined: let go of the
+            // append and the flows now, or the append's signal never closes and the join waits.
+            held.append = None;
+            held.asks = None;
             for lane in &held.lanes {
                 lane.wake.notify_one();
             }
@@ -344,17 +427,24 @@ fn lanes<T: PartialEq + TryFrom<u16>, D>(
 ) -> Result<Vec<Lane<T, D>>, Error> {
     let lane = |settings: LaneSettings| -> Result<Lane<T, D>, Error> {
         let tys = settings.tys.into_iter().map(T::try_from);
-        Ok(Lane::new(
+        let events = settings.events;
+        let mut lane = Lane::new(
             settings.name,
             tys.collect::<Result<_, _>>().map_err(|_| Error::Config)?,
             settings.memory_limit_bytes,
             Duration::from_millis(settings.heartbeat_ms),
-        ))
+        );
+        lane.events = events;
+        Ok(lane)
     };
     let lanes = settings_of(sections)
         .into_iter()
         .map(lane)
         .collect::<Result<Vec<_>, _>>()?;
+    // The default lane and the scheduled lane are the lanes of events.
+    if lanes[..=SCHEDULED].iter().any(|lane| !lane.events) {
+        return Err(Error::Config);
+    }
     for (i, a) in lanes.iter().enumerate() {
         if lanes[i + 1..]
             .iter()
@@ -366,16 +456,20 @@ fn lanes<T: PartialEq + TryFrom<u16>, D>(
     Ok(lanes)
 }
 
-/// A producer's handle, with `send` and nothing else.
+/// A producer's handle: it sends events and queries, and hands a run's rows to the append.
 #[derive(Debug)]
 pub struct Sender<T, D> {
     broker: Shared<T, D>,
+    /// Whether this is a running query's sender, whose sends are accepted as rannoch shuts down.
+    /// A clone is an ordinary sender.
+    running: bool,
 }
 
 impl<T, D> Clone for Sender<T, D> {
     fn clone(&self) -> Self {
         Self {
             broker: Arc::clone(&self.broker),
+            running: false,
         }
     }
 }
@@ -388,17 +482,71 @@ impl<T: PartialEq, D> Sender<T, D> {
     ///
     /// # Errors
     ///
-    /// `Closed` when rannoch is shutting down.
+    /// `Closed` when rannoch is shutting down; `Config` when the event's ty is listed in a lane
+    /// that carries no events.
     pub fn send(&self, event: Event<T, D>) -> Result<Status, Error> {
-        lock(&self.broker).send(event)
+        lock(&self.broker).send(event, self.running)
+    }
+
+    /// Hands the append the store rows of a run that has no event, as one write; they are in
+    /// the store when this returns.
+    ///
+    /// # Errors
+    ///
+    /// `Config` when the configuration has no append; `Store` when the append cannot write them.
+    pub fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
+        let append = lock(&self.broker).append.clone().ok_or(Error::Config)?;
+        append.rows(rows)
+    }
+}
+
+impl<T: PartialEq + Send + 'static, D: Send + 'static> Sender<T, D> {
+    /// Sends a query to the lane its `ty` is listed in, a lane that carries no events. The flow
+    /// for the ty runs on `data` as one blocking task of the runtime rannoch runs on, each query
+    /// in a run of its own, and the receiver gets what the flow gives when its steps end, or the
+    /// reason it failed. A query is not an event: it has no id and no status, and is never a
+    /// row in `_events`.
+    ///
+    /// # Errors
+    ///
+    /// `Closed` when rannoch is shutting down; `Config` when the ty is not listed in a lane that
+    /// carries no events, or the configuration has no flows to run.
+    pub fn query(&self, ty: T, data: D) -> Result<oneshot::Receiver<Result<D, String>>, Error> {
+        let (asks, handle, running) = {
+            let held = lock(&self.broker);
+            if held.closed {
+                return Err(Error::Closed);
+            }
+            let lists = |lane: &&Lane<T, D>| lane.tys.contains(&ty);
+            if held.lanes.iter().filter(lists).all(|lane| lane.events) {
+                return Err(Error::Config);
+            }
+            let asks = held.asks.clone().ok_or(Error::Config)?;
+            let handle = held.handle.clone().ok_or(Error::Config)?;
+            (asks, handle, held.running.clone().ok_or(Error::Closed)?)
+        };
+        let (answer, wait) = oneshot::channel();
+        let sender = Self {
+            broker: Arc::clone(&self.broker),
+            running: true,
+        };
+        handle.spawn_blocking(move || {
+            let _running = running;
+            let _ = answer.send(asks.ask(ty, data, &sender));
+        });
+        Ok(wait)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Append, Config, LaneSettings, Rannoch, Storage, lanes, lock, settings_of};
+    use super::{
+        Append, Ask, Config, LaneSettings, Rannoch, Sender, Storage, lanes, lock, settings_of,
+    };
     use crate::{Error, Event, Status, clock};
+    use serde_json::{Value, json};
     use std::collections::BTreeMap;
+    use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use uuid::Uuid;
@@ -649,6 +797,218 @@ mod tests {
         let mut batches = recorder.batches.lock().unwrap().clone();
         batches.sort_by_key(|b| b[0] as u8);
         assert_eq!(batches, [vec![Ty::Asset], vec![Ty::Page]]);
+    }
+
+    /// The lanes with `names`, each listing ty 0 and carrying no events.
+    fn queries(names: &[&str]) -> BTreeMap<String, LaneSettings> {
+        let mut sections = assets(names);
+        for lane in sections.values_mut() {
+            lane.events = false;
+        }
+        sections
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_lane_other_than_the_default_and_the_scheduled_lane_can_carry_no_events() {
+        let made = lanes::<Ty, &str>(queries(&["asks"])).unwrap();
+        let carries: Vec<(&str, bool)> = made.iter().map(|l| (l.name.as_str(), l.events)).collect();
+        assert_eq!(
+            carries,
+            [("default", true), ("scheduled", true), ("asks", false)]
+        );
+        for name in ["default", "scheduled"] {
+            let sections = BTreeMap::from([(
+                name.to_owned(),
+                LaneSettings {
+                    events: false,
+                    ..LaneSettings::default()
+                },
+            )]);
+            assert_eq!(lanes::<Ty, &str>(sections).unwrap_err(), Error::Config);
+        }
+    }
+
+    /// Adds a lane that carries queries of ty `Asset` to `rannoch`. It has no task of its own,
+    /// so the tasks open started keep the wakes they hold.
+    fn add_query_lane<D>(rannoch: &Rannoch<Ty, D>) {
+        let mut made = lanes::<Ty, D>(queries(&["asks"])).unwrap();
+        lock(&rannoch.broker).lanes.extend(made.drain(2..));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_event_of_a_ty_a_lane_that_carries_no_events_lists_is_refused() {
+        let rannoch = Rannoch::<Ty, &str>::open(Config::default()).unwrap();
+        add_query_lane(&rannoch);
+        let sender = rannoch.sender();
+        assert_eq!(sender.send(event(Ty::Asset)).unwrap_err(), Error::Config);
+        let later = Some(clock::now() + chrono::TimeDelta::hours(1));
+        let timed = Event {
+            run_at: later,
+            ..event(Ty::Asset)
+        };
+        assert_eq!(sender.send(timed).unwrap_err(), Error::Config);
+        assert_eq!(sender.send(event(Ty::Page)), Ok(Status::Added));
+        assert!(
+            lock(&rannoch.broker)
+                .lanes
+                .iter()
+                .all(|l| l.name == "default" || l.heap.is_empty())
+        );
+    }
+
+    /// A flow that, once released, hands `rows` to the sender and sends one event of ty
+    /// `Page`, as the processor's does; it tells `started` when it begins.
+    #[derive(Debug)]
+    struct Flow {
+        started: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+        rows: Vec<Value>,
+    }
+
+    impl Ask<Ty, &'static str> for Flow {
+        fn ask(
+            &self,
+            _: Ty,
+            data: &'static str,
+            sender: &Sender<Ty, &'static str>,
+        ) -> Result<&'static str, String> {
+            self.started.lock().unwrap().send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            sender.rows(&self.rows).map_err(|e| e.to_string())?;
+            sender.send(event(Ty::Page)).map_err(|e| e.to_string())?;
+            Ok(data)
+        }
+    }
+
+    /// An append keeping the rows it is handed and the `ty`s of the events.
+    #[derive(Debug, Default)]
+    struct Kept {
+        rows: Mutex<Vec<Value>>,
+        tys: Mutex<Vec<Ty>>,
+        refuses: bool,
+    }
+
+    impl Append<Ty, &'static str> for Kept {
+        fn append(
+            &self,
+            batch: &[Event<Ty, &'static str>],
+        ) -> Result<Vec<Event<Ty, &'static str>>, Error> {
+            self.tys.lock().unwrap().extend(batch.iter().map(|e| e.ty));
+            Ok(Vec::new())
+        }
+        fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+            if self.refuses {
+                return Err(Error::Store);
+            }
+            self.rows.lock().unwrap().extend_from_slice(rows);
+            Ok(())
+        }
+    }
+
+    /// Rannoch over `append` with a lane that carries queries of ty `Asset`, and `flow` to run
+    /// them.
+    fn asking(append: &Arc<Kept>, flow: &Arc<Flow>) -> Rannoch<Ty, &'static str> {
+        let config = Config {
+            append: Some(append.clone()),
+            asks: Some(flow.clone()),
+            ..Config::default()
+        };
+        let rannoch = Rannoch::open(config).unwrap();
+        add_query_lane(&rannoch);
+        rannoch
+    }
+
+    fn flow(rows: Vec<Value>) -> (Arc<Flow>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (started, begun) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let flow = Flow {
+            started: Mutex::new(started),
+            release: Mutex::new(held),
+            rows,
+        };
+        (Arc::new(flow), begun, release)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_query_is_refused_unless_a_lane_that_carries_no_events_lists_its_ty() {
+        let (flow, ..) = flow(Vec::new());
+        let rannoch = asking(&Arc::new(Kept::default()), &flow);
+        let sender = rannoch.sender();
+        assert_eq!(sender.query(Ty::Page, "x").unwrap_err(), Error::Config);
+
+        let bare = Rannoch::<Ty, &str>::open(Config::default()).unwrap();
+        add_query_lane(&bare);
+        assert_eq!(
+            bare.sender().query(Ty::Asset, "x").unwrap_err(),
+            Error::Config
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rows_with_no_append_are_config_and_an_append_that_cannot_write_them_is_store() {
+        let bare = Rannoch::<Ty, &str>::open(Config::default()).unwrap();
+        let rows = [json!({ "store": 1 })];
+        assert_eq!(bare.sender().rows(&rows).unwrap_err(), Error::Config);
+
+        let recorder = Config::<Ty, &str> {
+            append: Some(Arc::new(Recorder::default())),
+            ..Config::default()
+        };
+        let rannoch = Rannoch::open(recorder).unwrap();
+        assert_eq!(rannoch.sender().rows(&rows).unwrap_err(), Error::Store);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_lets_a_running_query_hand_over_its_rows_and_events_then_lets_go() {
+        // Given a query whose flow is running
+        let row = json!({ "store": { "table": "t", "row": { "a": 1 } } });
+        let (flow, begun, release) = flow(vec![row.clone()]);
+        let kept = Arc::new(Kept::default());
+        let rannoch = asking(&kept, &flow);
+        let sender = rannoch.sender();
+        let answer = sender.query(Ty::Asset, "values").unwrap();
+        begun.recv().unwrap();
+
+        // When shutdown begins
+        let shutting = tokio::task::spawn_blocking(move || rannoch.shutdown());
+        // Before it begins, a send of the query lane's ty is refused as `Config`, and adds nothing.
+        while sender.send(event(Ty::Asset)) != Err(Error::Closed) {
+            tokio::task::yield_now().await;
+        }
+
+        // Then a new query and an app's send are refused, and shutdown waits for the query
+        assert_eq!(sender.query(Ty::Asset, "x").unwrap_err(), Error::Closed);
+        assert!(!shutting.is_finished());
+        release.send(()).unwrap();
+        shutting.await.unwrap();
+
+        // And the query's rows were written and its event handed over before shutdown returned
+        assert_eq!(answer.await.unwrap(), Ok("values"));
+        assert_eq!(*kept.rows.lock().unwrap(), [row]);
+        assert_eq!(*kept.tys.lock().unwrap(), [Ty::Page]);
+
+        // And shutdown let go of the append and the flows
+        assert_eq!(Arc::strong_count(&kept), 1);
+        assert_eq!(Arc::strong_count(&flow), 1);
+        assert_eq!(sender.rows(&[]).unwrap_err(), Error::Config);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_row_the_append_refuses_fails_the_query_and_none_of_its_events_is_sent() {
+        let (flow, begun, release) = flow(vec![json!({ "store": 1 })]);
+        let kept = Arc::new(Kept {
+            refuses: true,
+            ..Kept::default()
+        });
+        let rannoch = asking(&kept, &flow);
+        let answer = rannoch.sender().query(Ty::Asset, "x").unwrap();
+        begun.recv().unwrap();
+        release.send(()).unwrap();
+        assert_eq!(answer.await.unwrap(), Err("the store failed".to_owned()));
+        assert!(kept.rows.lock().unwrap().is_empty());
+        let shutting = tokio::task::spawn_blocking(move || rannoch.shutdown());
+        shutting.await.unwrap();
+        assert!(kept.tys.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

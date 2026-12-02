@@ -400,6 +400,65 @@ pub use rannoch_events::Writes;
 pub struct Processor<T, D> {
     flows: HashMap<u16, Arc<Flow<T, D>>>,
     writes: Writes,
+    asks: Asks,
+}
+
+/// What a run with no event needs: the flow docs and the actions.
+struct Asks {
+    docs: Arc<Vec<FlowDoc>>,
+    actions: HashMap<String, Arc<dyn Action>>,
+}
+
+impl std::fmt::Debug for Asks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Asks")
+    }
+}
+
+/// A query: the flow for its `ty` runs on its data with no event behind the run, and the caller
+/// gets the flow's values as they stand when its last step has run. The flow's store rows go to
+/// the append, through the run's sender, as one write before its events are sent, and each next
+/// the flow sends is sent as an event with no source, due as it is for an event's flow. A
+/// failure, from the flow or from the append or the broker, is the caller's `Err`; the rows
+/// already written and the events already sent stay.
+impl<T, D> rannoch_core::Ask<T, D> for Processor<T, D>
+where
+    T: TryFrom<u16> + Into<u16> + PartialEq + std::fmt::Debug + Send + Sync + 'static,
+    D: From<Value> + Serialize + std::fmt::Debug + Send + Sync + 'static,
+{
+    fn ask(&self, ty: T, data: D, sender: &Sender<T, D>) -> Result<D, String> {
+        let ty: u16 = ty.into();
+        let doc = self.asks.docs.iter().find(|d| d.ty == ty);
+        let doc = doc.ok_or_else(|| format!("no flow for ty {ty}"))?;
+        let Value::Object(data) = serde_json::to_value(&data).map_err(|e| e.to_string())? else {
+            return Err("a query's data is not an object".to_owned());
+        };
+        let mut rows = Vec::new();
+        let (vals, nexts) = run_vals(doc, &self.asks.actions, data, &mut rows)?;
+        let sends = nexts.into_iter().map(|(to, data, delay)| {
+            let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();
+            let at = at.and_then(|d| clock::now().checked_add_signed(d));
+            let range = || format!("a delay of {delay} ms to ty {to} is out of range");
+            Ok(Event {
+                id: Uuid::nil(),
+                source: None,
+                ty: T::try_from(to).map_err(|_| format!("ty {to} is not the app's"))?,
+                data: D::from(Value::Object(data)),
+                run_at: Some(at.ok_or_else(range)?),
+                status: Status::Added,
+            })
+        });
+        let sends = sends.collect::<Result<Vec<_>, String>>()?;
+        // A row is written with its event's 2, and a query has no event: its rows go to the
+        // append in one write of their own, ahead of its events.
+        if !rows.is_empty() {
+            sender.rows(&rows).map_err(|e| format!("store: {e}"))?;
+        }
+        for event in sends {
+            sender.send(event).map_err(|e| e.to_string())?;
+        }
+        Ok(D::from(Value::Object(vals)))
+    }
 }
 
 impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<T, D> {
@@ -490,9 +549,14 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
             let run = Box::new(process);
             by_ty.insert(ty, Arc::new(Flow { run }));
         }
+        let asks = Asks {
+            docs,
+            actions: by_name,
+        };
         Ok(Self {
             flows: by_ty,
             writes,
+            asks,
         })
     }
 }
@@ -650,6 +714,17 @@ fn run(
     data: Map<String, Value>,
     graph: &mut Vec<Value>,
 ) -> Result<Vec<(u16, Map<String, Value>, u64)>, String> {
+    run_vals(flow, actions, data, graph).map(|(_, nexts)| nexts)
+}
+
+/// As [`run`], giving also the flow's values as they stand after its last step.
+#[expect(clippy::type_complexity, reason = "a run's values and its nexts")]
+fn run_vals(
+    flow: &FlowDoc,
+    actions: &HashMap<String, Arc<dyn Action>>,
+    data: Map<String, Value>,
+    graph: &mut Vec<Value>,
+) -> Result<(Map<String, Value>, Vec<(u16, Map<String, Value>, u64)>), String> {
     let (mut vals, mut nexts) = (data, Vec::new());
     for (i, step) in flow.steps.iter().enumerate() {
         let (mut input, mut result) = (vals.clone(), Map::new());
@@ -701,7 +776,7 @@ fn run(
         };
         nexts.extend(shaped(to, &vals)?);
     }
-    Ok(nexts)
+    Ok((vals, nexts))
 }
 
 /// The nexts `to` sends from `vals`: one, or with `each` one per item of the list it names,

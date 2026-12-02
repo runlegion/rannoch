@@ -608,6 +608,34 @@ async fn core_settings_c2() -> Result<()> {
     with_settings("core_settings_c2", &settings)
 }
 
+/// FR-RANNOCH-134's scenario in `tests/features/fr_rannoch_134.feature`: the default lane and the
+/// scheduled lane always carry events.
+#[tokio::test(start_paused = true)]
+async fn the_default_and_the_scheduled_lane_always_carry_events() -> Result<()> {
+    if let Ok(settings) = env::var(CORE_SETTINGS) {
+        // When rannoch opens with that file
+        let opened = Rannoch::<u8, ()>::open(Config {
+            settings: Some(settings.into()),
+            ..Config::default()
+        });
+
+        // Then the open fails with Config
+        assert!(matches!(opened, Err(Error::Config)), "{opened:?}");
+        return Ok(());
+    }
+    // Given settings that mark the default lane as carrying no events, and settings that mark
+    // the scheduled lane so
+    for lane in ["default", "scheduled"] {
+        let name = format!("the_{lane}_lane_carries_events");
+        let settings = settings_file(&name, &format!("[lane.{lane}]\nevents = false\n"))?;
+        with_settings(
+            "the_default_and_the_scheduled_lane_always_carry_events",
+            &settings,
+        )?;
+    }
+    Ok(())
+}
+
 /// An append keeping the `ty` and id of every event handed to it.
 #[derive(Debug, Default)]
 struct Ids(Mutex<Vec<(u8, Uuid)>>);
