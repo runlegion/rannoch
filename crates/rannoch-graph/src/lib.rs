@@ -49,10 +49,11 @@
 //!
 //! # Warm hoods
 //!
-//! Every walk is warm. The first walk of a node with given options reads the store and keeps
-//! its result as a hood, and later walks of the same node and options return that copy. Make
-//! one [`Hoods`], hand it to [`actions`], and wrap the app's append in a [`Warm`] with the same
-//! hoods and the processor's writes:
+//! Hoods are core to rannoch-graph, not an option. A hood is a cluster of an app's facts held
+//! in memory: each node a walk reached with its hop count, and the edges out of every node
+//! inside its last hop. Any number of reads run on a hood without reading the store, and
+//! readers of a hood do not wait on each other. Make one [`Hoods`], hand it to [`actions`], and
+//! wrap the app's append in a [`Warm`] with the same hoods and the processor's writes:
 //!
 //! ```ignore
 //! let hoods = Hoods::default();
@@ -61,13 +62,36 @@
 //! let append = Warm::new(events, processor.writes(), hoods);
 //! ```
 //!
-//! After the append it wraps commits a batch, the `Warm` drops every hood that a `store` row
-//! of the batch touches: a row into one of a hood's via tables whose `from` column holds the
-//! hood's root or a node its walk returned. It reads nothing: the next walk of that node and
-//! those options reads the store, as a step of its read event, and keeps the result warm again.
-//! A row the app writes by other means than the `store` step through the `Warm` touches no
-//! hood, so its walks read as they were kept. A walk that runs after the append commits a
-//! batch and before the `Warm` drops its hoods may still return the kept result.
+//! `walk` is the only way to a hood; no call asks for one. The first walk of a node over given
+//! tables reads the store and is kept as a hood rooted at that node, and keyed by the walk's
+//! node, options and `at`; a walk with the same three reads the hood. So does a walk of any node
+//! the hood holds, over the same tables, within the depth the hood has left from that node: the
+//! walk has no `at`, the hood has none, its `hops` is at most the hood's less that node's hop
+//! count, and the hood's cap did not cut it. It gives the nodes that node reaches along the
+//! hood's edges, each at its fewest hops from the walk's node, with the walk's own `cap` and
+//! `cut`. A walk that no hood answers reads the store and is kept as a hood of its own. What
+//! `walk` gives is the same either way.
+//!
+//! A hood is kept current from the rows the append commits, from an event's flow or a query's:
+//! after the append the `Warm` wraps commits a batch, and after it writes the rows of a query,
+//! each row into a table a hood walks, from a node the hood holds inside its last hop, has the
+//! hood read that node's edges again from the store, and take in what is new, outward, a node it
+//! reaches nearer moved nearer. A row says which node to look at and nothing more: the store
+//! may have ignored it, so the hood never takes an edge from a row's content. A row from a node
+//! in no hood, or only at a hood's last hop, or into a table no hood walks, changes none; with
+//! no hood warm a batch's rows are not read. A hood the cap cut, or a fold takes past its cap,
+//! is read again whole. A hood of a walk with `at` reads as of `at` in every fold, and follows a
+//! table that names no `time` whole. A fold whose read of the store fails drops the hood, so its
+//! next walk reads the store. The fold reads through `rannoch_store::Store::connection`, the one
+//! place rannoch-graph reads the store outside a step.
+//!
+//! A hood is released when it is not read for the decay time: a walk that reads a hood resets
+//! it, and a fold does not. `hood_decay_ms` in the `[graph]` section of the app's settings sets
+//! it, in milliseconds, 30000 when the settings do not give it; [`Hoods::default`] reads it, so
+//! an app that sets it loads its settings before it makes its `Hoods`. An idle hood is not read,
+//! and idle hoods are released at each walk and at each append and run of rows, whether or not
+//! its rows touch a hood. No task is started, so an app that neither walks nor appends keeps its
+//! hoods until it next does.
 
 mod hoods;
 mod queries;

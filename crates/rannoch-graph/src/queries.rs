@@ -38,6 +38,15 @@ pub(crate) fn walk_step(table: &str, from: &str, to: &str, time: Option<&str>) -
     )
 }
 
+/// The far nodes of `?1` over `table`, from `from` to `to`, as text, a NULL `to` included, and,
+/// when `time` is given, over the rows whose `time` is at or before `?2` when `?2` is not null.
+pub(crate) fn hood_edges(table: &str, from: &str, to: &str, time: Option<&str>) -> String {
+    let time = time.map_or_else(String::new, |time| {
+        format!(" AND (?2 IS NULL OR {time} <= ?2)")
+    });
+    format!("SELECT CAST({to} AS TEXT) FROM {table} WHERE {from} = ?1{time}")
+}
+
 /// The nodes a walk from `?1` reaches over `steps`, each [`walk_step`], each at its fewest hops,
 /// nearest first, at most `?4`.
 pub(crate) fn walk(steps: &str) -> String {
