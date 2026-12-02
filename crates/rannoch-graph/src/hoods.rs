@@ -53,8 +53,8 @@ fn nearest(mut nodes: Vec<(&str, i64)>) -> Vec<(&str, i64)> {
 fn walked(nodes: &[(&str, i64)], cut: bool) -> Value {
     let node = |(id, hops): &(&str, i64)| {
         let mut node = Map::new();
-        node.insert("id".to_owned(), Value::String((*id).to_owned()));
         node.insert("hops".to_owned(), Value::from(*hops));
+        node.insert("id".to_owned(), Value::String((*id).to_owned()));
         Value::Object(node)
     };
     let mut walk = Map::new();
