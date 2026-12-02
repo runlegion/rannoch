@@ -42,6 +42,13 @@ const FLOWS: &str = r#"[
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}},
       "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
+  ["reach2.json", {"name": "reach2", "ty": 66, "takes": {"node": "string"},
+    "steps": [{"do": "walk", "with": {"walk": {
+      "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 2, "cap": 10}},
+      "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
+  ["citeq.json", {"name": "citeq", "ty": 71, "takes": {"doc": "string", "cited": "string"},
+    "steps": [{"do": "store", "with": {"store": {"table": "cites",
+      "row": {"doc": "$doc", "cited": "$cited"}}}}]}],
   ["reached.json", {"name": "reached", "ty": 70, "takes": {"node": "string"},
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}}}]}],
@@ -412,22 +419,183 @@ async fn criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own() {
     app.stop().await;
 }
 
-/// FR-RANNOCH-127-c1: warm hoods are part of rannoch-graph's core: a walk is kept warm, and a
-/// cite the app writes through `Warm` drops it, so the next read returns the new reach.
+/// Inserts into `cites`, written at `at`.
+const CITE: &str = "INSERT INTO cites VALUES (?1, ?2, ?3)";
+
+/// The ids a walk of `node` through rannoch-graph's `walk` step over `cites`, to three hops, with
+/// no hood warm: a fresh `Hoods` reads the one store.
+fn walked_cold(node: &str) -> Result<Value> {
+    let steps = rannoch_graph::actions(&Hoods::default());
+    let options =
+        json!({ "via": { "cites": { "from": "doc", "to": "cited" } }, "hops": 3, "cap": 10 });
+    let input = json!({ "node": node });
+    let input = input.as_object().cloned().unwrap_or_default();
+    let mut done = steps[2].run(&options, &input)?;
+    Ok(done.remove("walk").unwrap_or_default())
+}
+
+/// 01a22c7a-85b6-79a1-a1cd-17765e220d2d: warm hoods are part of rannoch-graph's core: the app
+/// asks for no hood, and its walk is kept as one, read without the store.
 #[tokio::test(start_paused = true)]
-async fn fr_rannoch_127_c1() {
+async fn every_walk_is_warm() {
     let _one = ONE.lock().await;
-    // Given an app whose d1 cites d2, read once, which warms its hood
-    let app = App::start("hoods").await.unwrap();
-    app.cite("d1", "d2").await.unwrap();
+    // Given an app whose tables hold rows, with no hood warm
+    let app = App::start("warm").await.unwrap();
+    app.conn.execute(CITE, params!["d1", "d2", 1_000]).unwrap();
+    app.conn.execute(CITE, params!["d2", "d3", 1_000]).unwrap();
+
+    // When the app walks a node
     let node = json!({ "node": "d1" });
-    assert_eq!(ids(&app.read(50, &node).await.unwrap()), ["d2"]);
+    let first = app.read(50, &node).await.unwrap();
+    assert_eq!(ids(&first), ["d2", "d3"]);
 
-    // When d2 cites d3 through the app's flow
-    app.cite("d2", "d3").await.unwrap();
+    // Then the walk is kept as a hood without the app asking for one: with the table gone, the
+    // same walk still gives it
+    app.conn.execute_batch("DROP TABLE cites").unwrap();
+    assert_eq!(app.read(50, &node).await.unwrap(), first);
+    app.stop().await;
+}
 
-    // Then the next read returns the new reach
-    assert_eq!(ids(&app.read(50, &node).await.unwrap()), ["d2", "d3"]);
+/// 01a22c7a-85b6-79a1-a1cd-178c5112d72c: a hood returns something on which more walks run in
+/// memory: a walk of a node it holds reads the hood.
+#[tokio::test(start_paused = true)]
+async fn a_walk_from_inside_a_warm_hood_reads_the_hood() {
+    let _one = ONE.lock().await;
+    // Given a hood warm from a walk of a node to three hops
+    let app = App::start("inside").await.unwrap();
+    for (doc, cited) in [("d1", "d2"), ("d2", "d3"), ("d3", "d4")] {
+        app.conn.execute(CITE, params![doc, cited, 1_000]).unwrap();
+    }
+    assert_eq!(
+        ids(&app.read(50, &json!({ "node": "d1" })).await.unwrap()),
+        ["d2", "d3", "d4"]
+    );
+
+    // When a row is written to one of its tables outside the append, and the app then walks a
+    // node the hood holds at one hop, over the same relations, to two hops
+    app.conn.execute(CITE, params!["d2", "d9", 2_000]).unwrap();
+    let inner = app.read(66, &json!({ "node": "d2" })).await.unwrap();
+
+    // Then the walk gives what that node reached before the row was written
+    assert_eq!(
+        inner,
+        json!({ "walk": { "nodes": [{ "id": "d3", "hops": 1 }, { "id": "d4", "hops": 2 }],
+            "cut": false } })
+    );
+    app.stop().await;
+}
+
+/// Runs the test `name` again in a child process of this binary, with a settings file holding
+/// `settings`, since settings load once in a process. The parent returns none once the child
+/// passed; the child returns the file's path.
+fn in_child(name: &str, settings: &str) -> Result<Option<PathBuf>> {
+    if let Ok(file) = std::env::var(LANES) {
+        return Ok(Some(file.into()));
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_settings"));
+    drop(fs::remove_dir_all(&dir));
+    fs::create_dir_all(&dir)?;
+    let file = dir.join("app.toml");
+    fs::write(&file, settings)?;
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args([name, "--exact", "--nocapture"])
+        .env(LANES, &file)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{stderr}"
+    );
+    Ok(None)
+}
+
+/// 01a2324e-cd96-7632-b600-e54f2802cc94: a row the append commits that touches a warm hood, from
+/// an event's flow or a query's, is folded into it, and the hood then equals one read fresh from
+/// the store. The query's lane is the process's settings, so the scenario runs in a child
+/// process with a settings file that lists ty 71 in a lane with `events = false`.
+#[tokio::test(start_paused = true)]
+async fn a_committed_row_that_touches_a_warm_hood_is_folded_in() -> Result<()> {
+    let name = "a_committed_row_that_touches_a_warm_hood_is_folded_in";
+    let Some(settings) = in_child(name, "[lane.asks]\ntys = [71]\nevents = false\n")? else {
+        return Ok(());
+    };
+    let _one = ONE.lock().await;
+    let config = Config {
+        settings: Some(settings),
+        ..Config::default()
+    };
+    // The first open loads the settings, so this one does, before the store's.
+    drop(Rannoch::<u16, Value>::open(config.clone())?);
+    let app = App::start_with(name, config).await?;
+
+    // Given a warm hood
+    app.conn.execute(CITE, params!["d1", "d2", 1_000])?;
+    let node = json!({ "node": "d1" });
+    assert_eq!(ids(&app.read(50, &node).await?), ["d2"]);
+
+    // When an event's flow stores a row from a node inside the hood, and a query's flow stores
+    // another
+    app.cite("d2", "d3").await?;
+    app.ask(71, &json!({ "doc": "d1", "cited": "d4" })).await?;
+
+    // Then the next walk of the hood's node holds both far nodes, and equals a walk made with
+    // no hood warm. The event's 2 is written as its append commits, a moment before the fold.
+    let mut walked = app.read(50, &node).await?;
+    for _ in 0..50 {
+        if ids(&walked).len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        walked = app.read(50, &node).await?;
+    }
+    assert_eq!(ids(&walked), ["d2", "d4", "d3"]);
+    assert_eq!(walked["walk"], walked_cold("d1")?);
+    app.stop().await;
+    Ok(())
+}
+
+/// 01a2324e-cd96-7632-b600-e55ca5c27566: a row that touches no warm hood changes none.
+#[tokio::test(start_paused = true)]
+async fn a_row_that_touches_no_hood_changes_none() {
+    let _one = ONE.lock().await;
+    // Given a warm hood, and a row then written to its table outside the append
+    let app = App::start("untouched").await.unwrap();
+    app.conn.execute(CITE, params!["d1", "d2", 1_000]).unwrap();
+    let node = json!({ "node": "d1" });
+    let before = app.read(50, &node).await.unwrap();
+    app.conn.execute(CITE, params!["d1", "d9", 2_000]).unwrap();
+
+    // When an event's flow stores a row from a node the hood does not hold
+    app.cite("e1", "e2").await.unwrap();
+
+    // Then the next walk of the hood's node gives what it gave before both rows
+    assert_eq!(app.read(50, &node).await.unwrap(), before);
+    assert_eq!(ids(&before), ["d2"]);
+    app.stop().await;
+}
+
+/// 01a23350-de27-7803-a387-e09b9125f0e1: the first walk of a node over given relations reads
+/// the store and is kept as a hood rooted at that node; a later walk of the same node and
+/// relations reads no store.
+#[tokio::test(start_paused = true)]
+async fn the_first_walk_reads_the_store_and_later_ones_do_not() {
+    let _one = ONE.lock().await;
+    // Given an app whose tables hold rows, with no hood warm
+    let app = App::start("first").await.unwrap();
+    app.conn.execute(CITE, params!["d1", "d2", 1_000]).unwrap();
+    app.conn.execute(CITE, params!["d2", "d3", 1_000]).unwrap();
+
+    // When the app walks a node, a row is then written to the table outside the append, and the
+    // app walks the node again with the same relations
+    let node = json!({ "node": "d1" });
+    let first = app.read(50, &node).await.unwrap();
+    app.conn.execute(CITE, params!["d1", "d9", 2_000]).unwrap();
+    let second = app.read(50, &node).await.unwrap();
+
+    // Then the second walk equals the first
+    assert_eq!(ids(&first), ["d2", "d3"]);
+    assert_eq!(second, first);
     app.stop().await;
 }
 
@@ -442,29 +610,15 @@ const LANES: &str = "RANNOCH_GRAPH_LANES";
 async fn a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm()
 -> Result<()> {
     let name = "a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm";
-    let Ok(settings) = std::env::var(LANES) else {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_settings"));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(&dir)?;
-        let settings = dir.join("app.toml");
-        fs::write(&settings, "[lane.asks]\ntys = [70]\nevents = false\n")?;
-        let output = std::process::Command::new(std::env::current_exe()?)
-            .args([name, "--exact", "--nocapture"])
-            .env(LANES, &settings)
-            .output()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{stderr}"
-        );
+    let settings = "[lane.asks]\ntys = [70]\nevents = false\n";
+    let Some(settings) = in_child(name, settings)? else {
         return Ok(());
     };
     let _one = ONE.lock().await;
     // Given an app whose tables hold rows, with the same walk as a flow on a lane that carries
     // events (ty 50) and as a flow on a lane that carries none (ty 70)
     let config = Config {
-        settings: Some(settings.into()),
+        settings: Some(settings),
         ..Config::default()
     };
     // The first open loads the settings, so this one does, before the store's.
@@ -568,14 +722,18 @@ async fn fr_rannoch_128_c2() {
     assert!(!manifest.join("migrations").exists());
 }
 
-/// The text of each of rannoch-graph's Rust files, in src/ and tests/, with its path.
+/// The text of each of rannoch-graph's Rust files, in src/ and tests/ and the directories of
+/// tests/, with its path.
 fn sources() -> Result<Vec<(PathBuf, String)>> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for dir in ["src", "tests"] {
-        for entry in fs::read_dir(manifest.join(dir))? {
+    let mut dirs = vec![manifest.join("src"), manifest.join("tests")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "rs") {
+            if path.is_dir() && !path.ends_with("features") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
                 let text = fs::read_to_string(&path)?;
                 files.push((path, text));
             }

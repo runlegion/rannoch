@@ -1,4 +1,4 @@
-# #134's scenarios, from FR-RANNOCH-125 (revision 11) and FR-RANNOCH-127 (revision 2), and
+# #134's scenarios, from FR-RANNOCH-125 (revision 11), and
 # #135's, from FR-RANNOCH-126 (revision 6), and #136's, from FR-RANNOCH-128 (revision 7). Each
 # scenario names the test that drives it: in tests/scenarios.rs, or in src/ for the utils alone.
 Feature: rannoch-graph is utils over the app's ontology tables, and every read is an event
@@ -41,12 +41,6 @@ Feature: rannoch-graph is utils over the app's ontology tables, and every read i
   Scenario: The utils work on variable tables and columns (criterion_01a216c8_utils_work_on_variable_tables_and_columns)
     Given two apps whose ontologies hold the same docs under different table and column names
     Then as_of, why and walk give each app the same answers
-
-  @module-rannoch-graph @criterion-FR-RANNOCH-127-c1
-  Scenario: Warm hoods are part of rannoch-graph's core (fr_rannoch_127_c1)
-    Given an app whose d1 cites d2, read once, which warms its hood
-    When d2 cites d3 through the app's flow
-    Then the next read returns the new reach
 
   @module-rannoch-graph @criterion-FR-RANNOCH-126-c1
   Scenario: rannoch-graph is bitemporal (fr_rannoch_126_c1)

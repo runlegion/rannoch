@@ -32,7 +32,7 @@ Each event goes to a lane, and each lane is written and read on its own: see "La
 | `rannoch-processor-retrieve` | A step that queries one of the app's outside sources through `Source`. |
 | `rannoch-events-trim` | `Trimmed`, which wraps the app's append and, after it commits a batch, deletes the event of each 2 whose lane has `events_trim = true`, with its status rows. And a step, `trim`, that an app calls from a flow it sets up: with options `{"older_than_ms": n}`, it deletes each event in `_events` older than n milliseconds, by the time in its v7 id, that has a 2, together with its status rows, and leaves every event with no 2. It reaches the one store through `Store::connection`; the app adds its `SIGNATURES` and `actions()`, which take no arguments. |
 | `rannoch-events-log` | Sits on the event, not in a flow: `Log` wraps the app's append with the log file's path from its settings, and after the append commits a batch, writes each of its events to that file as one JSON line, save those of a lane with `events_log = false`. |
-| `rannoch-graph` | Graph utils over the app's own ontology tables, each a step a read event's flow calls, its tables and columns named in the step's options: `as_of`, `why`, `walk`, a capped walk, as of a time when the read gives one, and `edges`, a node's edges as of a time; and the scoring tools `katz`, `pagerank`, `shared` and `learned`, from graph structure alone, with no vectors. Every walk is warm in `Hoods`, and `Warm` wraps the app's append to drop the hoods each batch's `store` rows touch, so their next walk reads again. It has no tables. |
+| `rannoch-graph` | Graph utils over the app's own ontology tables, each a step a read event's flow calls, its tables and columns named in the step's options: `as_of`, `why`, `walk`, a capped walk, as of a time when the read gives one, and `edges`, a node's edges as of a time; and the scoring tools `katz`, `pagerank`, `shared` and `learned`, from graph structure alone, with no vectors. Every walk is warm in `Hoods`: a hood is a cluster of the app's facts held in memory, made by a walk, read by any walk of a node it holds without the store, released when it goes unread for `hood_decay_ms`; and `Warm` wraps the app's append so the `store` rows each batch commits, and each query's rows, are folded into the hoods they touch. It has no tables. |
 
 ## The settings file
 
@@ -46,8 +46,9 @@ Each crate reads its own section; an app's crate reads its own with `rannoch_set
 | `[queue]` | `attempts`, `first_wait_ms`: each, when present, replaces that value of the `Settings` passed to `Queue::start` | `Queue::start` |
 | `[store]` | `cache_size_kib` (65536), `checkpoint_every_ms` (1000) | `Store::new` |
 | `[events-log]` | `path`, which replaces the one passed to `Log::new` | `Log::new` |
+| `[graph]` | `hood_decay_ms`, how long a hood goes unread before it is released, in milliseconds (30000) | `Hoods::default` |
 
-`Store::new`, `Log::new` and `Trimmed::new` read their sections when they are built, so an app that sets those sections loads its settings first. `Rannoch::open` fails with `Error::Config` when the same `ty` is listed in two lanes, a listed `ty` is not one of the app's, or the default lane or the scheduled lane has `events = false`.
+`Store::new`, `Log::new`, `Trimmed::new` and `Hoods::default` read their sections when they are built, so an app that sets those sections loads its settings first. `Rannoch::open` fails with `Error::Config` when the same `ty` is listed in two lanes, a listed `ty` is not one of the app's, or the default lane or the scheduled lane has `events = false`.
 
 A lane with `events = false` carries queries, not events: `Sender::query(ty, data)` runs the flow for `ty` with no event behind it, as one blocking task of rannoch's runtime, and the receiver it returns gets the flow's values, or the reason it failed, when the steps end. A query has no id and no status and is never a row in `_events`; an event its flow sends is an ordinary event, and the rows its `store` steps give go to the append through `Append::rows` in one write, before those events are sent, and are in the store when the query returns. `Sender::send` of an event whose `ty` such a lane lists returns `Config`, as does `Sender::query` of any other `ty` or with no `asks` in the `Config`. The lane's other settings do nothing.
 
@@ -96,7 +97,7 @@ The report is a read event: an event whose `ty` is the queue's `Settings::report
 
 The store opens a connection only once no migration is pending, so the order matters:
 
-0. When the app sets `[store]`, `[events-log]` or a lane's `events_log` or `events_trim`, load the settings with `rannoch_settings::load(path)`; otherwise `Rannoch::open` loads them in step 6.
+0. When the app sets `[store]`, `[events-log]`, `[graph]` or a lane's `events_log` or `events_trim`, load the settings with `rannoch_settings::load(path)`; otherwise `Rannoch::open` loads them in step 6. `Hoods` is made before `Rannoch::open`, so `[graph]` is read only when the settings are loaded first.
 1. Make the store with `Store::new(path, rannoch_core::migrator())` and apply its pending migrations through `Storage`: `pending`, then `apply`, the calls `Rannoch::open` makes before anything else.
 2. Open each connection with `rannoch_store::open(path, &migrator)`, which returns `Opened::Ready` with the connection once nothing is pending.
 3. Make the processor with `Processor::new`, from the app's flows as JSON, its actions and a connection.

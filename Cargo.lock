@@ -1333,6 +1333,7 @@ dependencies = [
  "rannoch-events",
  "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
  "rannoch-store",
  "rusqlite",
  "serde_json",
