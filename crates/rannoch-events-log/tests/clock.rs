@@ -59,8 +59,8 @@ async fn criterion_2_every_test_runs_frozen() -> io::Result<()> {
         }
         tests += all;
     }
-    // The three tests of scenarios.rs and settings.rs, the one of fr_rannoch_132.rs, and this
-    // file's two.
-    assert_eq!(tests, 6);
+    // The three tests of scenarios.rs and settings.rs, the one of fr_rannoch_132.rs, the one in
+    // the library, and this file's two.
+    assert_eq!(tests, 7);
     Ok(())
 }

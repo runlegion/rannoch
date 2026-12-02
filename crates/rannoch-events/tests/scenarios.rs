@@ -227,6 +227,6 @@ async fn every_rannoch_events_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 10 in the library, its doc example's main, and 3 here
-    assert_eq!(runs, 14);
+    // 11 in the library, its doc example's main, and 3 here
+    assert_eq!(runs, 15);
 }

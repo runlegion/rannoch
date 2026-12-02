@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rannoch_core::forgr::_events;
-use rannoch_core::{Append, Config, Rannoch, clock};
+use rannoch_core::{Append, Ask, Config, Rannoch, clock};
 use rannoch_events::Events;
 use rannoch_graph::{Hoods, SIGNATURES, Warm};
 use rannoch_processor::{FlowDoc, Processor, Sig, check};
@@ -42,6 +42,9 @@ const FLOWS: &str = r#"[
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}},
       "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
+  ["reached.json", {"name": "reached", "ty": 70, "takes": {"node": "string"},
+    "steps": [{"do": "walk", "with": {"walk": {
+      "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}}}]}],
   ["nowhere.json", {"name": "nowhere", "ty": 53, "takes": {"node": "string"},
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"nope": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}},
@@ -131,6 +134,11 @@ impl App {
     /// The app over a fresh store `name` holding its ontology, its flows checked against
     /// rannoch-graph's signatures, and its append `Events` with its writes, in a `Warm`.
     async fn start(name: &str) -> Result<Self> {
+        Self::start_with(name, Config::default()).await
+    }
+
+    /// As `start`, rannoch's lanes and settings as `config` has them; its flows answer queries.
+    async fn start_with(name: &str, config: Config<u16, Value>) -> Result<Self> {
         let path = migrated(name).await?;
         let conn = ready(&path)?;
         conn.execute_batch(ONTOLOGY)?;
@@ -144,13 +152,14 @@ impl App {
         let writes = processor.writes();
         let events = Events::new(ready(&path)?, signal.clone()).with_writes(writes.clone());
         let append = Warm::new(events, writes, hoods);
+        let processor = Arc::new(processor);
         let rannoch = Rannoch::open(Config {
             store: Some(Arc::new(Store::new(path.clone(), rannoch_core::migrator()))),
             append: Some(Arc::new(append) as Arc<dyn Append<u16, Value>>),
-            ..Config::default()
+            asks: Some(processor.clone() as Arc<dyn Ask<u16, Value>>),
+            ..config
         })?;
         let settings = Settings::new(Duration::from_millis(100));
-        let processor = Arc::new(processor);
         let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), processor, settings);
         Ok(Self {
             conn,
@@ -196,6 +205,12 @@ impl App {
         self.about(id, 0)
             .await
             .ok_or_else(|| format!("read {id} returned nothing").into())
+    }
+
+    /// Asks a query of `ty` with `data`, and returns its values.
+    async fn ask(&self, ty: u16, data: &Value) -> Result<Value> {
+        let answer = self.rannoch.sender().query(ty, data.clone())?;
+        Ok(answer.await??)
     }
 
     /// Writes the cite of `cited` by `doc` through the app's flow, and waits for its 2.
@@ -414,6 +429,73 @@ async fn fr_rannoch_127_c1() {
     // Then the next read returns the new reach
     assert_eq!(ids(&app.read(50, &node).await.unwrap()), ["d2", "d3"]);
     app.stop().await;
+}
+
+/// Set in the child process FR-RANNOCH-134's scenario runs: the settings file it opens with.
+const LANES: &str = "RANNOCH_GRAPH_LANES";
+
+/// FR-RANNOCH-134: a read gives the same result on a lane that carries events and on one that
+/// carries none, and they share what is warm. The lanes are the process's settings, so the
+/// scenario runs in a child process of this binary with a settings file that lists ty 70, the
+/// query's read, in a lane with `events = false`.
+#[tokio::test(start_paused = true)]
+async fn a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm()
+-> Result<()> {
+    let name = "a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm";
+    let Ok(settings) = std::env::var(LANES) else {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_settings"));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir)?;
+        let settings = dir.join("app.toml");
+        fs::write(&settings, "[lane.asks]\ntys = [70]\nevents = false\n")?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([name, "--exact", "--nocapture"])
+            .env(LANES, &settings)
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{stderr}"
+        );
+        return Ok(());
+    };
+    let _one = ONE.lock().await;
+    // Given an app whose tables hold rows, with the same walk as a flow on a lane that carries
+    // events (ty 50) and as a flow on a lane that carries none (ty 70)
+    let config = Config {
+        settings: Some(settings.into()),
+        ..Config::default()
+    };
+    // The first open loads the settings, so this one does, before the store's.
+    drop(Rannoch::<u16, Value>::open(config.clone())?);
+    let app = App::start_with(name, config).await?;
+    let cite = "INSERT INTO cites VALUES (?1, ?2, ?3)";
+    for (doc, cited) in [("d1", "d2"), ("d2", "d3"), ("e1", "e2")] {
+        app.conn.execute(cite, params![doc, cited, 1_000])?;
+    }
+
+    // When the app reads one node by an event and by a query
+    let (d1, e1) = (json!({ "node": "d1" }), json!({ "node": "e1" }));
+    let by_event = app.read(50, &d1).await?;
+    let by_query = app.ask(70, &d1).await?;
+
+    // Then both give the same walk
+    assert_eq!(ids(&by_event), ["d2", "d3"]);
+    assert_eq!(by_event["walk"], by_query["walk"]);
+
+    // And when a row is then written to the table outside the append, a second read of that node
+    // by either still gives the first walk: d1's, warmed by the event, and e1's, warmed by the
+    // query, are each warm for the other kind of lane
+    let by_query_e1 = app.ask(70, &e1).await?;
+    app.conn.execute(cite, params!["d1", "d9", 2_000])?;
+    app.conn.execute(cite, params!["e1", "e9", 2_000])?;
+    assert_eq!(app.ask(70, &d1).await?["walk"], by_event["walk"]);
+    assert_eq!(app.read(50, &e1).await?["walk"], by_query_e1["walk"]);
+    assert_eq!(app.read(50, &d1).await?["walk"], by_event["walk"]);
+    assert_eq!(app.ask(70, &e1).await?["walk"], by_query_e1["walk"]);
+    app.stop().await;
+    Ok(())
 }
 
 /// The ids a scorer's result scored, highest first, with their scores.

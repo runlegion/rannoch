@@ -42,12 +42,14 @@ Each crate reads its own section; an app's crate reads its own with `rannoch_set
 
 | Section | Keys, with their defaults | Read by |
 |---|---|---|
-| `[lane.<name>]` | `tys`, the `ty` values whose events go to the lane; `memory_limit_bytes` (8 MB); `heartbeat_ms` (20); `workers` (1); `events_log` (`true`); `events_trim` (`false`) | `Rannoch::open`, `Queue::start`, `Log::new`, `Trimmed::new` |
+| `[lane.<name>]` | `tys`, the `ty` values whose events go to the lane; `memory_limit_bytes` (8 MB); `heartbeat_ms` (20); `workers` (1); `events` (`true`); `events_log` (`true`); `events_trim` (`false`) | `Rannoch::open`, `Queue::start`, `Log::new`, `Trimmed::new` |
 | `[queue]` | `attempts`, `first_wait_ms`: each, when present, replaces that value of the `Settings` passed to `Queue::start` | `Queue::start` |
 | `[store]` | `cache_size_kib` (65536), `checkpoint_every_ms` (1000) | `Store::new` |
 | `[events-log]` | `path`, which replaces the one passed to `Log::new` | `Log::new` |
 
-`Store::new`, `Log::new` and `Trimmed::new` read their sections when they are built, so an app that sets those sections loads its settings first. `Rannoch::open` fails with `Error::Config` when the same `ty` is listed in two lanes, or a listed `ty` is not one of the app's.
+`Store::new`, `Log::new` and `Trimmed::new` read their sections when they are built, so an app that sets those sections loads its settings first. `Rannoch::open` fails with `Error::Config` when the same `ty` is listed in two lanes, a listed `ty` is not one of the app's, or the default lane or the scheduled lane has `events = false`.
+
+A lane with `events = false` carries queries, not events: `Sender::query(ty, data)` runs the flow for `ty` with no event behind it, as one blocking task of rannoch's runtime, and the receiver it returns gets the flow's values, or the reason it failed, when the steps end. A query has no id and no status and is never a row in `_events`; an event its flow sends is an ordinary event, and the rows its `store` steps give go to the append through `Append::rows` in one write, before those events are sent, and are in the store when the query returns. `Sender::send` of an event whose `ty` such a lane lists returns `Config`, as does `Sender::query` of any other `ty` or with no `asks` in the `Config`. The lane's other settings do nothing.
 
 ```toml
 [lane.default]
@@ -100,7 +102,7 @@ The store opens a connection only once no migration is pending, so the order mat
 3. Make the processor with `Processor::new`, from the app's flows as JSON, its actions and a connection.
 4. Make the signal channel with `tokio::sync::mpsc::unbounded_channel()`. The append signals on its sender once a batch has committed, and each lane's dispatcher reads on that signal; it does not poll.
 5. Make the append: `Events::new(conn, signal)`, with `.with_writes(processor.writes())` when a flow uses the `store` step, wrapped in `Warm::new(events, processor.writes(), hoods)` when flows call rannoch-graph's steps, in `Log::new(append, path)` for the events log, and in `Trimmed::new(append)` for trimmed lanes. Without `with_writes`, `Events` writes no `store` row.
-6. Open rannoch with `Rannoch::open`, its `Config` holding the store, the append, and the settings file's path when the app has not loaded it.
+6. Open rannoch with `Rannoch::open`, its `Config` holding the store, the append, the processor as `asks` when the app sends queries, and the settings file's path when the app has not loaded it.
 7. Start the queue with `Queue::start`, over a connection, the receiver, `rannoch.sender()`, the processor as an `Arc`, and its `Settings`: `Settings::new(first_wait)`, with `report: Some(ty)` when the app sends report events.
 
 Producers send events with `Sender::send`. To stop, drop any signal sender the app kept, call `rannoch.shutdown()`, then `queue.join()`. rannoch-queue's crate docs start rannoch in this order and send a report event.
@@ -125,7 +127,7 @@ Producers send events with `Sender::send`. To stop, drop any signal sender the a
 - **A `store` row the table refuses,** by a NOT NULL, CHECK, foreign key or type rule or a trigger, is rolled back at the append with its event's 2, and a -1 for the event is sent in their place, its data `store: ` and SQLite's message, as `store: NOT NULL constraint failed: payments.amount`; the rest of the batch commits, and the nexts the event's step sent stand. The queue does not retry that event. A row holding an integer above `i64::MAX`, or a number that is neither an integer nor a float, is refused the same way rather than stored inexactly, as `store: 18446744073709551615 cannot be held exactly: payments.amount`. A deferred foreign key is the exception: SQLite checks it only at commit, so a row that breaks one fails its whole batch, as in the first item.
 - **A `$graph` item that is not a `store` row** is refused by `Events` the same way, since `Events` writes no graph rows: rolled back with its event's 2 and that event's `store` rows, and a -1 for the event sent in their place, its data `graph: Events writes no graph rows`; the rest of the batch commits.
 - **An event whose data does not serialize** is not written, and when it is a 2, neither are its rows. In its place a -1 is sent: for a 2, for the event it records, as for a refused `store` row; for any other event, for that event itself, by the id it was accepted with, though that id is not in `_events`. Its data is `data: ` and serde's message, as `data: key must be a string`. The rest of the batch commits, so the lane goes on.
-- **After `shutdown`**, `Sender::send` returns `Closed`. `queue.join()` returns only once every sender of the append's signal is dropped, so a signal sender the app keeps makes it wait for good; it also waits for every run the queue started. When the queue's task or a lane's dispatcher panicked it returns `Error::Queue`, and runs already started may still be going.
+- **After `shutdown`**, `Sender::send` and `Sender::query` return `Closed`; rannoch stops adding new and whatever is in process finishes, so a query already running completes with its rows written and its events accepted, and `shutdown` returns after it has. `queue.join()` returns only once every sender of the append's signal is dropped, so a signal sender the app keeps makes it wait for good; it also waits for every run the queue started. When the queue's task or a lane's dispatcher panicked it returns `Error::Queue`, and runs already started may still be going.
 - **A read the queue cannot make,** of a lane's events or a chain, is logged at `error` and made again after `first_wait`. A row in `_events` that rannoch never writes, such as an id that does not parse, is logged and passed over.
 - **The store's checkpointer,** when it cannot open its connection or checkpoint the WAL, logs at `error` and tries again a second later.
 - **A second process** on the same store is not stopped by rannoch.

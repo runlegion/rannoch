@@ -25,6 +25,8 @@ pub(crate) struct Lane<T, D> {
     pub(crate) bytes: usize,
     /// Wakes the lane's task: when the heap reaches the limit, and at shutdown.
     pub(crate) wake: Arc<Notify>,
+    /// Whether the lane carries events; a lane that carries none carries queries.
+    pub(crate) events: bool,
 }
 
 impl<T, D> Lane<T, D> {
@@ -37,6 +39,7 @@ impl<T, D> Lane<T, D> {
             heap: Vec::new(),
             bytes: 0,
             wake: Arc::new(Notify::new()),
+            events: true,
         }
     }
 
@@ -69,7 +72,7 @@ pub(crate) async fn run<T, D>(
 ) {
     loop {
         let _ = tokio::time::timeout(heartbeat, wake.notified()).await;
-        let stopping = lock(&broker).closed;
+        let stopping = lock(&broker).stopping;
         hand_over(&broker, index, &*append);
         if stopping {
             return;
@@ -146,6 +149,11 @@ mod tests {
         Arc::new(Mutex::new(Broker {
             lanes,
             closed: false,
+            stopping: false,
+            asks: None,
+            append: None,
+            handle: None,
+            running: None,
             ids: ContextV7::new(),
             weigh: |_| 0,
         }))

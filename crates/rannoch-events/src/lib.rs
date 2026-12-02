@@ -218,6 +218,19 @@ impl<T: Copy + Into<u16>, D: Serialize + From<String>> Append<T, D> for Events {
         let _ = self.queue.send(());
         Ok(replies)
     }
+
+    fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+        let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = conn.transaction().map_err(|_| Error::Store)?;
+        for row in rows {
+            // A row the table refuses, or an item that is no store row, fails the write; the
+            // transaction is dropped uncommitted, so none of the rows is written.
+            if !matches!(store_in(&tx, row), Ok(true)) {
+                return Err(Error::Store);
+            }
+        }
+        tx.commit().map_err(|_| Error::Store)
+    }
 }
 
 /// Takes the items `writes` holds under the source of each 2 in `batch` and hands them to
@@ -624,6 +637,33 @@ mod tests {
             (refused.source, Status::Binned)
         );
         assert_eq!(binned.data, "store: NOT NULL constraint failed: t.n");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rows_with_no_event_are_written_all_or_none() {
+        let (events, _, mut signals) =
+            with_tables("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER NOT NULL)");
+        let row = |k, n| json!({ "store": { "table": "t", "row": { "k": k, "n": n } } });
+        let rows = |events: &Events| {
+            let conn = events.conn.lock().unwrap();
+            conn.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+
+        Append::<Ty, String>::rows(&events, &[row("a", json!(1)), row("b", json!(2))]).unwrap();
+        assert_eq!(rows(&events), 2);
+
+        // A row the table refuses, or an item that is no store row, fails the write and the
+        // rows before it are not written either.
+        for refused in [row("d", json!(null)), json!({ "node": 1 })] {
+            let write = [row("c", json!(3)), refused];
+            let failed = Append::<Ty, String>::rows(&events, &write);
+            assert_eq!(failed, Err(Error::Store));
+            assert_eq!(rows(&events), 2);
+        }
+        // Rows are no event: nothing is appended, and the queue is not signalled.
+        assert_eq!(count(&events.conn.lock().unwrap()), 0);
+        assert!(signals.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]

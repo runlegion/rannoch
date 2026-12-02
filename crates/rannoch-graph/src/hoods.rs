@@ -173,6 +173,16 @@ impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
         self.hoods.cool(&rows);
         Ok(replies)
     }
+
+    fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+        self.append.rows(rows)?;
+        let rows: Vec<StoreRow> = rows
+            .iter()
+            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .collect();
+        self.hoods.cool(&rows);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +307,10 @@ mod tests {
             }
             Ok(Vec::new())
         }
+
+        fn rows(&self, _: &[Value]) -> Result<(), Error> {
+            if self.1 { Err(Error::Store) } else { Ok(()) }
+        }
     }
 
     /// An event whose source is `source`, at `status`.
@@ -341,6 +355,34 @@ mod tests {
 
         warm.append(&[event(two, Status::Processed)]).unwrap();
         assert!(writes.lock().unwrap().is_empty());
+        assert!(!kept());
+    }
+
+    /// A `Warm` drops the hood the rows of a run with no event touch once the inner append has
+    /// written them, and drops nothing when it cannot.
+    #[tokio::test(start_paused = true)]
+    async fn warm_drops_the_hoods_the_rows_of_a_query_touch() {
+        let options =
+            json!({ "via": { "cites": { "from": "doc", "to": "cited" } }, "hops": 2, "cap": 10 });
+        let conn = store(DOCS);
+        conn.execute("INSERT INTO cites (doc, cited) VALUES ('d1', 'd2')", [])
+            .unwrap();
+        let hoods = Hoods::default();
+        hoods.walk(&options, "d1", None, || Ok(conn)).unwrap();
+        let kept = || hoods.walk(&options, "d1", None, none).is_ok();
+        let writes = Writes::default();
+        let touching =
+            json!({ "store": { "table": "cites", "row": { "doc": "d2", "cited": "d5" } } });
+
+        let failing = Warm::new(Stub(writes.clone(), true), writes.clone(), hoods.clone());
+        assert_eq!(
+            failing.rows(std::slice::from_ref(&touching)),
+            Err(Error::Store)
+        );
+        assert!(kept());
+
+        let warm = Warm::new(Stub(writes.clone(), false), writes, hoods.clone());
+        warm.rows(&[touching]).unwrap();
         assert!(!kept());
     }
 

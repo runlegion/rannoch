@@ -4,6 +4,9 @@
 //! `tests/flows.json` and the test processor crate's actions are `Fake`s. The build scenarios
 //! (`-c1`, `-c2`, `-c10`, `-c12`, `-c16`) build the test app of `tests/app` with cargo; #122's
 //! ontology path builds and runs pay-app of the same workspace, over onto-pay's table.
+//! FR-RANNOCH-134's five processor scenarios, from `tests/features/fr_rannoch_134.feature`, run
+//! `QUERIES`' flows through `Sender::query` on a lane with `events = false`; each runs in a child
+//! process, since the lanes are the process's settings.
 //! FR-RANNOCH-124's scenarios, from `tests/features/fr_rannoch_124.feature`, run `BUILT_IN`'s
 //! flows on the built-in steps alone, `check`ed with no signature, the append an `Events` made
 //! `with_writes`. `tests/features/clock.feature`'s two scenarios read this crate's code and
@@ -17,7 +20,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rannoch_core::forgr::_events;
-use rannoch_core::{Append, Config, Error, Event, Rannoch, Status, clock};
+use rannoch_core::{Append, Ask, Config, Error, Event, Rannoch, Status, clock};
 use rannoch_events::Events;
 use rannoch_processor::{Action, FlowDoc, Processor, Sig, check};
 use rannoch_queue::{Flows, Queue, Settings};
@@ -283,6 +286,7 @@ impl App {
         let rannoch = Rannoch::open(Config {
             store: Some(store),
             append: Some(append),
+            asks: Some(processor.clone() as Arc<dyn Ask<Ty, Value>>),
             ..config
         })?;
         let queue = Queue::start(
@@ -1990,6 +1994,305 @@ async fn a_reply_a_waits_next_cannot_be_shaped_from_fails_once_and_a_later_reply
     app.stop().await;
 }
 
+/// The settings of FR-RANNOCH-134's scenarios: a lane that carries queries.
+const QUERY_LANE: &str =
+    "[lane.asks]\ntys = [200, 201, 203, 204, 205, 206, 207, 208, 209]\nevents = false\n";
+
+/// The flows of FR-RANNOCH-134's scenarios: 200 adds two numbers; 201 sends an event of 202, a
+/// flow of its own; 203 stores a row into payments and 204 a row it refuses; 205 waits a minute;
+/// 206 waits a minute, stores a row and sends an event of 202; 207 stores a row its table
+/// refuses and sends an event of 202; 208 has no flow; 209's step names no action.
+const QUERIES: &str = r#"[
+  {"name": "sum", "ty": 200, "takes": {"a": "number", "b": "number"}, "steps": [{"do": "add"}]},
+  {"name": "tells", "ty": 201, "takes": {"a": "number"},
+   "steps": [{"do": "emit", "next": {"ty": 202, "shape": {"n": "$a"}}}]},
+  {"name": "told", "ty": 202, "takes": {"n": "number"}, "steps": []},
+  {"name": "shelves", "ty": 203, "takes": {"order": "string", "amount": "number"},
+   "steps": [{"do": "store", "with": {"store": {"table": "payments",
+     "row": {"order_id": "$order", "amount": "$amount"}}}}]},
+  {"name": "refused", "ty": 204, "takes": {"order": "string"},
+   "steps": [{"do": "store", "with": {"store": {"table": "payments",
+     "row": {"order_id": "$order"}}}}]},
+  {"name": "slow", "ty": 205, "takes": {}, "steps": [{"do": "nap"}]},
+  {"name": "stays", "ty": 206, "takes": {"order": "string", "amount": "number"},
+   "steps": [{"do": "nap"},
+     {"do": "store", "with": {"store": {"table": "payments",
+       "row": {"order_id": "$order", "amount": "$amount"}}},
+      "next": {"ty": 202, "shape": {"n": "$amount"}}}]},
+  {"name": "refuses", "ty": 207, "takes": {"order": "string"},
+   "steps": [{"do": "store", "with": {"store": {"table": "payments",
+     "row": {"order_id": "$order"}}}, "next": {"ty": 202, "shape": {"n": 1}}}]},
+  {"name": "lost", "ty": 209, "takes": {}, "steps": [{"do": "nope"}]}
+]"#;
+
+/// `QUERIES`' actions: `add` gives the sum of `a` and `b`; `nap` waits a minute on tokio's time.
+fn query_actions(calls: &Calls, _: &Arc<Mutex<Obj>>) -> Vec<Arc<dyn Action>> {
+    let sig = |action: &str, gives: Value| Sig {
+        action: action.to_owned(),
+        gives: serde_json::from_value(gives).unwrap_or_default(),
+        ..Sig::default()
+    };
+    let add: Act = Box::new(|_, input| {
+        let n = |field: &str| input.get(field).and_then(Value::as_i64).unwrap_or_default();
+        Ok(obj(&json!({ "sum": n("a") + n("b") })))
+    });
+    let nap: Act = Box::new(|_, _| {
+        let minute = tokio::time::sleep(Duration::from_secs(60));
+        tokio::runtime::Handle::current().block_on(minute);
+        Ok(Obj::new())
+    });
+    vec![
+        Arc::new(Fake(
+            sig("add", json!({ "sum": "number" })),
+            add,
+            calls.clone(),
+        )),
+        Arc::new(Fake(sig("nap", json!({})), nap, calls.clone())),
+    ]
+}
+
+/// The app over a fresh store `name` running `QUERIES`, with a payments table whose amount is
+/// required, rannoch's lanes as `config` has them.
+async fn query_app(name: &str, config: Config<Ty, Value>) -> Result<App> {
+    let settings = Settings {
+        attempts: 1,
+        ..Settings::new(Duration::from_millis(100))
+    };
+    let app = App::with(database(name)?, QUERIES, query_actions, config, settings).await?;
+    app.read.execute_batch(
+        "CREATE TABLE payments (order_id TEXT PRIMARY KEY, amount INTEGER NOT NULL)",
+    )?;
+    Ok(app)
+}
+
+/// Asks the query of `ty` with `data` through the app's sender.
+fn ask(
+    app: &App,
+    ty: u16,
+    data: &Value,
+) -> Result<tokio::sync::oneshot::Receiver<std::result::Result<Value, String>>> {
+    Ok(app.rannoch.sender().query(Ty(ty), data.clone())?)
+}
+
+/// The number of rows in `_events` of `ty`.
+fn events_of(app: &App, ty: u16) -> i64 {
+    app.count(&format!("SELECT count(*) FROM _events WHERE ty = {ty}"))
+}
+
+/// Lets the blocking tasks the test started run, without moving time.
+async fn started(done: impl Fn() -> bool) {
+    while !done() {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_query_runs_its_flow_and_its_caller_gets_the_flows_values() {
+    // Given settings that list a ty in a lane that carries no events, and a flow for that ty
+    // whose step adds two numbers
+    let name = "a_query_runs_its_flow_and_its_caller_gets_the_flows_values";
+    let Some(config) = with_lanes(name, QUERY_LANE).unwrap() else {
+        return;
+    };
+    let app = query_app(name, config).await.unwrap();
+
+    // When the app asks a query of that ty with two numbers
+    let answer = ask(&app, 200, &json!({ "a": 2, "b": 3 })).unwrap();
+
+    // Then the caller gets the flow's values: the two numbers and their sum
+    assert_eq!(
+        answer.await.unwrap(),
+        Ok(json!({ "a": 2, "b": 3, "sum": 5 }))
+    );
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_query_is_no_row_in_events_and_an_event_its_flow_sends_is_an_ordinary_event() {
+    // Given a flow, on a lane that carries no events, whose step sends an event of another ty
+    // that has a flow
+    let name = "a_query_is_no_row_in_events_and_an_event_its_flow_sends_is_an_ordinary_event";
+    let Some(config) = with_lanes(name, QUERY_LANE).unwrap() else {
+        return;
+    };
+    let app = query_app(name, config).await.unwrap();
+
+    // When the app asks a query of the first ty
+    let answer = ask(&app, 201, &json!({ "a": 7 })).unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(json!({ "a": 7 })));
+    let told = || {
+        let sql = "SELECT id FROM _events WHERE ty = 202 AND source IS NULL";
+        let id = app.read.query_row(sql, [], |r| r.get::<_, String>(0));
+        id.ok().and_then(|id| id.parse::<Uuid>().ok())
+    };
+    let event = poll(WAIT, told).await.unwrap();
+    assert!(until(WAIT, || app.statuses(event).contains(&2)).await);
+
+    // Then _events holds no row of the query's ty
+    assert_eq!(events_of(&app, 201), 0);
+
+    // And the event its flow sent has a 1 and a 2
+    assert_eq!(app.statuses(event), [1, 2]);
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_query_whose_flow_stores_has_its_rows_in_the_store_when_it_returns() {
+    // Given a flow, on a lane that carries no events, whose step stores a row, and another whose
+    // step stores a row its table refuses
+    let name = "a_query_whose_flow_stores_has_its_rows_in_the_store_when_it_returns";
+    let Some(config) = with_lanes(name, QUERY_LANE).unwrap() else {
+        return;
+    };
+    let app = query_app(name, config).await.unwrap();
+
+    // When the app asks a query of each
+    let stored = ask(&app, 203, &json!({ "order": "o1", "amount": 10 })).unwrap();
+    let refused = ask(&app, 204, &json!({ "order": "o2" })).unwrap();
+
+    // Then the first caller gets the flow's values and the row is in the store when it has them
+    assert_eq!(
+        stored.await.unwrap(),
+        Ok(json!({ "order": "o1", "amount": 10 }))
+    );
+    let row = "SELECT count(*) FROM payments WHERE order_id = 'o1' AND amount = 10";
+    assert_eq!(app.count(row), 1);
+
+    // And the second query fails and its table holds no row
+    let failure = refused.await.unwrap();
+    assert_eq!(failure, Err("store: the store failed".to_owned()));
+    assert_eq!(
+        app.count("SELECT count(*) FROM payments WHERE order_id = 'o2'"),
+        0
+    );
+
+    // And _events holds no row for either query
+    assert_eq!(events_of(&app, 203) + events_of(&app, 204), 0);
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_query_holds_up_no_other() {
+    // Given a lane that carries no events with a flow whose step waits a minute and a flow whose
+    // step does not wait
+    let name = "a_slow_query_holds_up_no_other";
+    let Some(config) = with_lanes(name, QUERY_LANE).unwrap() else {
+        return;
+    };
+    let app = query_app(name, config).await.unwrap();
+
+    // When the app asks several queries of the first and then one of the second, and no time
+    // passes
+    let mut slow: Vec<_> = (0..16)
+        .map(|_| ask(&app, 205, &json!({})).unwrap())
+        .collect();
+    let quick = ask(&app, 200, &json!({ "a": 1, "b": 1 })).unwrap();
+
+    // Then the second's caller has its answer and none of the first's has
+    assert_eq!(
+        quick.await.unwrap(),
+        Ok(json!({ "a": 1, "b": 1, "sum": 2 }))
+    );
+    started(|| app.names().iter().filter(|n| *n == "nap").count() == 16).await;
+    for answer in &mut slow {
+        assert!(answer.try_recv().is_err());
+    }
+
+    // And when a minute passes every one of the first's callers has its answer
+    tokio::time::advance(Duration::from_secs(60)).await;
+    for answer in slow {
+        assert_eq!(answer.await.unwrap(), Ok(json!({})));
+    }
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_query_that_cannot_run_gives_its_caller_an_err_and_a_refused_row_sends_no_event() {
+    let name = "a_query_that_cannot_run_gives_its_caller_an_err_and_a_refused_row_sends_no_event";
+    let Some(config) = with_lanes(name, QUERY_LANE).unwrap() else {
+        return;
+    };
+    let app = query_app(name, config).await.unwrap();
+
+    // A ty with no flow, data that is not an object, and a step that fails
+    let failed = |ty, data| ask(&app, ty, &data).unwrap();
+    assert_eq!(
+        failed(208, json!({})).await.unwrap(),
+        Err("no flow for ty 208".to_owned())
+    );
+    assert_eq!(
+        failed(200, json!(5)).await.unwrap(),
+        Err("a query's data is not an object".to_owned())
+    );
+    assert_eq!(
+        failed(209, json!({})).await.unwrap(),
+        Err("no action named nope".to_owned())
+    );
+
+    // A row the table refuses fails the query before any event its flow sends is sent
+    let refused = failed(207, json!({ "order": "o1" })).await.unwrap();
+    assert_eq!(refused, Err("store: the store failed".to_owned()));
+
+    // An event the app sends of the query lane's ty is refused, and so is a query of any other
+    let sender = app.rannoch.sender();
+    assert_eq!(sender.send(event(200, &json!({}))), Err(Error::Config));
+    assert_eq!(sender.query(Ty(202), json!({})).unwrap_err(), Error::Config);
+
+    // After shutdown, once every lane has handed over what it held, no event of the refused
+    // query's flow is in _events
+    let path = app.path.clone();
+    app.stop().await;
+    let read = ready(&path).unwrap();
+    let sent = "SELECT count(*) FROM _events WHERE ty = 202";
+    assert_eq!(read.query_row(sent, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_takes_no_new_query_and_lets_a_running_one_finish() {
+    // Given a query whose flow stores a row, sends an event and is still running
+    let name = "shutdown_takes_no_new_query_and_lets_a_running_one_finish";
+    let Some(config) = with_lanes(name, QUERY_LANE).unwrap() else {
+        return;
+    };
+    let app = query_app(name, config).await.unwrap();
+    let sender = app.rannoch.sender();
+    let mut running = ask(&app, 206, &json!({ "order": "o1", "amount": 10 })).unwrap();
+    started(|| app.names().contains(&"nap".to_owned())).await;
+
+    // When shutdown begins
+    let (rannoch, queue, signal) = (app.rannoch, app.queue, app.signal);
+    let count = |sql: &str| {
+        app.read
+            .query_row(sql, [], |r| r.get::<_, i64>(0))
+            .unwrap_or(-1)
+    };
+    let shutting = tokio::task::spawn_blocking(move || rannoch.shutdown());
+    // Before shutdown begins a send of the query lane's ty is `Config`, and adds nothing
+    let closed = || sender.send(event(200, &json!({})));
+    started(|| closed() == Err(Error::Closed)).await;
+
+    // Then a new query is refused
+    let refused = sender.query(Ty(200), json!({ "a": 1, "b": 1 }));
+    assert_eq!(refused.unwrap_err(), Error::Closed);
+
+    // And the running query's caller gets its values, its row is in the store and its event is
+    // in _events
+    assert!(!shutting.is_finished());
+    assert!(running.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(60)).await;
+
+    // And shutdown returns only after that
+    shutting.await.unwrap();
+    let values = json!({ "order": "o1", "amount": 10 });
+    assert_eq!(running.try_recv().unwrap(), Ok(values));
+    let row = "SELECT count(*) FROM payments WHERE order_id = 'o1' AND amount = 10";
+    assert_eq!(count(row), 1);
+    let sent = "SELECT count(*) FROM _events WHERE ty = 202 AND data = '{\"n\":10}'";
+    assert_eq!(count(sent), 1);
+    drop(signal);
+    assert_eq!(join(queue).await, Ok(()));
+}
+
 /// Every `.rs` file of rannoch-processor's code and tests, the test apps' among them, with its
 /// path.
 fn sources() -> std::io::Result<Vec<(PathBuf, String)>> {
@@ -2065,6 +2368,6 @@ async fn every_rannoch_processor_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 31 here and pay-app's main
-    assert_eq!(runs, 67);
+    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 37 here and pay-app's main
+    assert_eq!(runs, 73);
 }

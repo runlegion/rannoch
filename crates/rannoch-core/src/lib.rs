@@ -17,6 +17,11 @@
 //! a `[lane.default]` or `[lane.scheduled]` section sets that lane's limit and heartbeat. A `ty`
 //! listed in two lanes, or one that is not the app's, fails open with [`Error::Config`].
 //!
+//! A lane with `events = false` carries queries, not events: [`Sender::query`] runs the flow for
+//! a `ty` that lane lists, through the [`Ask`] in the [`Config`], with no event behind the run.
+//! The default lane and the scheduled lane always carry events; `events = false` on either fails
+//! open with [`Error::Config`].
+//!
 //! ```toml
 //! [lane.default]
 //! heartbeat_ms = 50
@@ -45,8 +50,9 @@
 //! rannoch-events' `Events`, which writes a batch in one transaction, a batch that always fails
 //! holds up its lane: nothing sent to that lane after it is written either.
 //!
-//! [`Rannoch::shutdown`] refuses every send after it with [`Error::Closed`], has each lane hand
-//! over what is left on its heap, and blocks until each lane's task has returned. When that last
+//! [`Rannoch::shutdown`] refuses every send and query after it with [`Error::Closed`], waits for
+//! the queries already running, has each lane hand over what is left on its heap, and blocks
+//! until each lane's task has returned. When that last
 //! hand-over fails, the failure is logged and those events are not written.
 //!
 //! With no append in the [`Config`], no lane hands anything over and no sent event is written.
@@ -118,7 +124,7 @@ mod broker;
 pub mod clock;
 mod lane;
 
-pub use broker::{Append, Config, LaneSettings, Rannoch, Sender, Storage, lane_settings};
+pub use broker::{Append, Ask, Config, LaneSettings, Rannoch, Sender, Storage, lane_settings};
 
 use std::fmt;
 
