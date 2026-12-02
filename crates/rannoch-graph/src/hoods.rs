@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use rannoch_core::{Append, Error, Event, Status, clock};
 use rannoch_events::Writes;
 use rusqlite::{Connection, ToSql};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::{Via, cap, hops, queries, quote, vias, walk};
 
@@ -48,13 +48,22 @@ fn nearest(mut nodes: Vec<(&str, i64)>) -> Vec<(&str, i64)> {
     nodes
 }
 
-/// What a walk gives: its `nodes` and whether the cap `cut` it.
+/// What a walk gives: its `nodes` and whether the cap `cut` it. Each value is built whole, not
+/// serialized, which is most of what a warm call costs.
 fn walked(nodes: &[(&str, i64)], cut: bool) -> Value {
-    let nodes: Vec<Value> = nodes
-        .iter()
-        .map(|(id, hops)| json!({ "id": id, "hops": hops }))
-        .collect();
-    json!({ "nodes": nodes, "cut": cut })
+    let node = |(id, hops): &(&str, i64)| {
+        let mut node = Map::new();
+        node.insert("id".to_owned(), Value::String((*id).to_owned()));
+        node.insert("hops".to_owned(), Value::from(*hops));
+        Value::Object(node)
+    };
+    let mut walk = Map::new();
+    walk.insert(
+        "nodes".to_owned(),
+        Value::Array(nodes.iter().map(node).collect()),
+    );
+    walk.insert("cut".to_owned(), Value::Bool(cut));
+    Value::Object(walk)
 }
 
 /// A walk's own node, via tables, hops, cap and time: what a hood is asked.
@@ -79,6 +88,8 @@ struct Hood {
     at: Option<i64>,
     /// Each node held, with its fewest hops from the root; the root is held at 0.
     depth: HashMap<String, i64>,
+    /// The same nodes in the order a walk gives them: hops, then id.
+    order: BTreeSet<(i64, String)>,
     /// The nodes each node inside the last hop has an edge to, over every via table. A hood the
     /// cap cut holds none: a row from a node in it reads the hood again whole.
     out: HashMap<String, Vec<String>>,
@@ -92,6 +103,14 @@ impl Hood {
     /// Whether the hood has not been used for `decay` microseconds at `now`.
     fn idle(&self, now: u64, decay: u64) -> bool {
         now.saturating_sub(self.used.load(Ordering::Relaxed)) >= decay
+    }
+
+    /// Holds `node` at `hops`, moving it when it is held further.
+    fn hold(&mut self, node: String, hops: i64) {
+        if let Some(was) = self.depth.insert(node.clone(), hops) {
+            self.order.remove(&(was, node.clone()));
+        }
+        self.order.insert((hops, node));
     }
 
     /// The far nodes of `node` over every via table, from the store, as of the hood's time for
@@ -124,7 +143,7 @@ impl Hood {
             let far = self.edges(conn, &node)?;
             for to in &far {
                 if self.depth.get(to).is_none_or(|have| *have > d + 1) {
-                    self.depth.insert(to.clone(), d + 1);
+                    self.hold(to.clone(), d + 1);
                     if self.depth.len() - 1 > self.cap {
                         return Ok(true);
                     }
@@ -141,9 +160,10 @@ impl Hood {
     fn seed(&mut self, conn: &Connection) -> Result<(), String> {
         let conn = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         self.depth.clear();
+        self.order.clear();
         self.out.clear();
         self.cut = false;
-        self.depth.insert(self.root.clone(), 0);
+        self.hold(self.root.clone(), 0);
         let (hops, cap, at) = (self.hops, self.cap, self.at);
         // A walk of no hops reads nothing, but the store still answers for a table it lacks.
         if hops <= 0 {
@@ -151,7 +171,12 @@ impl Hood {
         } else if self.expand(&conn, vec![(self.root.clone(), 0)])? {
             let walked = walk(&conn, &self.via, &self.root, hops, cap, at);
             let (nodes, _) = walked.map_err(|e| e.to_string())?;
-            self.depth = nodes.into_iter().chain([(self.root.clone(), 0)]).collect();
+            self.depth.clear();
+            self.order.clear();
+            self.hold(self.root.clone(), 0);
+            for (node, hops) in nodes {
+                self.hold(node, hops);
+            }
             self.out.clear();
             self.cut = true;
         }
@@ -197,8 +222,11 @@ impl Hood {
 
     /// What the hood's own walk gives.
     fn result(&self) -> Value {
-        let nodes = self.depth.iter().filter(|(node, _)| **node != self.root);
-        let nodes = nearest(nodes.map(|(node, d)| (node.as_str(), *d)).collect());
+        let nodes = self.order.iter().filter(|(_, node)| *node != self.root);
+        let nodes: Vec<(&str, i64)> = nodes
+            .map(|(d, node)| (node.as_str(), *d))
+            .take(self.cap)
+            .collect();
         walked(&nodes, self.cut)
     }
 
@@ -409,6 +437,7 @@ impl Hoods {
             cap,
             at,
             depth: HashMap::new(),
+            order: BTreeSet::new(),
             out: HashMap::new(),
             cut: false,
             used: AtomicU64::new(now),
