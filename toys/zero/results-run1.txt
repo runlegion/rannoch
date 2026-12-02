@@ -1,0 +1,12 @@
+--- run 1
+Z1 3,000 rows (1023 of weight -1), 60 walks compared with plain Rust, 1475 nodes in all: the zero-sum walk differs 0 times; today's walk differs 50 times
+Z2 tree of 17731 nodes, root at 3 hops, median of 20: today's walk 18.73 ms, the zero-sum walk 27.08 ms, 1.45 times; same result true
+Z3 2,000 rows (680 ending a link), 5 hoods of 3 hops (235 nodes held at the end), checked after each: the hood that reads again whole when a held link is gone differs 0 times and was read whole 72 times; the hood that only takes in what is new differs 8468 times
+Z4 SQLite 3.54.1: sum(0.1, 0.2, -0.3) = 2.7755575615628914e-17; the walk from a gives [("b", 1)]
+Z5 x to y by rows 1 and -1, x to z by a row 1: the scorers' rows summed give [("y", 0.0), ("z", 1.0)]; today's walk from x gives [("y", 1), ("z", 1)]
+--- run 2
+Z1 3,000 rows (1023 of weight -1), 60 walks compared with plain Rust, 1475 nodes in all: the zero-sum walk differs 0 times; today's walk differs 50 times
+Z2 tree of 17731 nodes, root at 3 hops, median of 20: today's walk 18.98 ms, the zero-sum walk 27.50 ms, 1.45 times; same result true
+Z3 2,000 rows (680 ending a link), 5 hoods of 3 hops (235 nodes held at the end), checked after each: the hood that reads again whole when a held link is gone differs 0 times and was read whole 72 times; the hood that only takes in what is new differs 8468 times
+Z4 SQLite 3.54.1: sum(0.1, 0.2, -0.3) = 2.7755575615628914e-17; the walk from a gives [("b", 1)]
+Z5 x to y by rows 1 and -1, x to z by a row 1: the scorers' rows summed give [("y", 0.0), ("z", 1.0)]; today's walk from x gives [("y", 1), ("z", 1)]
