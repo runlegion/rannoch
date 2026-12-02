@@ -2232,13 +2232,19 @@ async fn a_query_that_cannot_run_gives_its_caller_an_err_and_a_refused_row_sends
     // A row the table refuses fails the query before any event its flow sends is sent
     let refused = failed(207, json!({ "order": "o1" })).await.unwrap();
     assert_eq!(refused, Err("store: the store failed".to_owned()));
-    assert_eq!(events_of(&app, 202), 0);
 
     // An event the app sends of the query lane's ty is refused, and so is a query of any other
     let sender = app.rannoch.sender();
     assert_eq!(sender.send(event(200, &json!({}))), Err(Error::Config));
     assert_eq!(sender.query(Ty(202), json!({})).unwrap_err(), Error::Config);
+
+    // After shutdown, once every lane has handed over what it held, no event of the refused
+    // query's flow is in _events
+    let path = app.path.clone();
     app.stop().await;
+    let read = ready(&path).unwrap();
+    let sent = "SELECT count(*) FROM _events WHERE ty = 202";
+    assert_eq!(read.query_row(sent, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2261,8 +2267,9 @@ async fn shutdown_takes_no_new_query_and_lets_a_running_one_finish() {
             .unwrap_or(-1)
     };
     let shutting = tokio::task::spawn_blocking(move || rannoch.shutdown());
-    let closed = || sender.send(event(299, &json!({})));
-    started(|| closed().is_err()).await;
+    // Before shutdown begins a send of the query lane's ty is `Config`, and adds nothing
+    let closed = || sender.send(event(200, &json!({})));
+    started(|| closed() == Err(Error::Closed)).await;
 
     // Then a new query is refused
     let refused = sender.query(Ty(200), json!({ "a": 1, "b": 1 }));

@@ -403,6 +403,13 @@ pub struct Processor<T, D> {
     asks: Asks,
 }
 
+/// When a next of ty `to` with `delay` milliseconds comes due: that long after now.
+fn due(to: u16, delay: u64) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();
+    let at = at.and_then(|d| clock::now().checked_add_signed(d));
+    at.ok_or_else(|| format!("a delay of {delay} ms to ty {to} is out of range"))
+}
+
 /// What a run with no event needs: the flow docs and the actions.
 struct Asks {
     docs: Arc<Vec<FlowDoc>>,
@@ -436,15 +443,12 @@ where
         let mut rows = Vec::new();
         let (vals, nexts) = run_vals(doc, &self.asks.actions, data, &mut rows)?;
         let sends = nexts.into_iter().map(|(to, data, delay)| {
-            let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();
-            let at = at.and_then(|d| clock::now().checked_add_signed(d));
-            let range = || format!("a delay of {delay} ms to ty {to} is out of range");
             Ok(Event {
                 id: Uuid::nil(),
                 source: None,
                 ty: T::try_from(to).map_err(|_| format!("ty {to} is not the app's"))?,
                 data: D::from(Value::Object(data)),
-                run_at: Some(at.ok_or_else(range)?),
+                run_at: Some(due(to, delay)?),
                 status: Status::Added,
             })
         });
@@ -506,11 +510,7 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
                         let done =
                             ty(event.ty).map(|t| (id, t, said.into(), None, Status::Processed));
                         let nexts = outs.into_iter().map(|(source, to, data, delay)| {
-                            let at = TimeDelta::from_std(Duration::from_millis(delay)).ok();
-                            let at = at.and_then(|d| clock::now().checked_add_signed(d));
-                            let range =
-                                || format!("a delay of {delay} ms to ty {to} is out of range");
-                            let at = Some(at.ok_or_else(range)?);
+                            let at = Some(due(to, delay)?);
                             Ok((source, ty(to)?, Value::Object(data), at, Status::Added))
                         });
                         let sends = nexts.chain([done]).collect::<Result<Vec<_>, String>>()?;
@@ -540,8 +540,8 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
                         run_at,
                         status,
                     };
-                    if sender.send(sent).is_err() {
-                        log::error!("could not send about {}: rannoch is closed", event.id);
+                    if let Err(e) = sender.send(sent) {
+                        log::error!("could not send about {}: {e}", event.id);
                     }
                 }
                 result

@@ -517,8 +517,7 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Sender<T, D> {
             if held.closed {
                 return Err(Error::Closed);
             }
-            let lists = |lane: &&Lane<T, D>| lane.tys.contains(&ty);
-            if held.lanes.iter().filter(lists).all(|lane| lane.events) {
+            if !held.carries_queries(&ty) {
                 return Err(Error::Config);
             }
             let asks = held.asks.clone().ok_or(Error::Config)?;
@@ -531,8 +530,10 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Sender<T, D> {
             running: true,
         };
         handle.spawn_blocking(move || {
-            let _running = running;
             let _ = answer.send(asks.ask(ty, data, &sender));
+            // The task lets go of the flows and its sender before it tells shutdown it is done.
+            drop((asks, sender));
+            drop(running);
         });
         Ok(wait)
     }
