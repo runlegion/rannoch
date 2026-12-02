@@ -297,7 +297,7 @@ async fn fr_rannoch_125_c2() {
     app.stop().await;
 }
 
-/// FR-RANNOCH-125-c4: every read is an event, and that event returns its result.
+/// FR-RANNOCH-125-c4: a read made by an event's flow returns its result as an event.
 #[tokio::test(start_paused = true)]
 async fn fr_rannoch_125_c4() {
     let _one = ONE.lock().await;
