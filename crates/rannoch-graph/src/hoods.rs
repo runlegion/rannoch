@@ -191,7 +191,7 @@ impl Hood {
         let Some(held) = self.out.get(node) else {
             return Ok(false);
         };
-        if self.via.iter().all(|via| via.4.is_none()) {
+        if self.via.iter().all(|(.., weight)| weight.is_none()) {
             return Ok(false);
         }
         let now: HashSet<String> = self.edges(conn, node)?.into_iter().collect();
@@ -199,25 +199,29 @@ impl Hood {
     }
 
     /// Reads the edges of `node` again, a node the hood holds inside its last hop, and takes in
-    /// what is new. A hood the cap cut, a link of the node's that has ended, or this taking
-    /// past its cap, is read again whole; then true.
+    /// what is new. A hood the cap cut, or this taking past its cap, is read again whole; then
+    /// true.
     fn fold(&mut self, conn: &Connection, node: &str) -> Result<bool, String> {
         let held = self.depth.get(node).copied();
         let Some(d) = held.filter(|d| *d < self.hops) else {
             return Ok(false);
         };
-        if self.cut
-            || self.ends_a_link(conn, node)?
-            || self.expand(conn, vec![(node.to_owned(), d)])?
-        {
+        if self.cut || self.expand(conn, vec![(node.to_owned(), d)])? {
             self.seed(conn)?;
             return Ok(true);
         }
         Ok(false)
     }
 
-    /// Folds each of `nodes`, until one reads the hood whole, which has the rest.
+    /// Folds each of `nodes`, until one reads the hood whole, which has the rest. A link of any
+    /// of them that has ended is looked for first, for taking in what is new from one node can
+    /// read another's edges again, and then no held edge of it would be gone.
     fn fold_all(&mut self, conn: &Connection, nodes: &BTreeSet<String>) -> Result<(), String> {
+        for node in nodes {
+            if self.ends_a_link(conn, node)? {
+                return self.seed(conn);
+            }
+        }
         for node in nodes {
             if self.fold(conn, node)? {
                 break;
@@ -1359,6 +1363,33 @@ mod tests {
             }
         }
         assert!(ended > 30);
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-791b-89b5-49ba4f8faaad: a batch of several rows, one of
+    /// which brings a held node nearer and another ends a link it holds, leaves the hood equal
+    /// to the walk read fresh.
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_that_brings_a_node_nearer_and_ends_its_link_reads_the_hood_whole() {
+        let db = Db::new();
+        run(
+            &db,
+            "CREATE TABLE ties (src TEXT, dst TEXT, weight INTEGER)",
+        );
+        run(
+            &db,
+            "INSERT INTO ties VALUES ('c', 'a', 1), ('a', 'n', 1), ('n', 'y', 1)",
+        );
+        let options = json!({ "via": { "ties": { "from": "src", "to": "dst", "weight": "weight" } },
+            "hops": 3, "cap": 100 });
+        let hoods = Hoods::default();
+        let before = hoods.walk(&options, "c", None, || db.open()).unwrap();
+        assert_eq!(hopped(&before), [("a", 1), ("n", 2), ("y", 3)]);
+        let tie = |src: &str, dst: &str| json!({ "store": { "table": "ties", "row": { "src": src, "dst": dst } } });
+        run(&db, "INSERT INTO ties VALUES ('c', 'n', 1), ('n', 'y', -1)");
+        fold(&hoods, &[tie("c", "n"), tie("n", "y")], &|| db.open());
+        let warm = hoods.walk(&options, "c", None, none).unwrap();
+        assert_eq!(hopped(&warm), [("a", 1), ("n", 1)]);
+        assert_eq!(warm, cold(&db.conn(), &options, "c", None));
     }
 
     /// An event whose source is `source`, at `status`.

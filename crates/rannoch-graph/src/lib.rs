@@ -91,21 +91,22 @@
 //! each row into a table a hood walks, from a node the hood holds inside its last hop, has the
 //! hood read that node's edges again from the store, and take in what is new, outward, a node it
 //! reaches nearer moved nearer. A hood holds only the links its walk follows; when a row ends a
-//! link the hood holds, the hood is read again whole, so it equals the walk read fresh. A row says which node to look at and nothing more: the store
-//! may have ignored it, so the hood never takes an edge from a row's content. A row from a node
-//! in no hood, or only at a hood's last hop, or into a table no hood walks, changes none; with
-//! no hood warm a batch's rows are not read. A hood the cap cut, or a fold takes past its cap,
-//! is read again whole. A hood of a walk with `at` reads as of `at` in every fold, and follows a
-//! table that names no `time` whole. A fold whose read of the store fails drops the hood, so its
-//! next walk reads the store. The fold reads through `rannoch_store::Store::connection`, the one
-//! place rannoch-graph reads the store outside a step.
+//! link the hood holds, the hood is read again whole, so it equals the walk read fresh. A row
+//! says which node to look at and nothing more: the store may have ignored it, so the hood never
+//! takes an edge from a row's content. A row from a node in no hood, or only at a hood's last
+//! hop, or into a table no hood walks, changes none; with no hood warm a batch's rows are not
+//! read. A hood the cap cut, or a fold takes past its cap, is read again whole. A hood of a walk
+//! with `at` reads as of `at` in every fold, and follows a table that names no `time` whole. A
+//! fold whose read of the store fails drops the hood, so its next walk reads the store. The fold
+//! reads through `rannoch_store::Store::connection`, the one place rannoch-graph reads the store
+//! outside a step.
 //!
-//! A hood is released when it is not read for the decay time: a walk that reads a hood resets
-//! it, and a fold does not. `hood_decay_ms` in the `[graph]` section of the app's settings sets
-//! it, in milliseconds, 30000 when the settings do not give it; [`Hoods::default`] reads it, so
-//! an app that sets it loads its settings before it makes its `Hoods`. An idle hood is not read,
-//! and idle hoods are released at each walk and at each append and run of rows, whether or not
-//! its rows touch a hood. No task is started, so an app that neither walks nor appends keeps its
+//! A hood is released when it is not read for the decay time: a walk that reads a hood resets it,
+//! and a fold does not. `hood_decay_ms` in the `[graph]` section of the app's settings sets it,
+//! in milliseconds, 30000 when the settings do not give it; [`Hoods::default`] reads it, so an
+//! app that sets it loads its settings before it makes its `Hoods`. An idle hood is not read, and
+//! idle hoods are released at each walk and at each append and run of rows, whether or not its
+//! rows touch a hood. No task is started, so an app that neither walks nor appends keeps its
 //! hoods until it next does.
 
 mod hoods;
@@ -850,10 +851,8 @@ pub(crate) mod tests {
                         let got = walk(&conn, &via, root, hops, cap, at).unwrap().0;
                         let want = plain(&rows, "b", root, hops, cap, at);
                         assert_eq!(got, want, "{root} {hops} {cap} {at:?}");
-                        let every = [via[0].clone(), via[1].clone()].map(|mut v| {
-                            v.4 = None;
-                            v
-                        });
+                        let every = [via[0].clone(), via[1].clone()]
+                            .map(|(table, from, to, time, _)| (table, from, to, time, None));
                         ended += usize::from(
                             walk(&conn, &every, root, hops, cap, at).unwrap().0 != want,
                         );

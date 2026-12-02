@@ -65,11 +65,11 @@ pub(crate) fn walk_step(
     )
 }
 
-/// The far nodes of `?1` over `table`, from `from` to `to`, as text, a NULL `to` included, and,
-/// when `time` is given, over the rows whose `time` is at or before `?2` when `?2` is not null.
-/// When `weight` is given, only the rows of a link [`walk_step`] follows. Each column is read
-/// through the table's alias, as [`walk_step`] reads it, so a column the table lacks fails and
-/// is not read as a string.
+/// The far nodes of `?1` over `table`, from `from` to `to`, as text, a NULL `to` included when
+/// `weight` is not given, and, when `time` is given, over the rows whose `time` is at or before
+/// `?2` when `?2` is not null. When `weight` is given, only the rows of a link [`walk_step`]
+/// follows, which a NULL `to` is not. Each column is read through the table's alias, as
+/// [`walk_step`] reads it, so a column the table lacks fails and is not read as a string.
 pub(crate) fn hood_edges(
     table: &str,
     from: &str,
