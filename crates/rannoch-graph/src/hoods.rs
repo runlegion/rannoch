@@ -546,8 +546,8 @@ impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
     }
 
     fn rows(&self, rows: &[Value]) -> Result<(), Error> {
-        self.append.rows(rows)?;
         self.hoods.release_idle();
+        self.append.rows(rows)?;
         let looked = self.hoods.look(rows.iter());
         // Written already: a hood made since had them.
         let looked = Looked {
@@ -1372,6 +1372,26 @@ mod tests {
             warm.rows(&[]).unwrap();
             assert_eq!(hoods.read().hoods.len(), 0);
         }
+    }
+
+    /// An idle hood is released at an append or a run of rows whose write fails too.
+    #[tokio::test(start_paused = true)]
+    async fn idle_hoods_are_released_when_the_write_fails() {
+        let db = Db::new();
+        run(&db, "INSERT INTO cites (doc, cited) VALUES ('d1', 'd2')");
+        let writes = Writes::default();
+        let hoods = Hoods::default();
+        let failing = Warm::new(Stub(writes.clone(), true), writes, hoods.clone());
+        let options = cites(2, 10);
+        hoods.walk(&options, "d1", None, || db.open()).unwrap();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(failing.rows(&[]), Err(Error::Store));
+        assert_eq!(hoods.read().hoods.len(), 0);
+
+        hoods.walk(&options, "d1", None, || db.open()).unwrap();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(failing.append(&[]).is_err());
+        assert_eq!(hoods.read().hoods.len(), 0);
     }
 
     /// An inner append that makes a hood while it commits: its walk reads the store before the
