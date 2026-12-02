@@ -610,29 +610,15 @@ const LANES: &str = "RANNOCH_GRAPH_LANES";
 async fn a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm()
 -> Result<()> {
     let name = "a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm";
-    let Ok(settings) = std::env::var(LANES) else {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_settings"));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(&dir)?;
-        let settings = dir.join("app.toml");
-        fs::write(&settings, "[lane.asks]\ntys = [70]\nevents = false\n")?;
-        let output = std::process::Command::new(std::env::current_exe()?)
-            .args([name, "--exact", "--nocapture"])
-            .env(LANES, &settings)
-            .output()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{stderr}"
-        );
+    let settings = "[lane.asks]\ntys = [70]\nevents = false\n";
+    let Some(settings) = in_child(name, settings)? else {
         return Ok(());
     };
     let _one = ONE.lock().await;
     // Given an app whose tables hold rows, with the same walk as a flow on a lane that carries
     // events (ty 50) and as a flow on a lane that carries none (ty 70)
     let config = Config {
-        settings: Some(settings.into()),
+        settings: Some(settings),
         ..Config::default()
     };
     // The first open loads the settings, so this one does, before the store's.
@@ -736,14 +722,18 @@ async fn fr_rannoch_128_c2() {
     assert!(!manifest.join("migrations").exists());
 }
 
-/// The text of each of rannoch-graph's Rust files, in src/ and tests/, with its path.
+/// The text of each of rannoch-graph's Rust files, in src/ and tests/ and the directories of
+/// tests/, with its path.
 fn sources() -> Result<Vec<(PathBuf, String)>> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for dir in ["src", "tests"] {
-        for entry in fs::read_dir(manifest.join(dir))? {
+    let mut dirs = vec![manifest.join("src"), manifest.join("tests")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "rs") {
+            if path.is_dir() && !path.ends_with("features") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
                 let text = fs::read_to_string(&path)?;
                 files.push((path, text));
             }

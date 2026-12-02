@@ -1085,6 +1085,36 @@ mod tests {
         assert_eq!(opens(&at, &timed, "d2", None).0, 1);
     }
 
+    /// A via that names a column the table lacks fails the walk with the store's reason, as on
+    /// main, whichever of `from`, `to` and `time` it is, and no hood is kept: the name is read
+    /// as a column of the table and never as a string.
+    #[tokio::test(start_paused = true)]
+    async fn a_via_naming_a_column_the_table_lacks_fails_and_keeps_no_hood() {
+        let db = Db::new();
+        run(&db, "INSERT INTO cites VALUES ('d1', 'd2', 1000)");
+        let hoods = Hoods::default();
+        for (from, to, time) in [
+            ("nope", "cited", "written"),
+            ("doc", "nope", "written"),
+            ("doc", "cited", "nope"),
+        ] {
+            let via = json!({ "cites": { "from": from, "to": to, "time": time } });
+            let options = json!({ "via": via, "hops": 2, "cap": 10 });
+            let failed = hoods.walk(&options, "d1", None, || db.open());
+            let failed = failed.unwrap_err();
+            assert!(failed.starts_with("no such column: e.nope"), "{failed}");
+            // The store's own walk fails the same way.
+            let (via, hops, cap) = parse(&options).unwrap();
+            let own = walk(&db.conn(), &via, "d1", hops, cap, None);
+            assert!(
+                own.unwrap_err()
+                    .to_string()
+                    .starts_with("no such column: e.nope")
+            );
+            assert_eq!(hoods.read().hoods.len(), 0);
+        }
+    }
+
     /// FR-RANNOCH-127: readers do not wait on each other. One reader's guard on the hoods is
     /// held, and a second walk of a warm hood, made on another thread, returns while it is.
     #[tokio::test(start_paused = true)]
@@ -1168,6 +1198,11 @@ mod tests {
             let walked = hoods.walk(&options, "d1", None, none).unwrap();
             assert_eq!(ids(&walked), ["d2"]);
         }
+        // A millisecond short of 30 seconds after the last walk the hood is still warm, and that
+        // walk resets it; 30 seconds after that one it is released.
+        tokio::time::advance(Duration::from_millis(29_999)).await;
+        let warm = hoods.walk(&options, "d1", None, none).unwrap();
+        assert_eq!(ids(&warm), ["d2"]);
         tokio::time::advance(Duration::from_secs(30)).await;
         let released = hoods.walk(&options, "d1", None, || db.open()).unwrap();
         assert_eq!(ids(&released), ["d2", "d9"]);
