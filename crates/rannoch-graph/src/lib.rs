@@ -25,7 +25,7 @@
 //! |---|---|---|
 //! | `as_of` | `{"table": T, "key": K, "time": W}`; it also takes `at`, a number | `row`: the row of T whose K is `node` with the greatest W at or before `at`, as an object of its columns, or null when it has none. A W holding text is recorded time, the writing event's v7 id, read at or before the greatest v7 id of `at`; a W holding a number is valid time, in ms |
 //! | `why` | `{"table": T, "key": K, "event": E}` | `why`: the greatest E among T's rows whose K is `node`, then that event's source chain through `_events`: its source, that event's source, and so on; empty when there is none in `_events` |
-//! | `walk` | `{"via": {T: {"from": F, "to": D, "time": W}, ..}, "hops": n, "cap": m}`, `time` optional; it also reads `at`, a number, when the event holds one | `walk`: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, each node reached from `node` over each T's rows from F to D, the root left out, once with its fewest hops: nearest first, then by id, at most m of them, and whether the cap cut the walk |
+//! | `walk` | `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m}`, `time` and `weight` optional; it also reads `at`, a number, when the event holds one | `walk`: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, each node reached from `node` over each T's rows from F to D, a link followed while T names no `weight` or its rows' X do not sum to zero, the root left out, once with its fewest hops: nearest first, then by id, at most m of them, and whether the cap cut the walk |
 //! | `edges` | `{"table": T, "from": F, "time": W}`; it also takes `at`, a number | `edges`: `{"rows": [..]}`, the rows of T whose F is `node` and whose W is at or before `at`, oldest first, each an object of its columns |
 //! | `katz` | `{"via": {T: {"from": F, "to": D, "weight": X}, ..}, "hops": n, "beta": b, "cap": m}` | `scores`: each node's Katz score from `node`, the sum over walks of 1 to n rows of b to the walk's length |
 //! | `pagerank` | `{"via": .., "hops": n, "restart": a, "cap": m}` | `scores`: each node's personalized page rank from `node`, a random walk that restarts at `node` with chance a, run n hops |
@@ -37,9 +37,23 @@
 //! at or before `at`, and a via table with no `time` whole. Node ids are read as text. A column
 //! holding a blob is read as a list of its bytes.
 //!
+//! # Ending a link
+//!
+//! A link is the rows of one via table with one `from` and one `to`. An app says a link is no
+//! longer true by writing one more row, so that the weights of the link's rows sum to zero;
+//! nothing is erased, and a walk as of a time before that row still follows the link. A walk
+//! whose via table names a `weight` follows a link only while the weights of its rows, at or
+//! before `at` when the walk has one, do not sum to zero; a via table that names none follows
+//! every row. A NULL weight counts as 0, in a walk and in the scoring tools, so a link whose
+//! rows are all NULL is not followed. Weights cancel exactly only when they are whole numbers:
+//! an app that may end a link writes whole-number weights, as 1 and then -1, never 0.1 and 0.2
+//! and then -0.3, which sum to 2.8e-17. The `edges` step gives rows, not links, and is
+//! unchanged.
+//!
 //! The scoring tools read graph structure alone: no vectors, and no score from outside the
 //! graph. Each reads each via table both ways, from F to D and from D to F, and counts a row by
-//! its X, or by 1 when the table names no `weight`; the app writes the learned weights into its
+//! its X, or by 1 when the table names no `weight`, and by 0 when X is NULL; page rank passes
+//! nothing on from a node whose rows' X sum to zero; the app writes the learned weights into its
 //! own table. Each gives `scores`: `{"nodes": [{"id", "score"}, ..], "cut": bool}`, the nodes it
 //! scores, `node` left out, highest first, then by id, at most m of them, and whether the cap
 //! cut them.
@@ -76,7 +90,8 @@
 //! after the append the `Warm` wraps commits a batch, and after it writes the rows of a query,
 //! each row into a table a hood walks, from a node the hood holds inside its last hop, has the
 //! hood read that node's edges again from the store, and take in what is new, outward, a node it
-//! reaches nearer moved nearer. A row says which node to look at and nothing more: the store
+//! reaches nearer moved nearer. A hood holds only the links its walk follows; when a row ends a
+//! link the hood holds, the hood is read again whole, so it equals the walk read fresh. A row says which node to look at and nothing more: the store
 //! may have ignored it, so the hood never takes an edge from a row's content. A row from a node
 //! in no hood, or only at a hood's last hop, or into a table no hood walks, changes none; with
 //! no hood warm a batch's rows are not read. A hood the cap cut, or a fold takes past its cap,
@@ -288,13 +303,12 @@ fn why(conn: &Connection, table: &str, key: &str, event: &str, node: &str) -> Re
 }
 
 /// An edge table a walk or a scorer follows: the table, the column it goes from, the one it
-/// goes to, and the column of its rows' time for a walk, or of their weight for a scorer, when
-/// it names one.
-pub(crate) type Via = (String, String, String, Option<String>);
+/// goes to, and the columns of its rows' time and weight, when it names them.
+pub(crate) type Via = (String, String, String, Option<String>, Option<String>);
 
-/// The options' `via` tables, each with its `from` and `to` columns and its `fourth` column
-/// when it names one.
-pub(crate) fn vias(options: &Value, fourth: &str) -> Result<Vec<Via>, String> {
+/// The options' `via` tables, each with its `from` and `to` columns and its `time` and `weight`
+/// columns when it names them.
+pub(crate) fn vias(options: &Value) -> Result<Vec<Via>, String> {
     let via = options["via"].as_object().ok_or("via is not an object")?;
     let via = via.iter().map(|(table, cols)| {
         let col = |c: &str| cols[c].as_str().map(str::to_owned);
@@ -303,7 +317,8 @@ pub(crate) fn vias(options: &Value, fourth: &str) -> Result<Vec<Via>, String> {
             table.clone(),
             col("from").ok_or_else(not)?,
             col("to").ok_or_else(not)?,
-            col(fourth),
+            col("time"),
+            col("weight"),
         ))
     });
     via.collect()
@@ -332,9 +347,10 @@ pub(crate) fn walk(
     cap: usize,
     at: Option<i64>,
 ) -> Result<(Vec<(String, i64)>, bool)> {
-    let steps = via.iter().map(|(table, from, to, time)| {
+    let steps = via.iter().map(|(table, from, to, time, weight)| {
         let (table, from, to) = (quote(table), quote(from), quote(to));
-        queries::walk_step(&table, &from, &to, time.as_deref().map(quote).as_deref())
+        let (time, weight) = (time.as_deref().map(quote), weight.as_deref().map(quote));
+        queries::walk_step(&table, &from, &to, time.as_deref(), weight.as_deref())
     });
     let sql = queries::walk(&steps.collect::<String>());
     // One past the cap, so a walk the cap cut tells itself from one that ended at it.
@@ -386,7 +402,7 @@ pub(crate) mod tests {
     }
 
     fn via(table: &str, from: &str, to: &str) -> Via {
-        (table.to_owned(), from.to_owned(), to.to_owned(), None)
+        (table.to_owned(), from.to_owned(), to.to_owned(), None, None)
     }
 
     /// d1 cites d2 and d3, d2 cites d4, d4 cites d1, each at 1,000 but d1's cite of d3 at 2,000;
@@ -656,7 +672,7 @@ pub(crate) mod tests {
             if depth == hops {
                 continue;
             }
-            for (table, from, to, _) in via {
+            for (table, from, to, ..) in via {
                 let sql = format!("SELECT {to} FROM {table} WHERE {from} = ?1");
                 let mut st = conn.prepare(&sql).unwrap();
                 let far = st.query_map([&node], |r| r.get::<_, String>(0)).unwrap();
@@ -711,5 +727,196 @@ pub(crate) mod tests {
             cut_seen |= cut;
         }
         assert!(cut_seen);
+    }
+
+    /// A store with two tables of links that name a weight and a time.
+    fn linked() -> Connection {
+        store(
+            "CREATE TABLE a (src TEXT, dst TEXT, weight REAL, at_ms INTEGER);
+            CREATE TABLE b (src TEXT, dst TEXT, weight REAL, at_ms INTEGER)",
+        )
+    }
+
+    /// `table`'s via, naming a weight and a time.
+    fn weighed(table: &str, from: &str, to: &str) -> Via {
+        let col = |c: &str| Some(c.to_owned());
+        (
+            table.to_owned(),
+            from.to_owned(),
+            to.to_owned(),
+            col("at_ms"),
+            col("weight"),
+        )
+    }
+
+    /// The nodes a walk reaches, in order.
+    fn reached(walked: &(Vec<(String, i64)>, bool)) -> Vec<&str> {
+        walked.0.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-774a-b5a4-1205ed5f9cc4: a link whose rows sum to zero is not
+    /// followed.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_whose_rows_sum_to_zero_is_not_followed() {
+        let conn = linked();
+        let rows = "INSERT INTO a VALUES ('x', 'y', 1, 0), ('x', 'y', -1, 0), ('x', 'z', 1, 0)";
+        conn.execute_batch(rows).unwrap();
+        let via = [weighed("a", "src", "dst")];
+        let walked = walk(&conn, &via, "x", 1, 10, None).unwrap();
+        assert_eq!(reached(&walked), ["z"]);
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-7fab-92f4-f0fec8512521: a walk as of a time before the ending
+    /// row still follows the link, and both rows are still there.
+    #[tokio::test(start_paused = true)]
+    async fn a_walk_as_of_a_time_before_the_ending_row_still_follows_the_link() {
+        let conn = linked();
+        conn.execute_batch("INSERT INTO a VALUES ('x', 'y', 1, 100), ('x', 'y', -1, 200)")
+            .unwrap();
+        let via = [weighed("a", "src", "dst")];
+        let at = |at| walk(&conn, &via, "x", 1, 10, Some(at)).unwrap();
+        assert_eq!(reached(&at(150)), ["y"]);
+        assert_eq!(reached(&at(250)), [] as [&str; 0]);
+        let held: i64 = conn
+            .query_row("SELECT count(*) FROM a", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(held, 2);
+    }
+
+    /// The walk done in plain Rust from `rows` of each table, `(table, src, dst, weight, at)`,
+    /// followed from the first column to the second, each link summed within its own table.
+    fn plain(
+        rows: &[(&str, String, String, i64, i64)],
+        swapped: &str,
+        root: &str,
+        hops: i64,
+        cap: usize,
+        at: Option<i64>,
+    ) -> Vec<(String, i64)> {
+        let mut sums: HashMap<(&str, &str, &str), i64> = HashMap::new();
+        for (table, src, dst, weight, time) in rows {
+            if at.is_none_or(|at| *time <= at) {
+                let (from, to) = if table == &swapped {
+                    (dst, src)
+                } else {
+                    (src, dst)
+                };
+                *sums.entry((table, from, to)).or_default() += weight;
+            }
+        }
+        let mut seen = HashMap::from([(root, 0)]);
+        let mut queue = VecDeque::from([(root, 0)]);
+        while let Some((node, depth)) = queue.pop_front() {
+            if depth == hops {
+                continue;
+            }
+            for ((_, from, to), sum) in &sums {
+                if *from == node && *sum != 0 && !seen.contains_key(to) {
+                    seen.insert(to, depth + 1);
+                    queue.push_back((to, depth + 1));
+                }
+            }
+        }
+        let mut out: Vec<_> = seen.into_iter().filter(|(n, _)| *n != root).collect();
+        out.sort_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
+        out.truncate(cap);
+        out.into_iter().map(|(n, d)| (n.to_owned(), d)).collect()
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-711a-88ee-506357340946: a walk over links some of which have
+    /// ended equals the plain walk, over two tables, one read backwards, with and without a cap
+    /// and a time.
+    #[tokio::test(start_paused = true)]
+    async fn a_walk_over_links_some_of_which_have_ended_equals_a_plain_calculation() {
+        let conn = linked();
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let node = |rng: &mut Rng| format!("n{}", rng.below(30));
+        let mut rows = Vec::new();
+        for _ in 0..400 {
+            let table = ["a", "b"][rng.below(2)];
+            let (src, dst) = (node(&mut rng), node(&mut rng));
+            let weight = if rng.below(3) == 0 { -1 } else { 1 };
+            let at = i64::try_from(rng.below(200)).unwrap();
+            let sql = format!("INSERT INTO {table} VALUES (?1, ?2, ?3, ?4)");
+            conn.execute(&sql, params![src, dst, weight, at]).unwrap();
+            rows.push((table, src, dst, weight, at));
+        }
+        let via = [weighed("a", "src", "dst"), weighed("b", "dst", "src")];
+        let mut ended = 0;
+        for root in ["n1", "n2", "n3", "n4", "n5", "n6"] {
+            for hops in 1..=3 {
+                for cap in [4, 1_000] {
+                    for at in [Some(50), Some(100), Some(150), None] {
+                        let got = walk(&conn, &via, root, hops, cap, at).unwrap().0;
+                        let want = plain(&rows, "b", root, hops, cap, at);
+                        assert_eq!(got, want, "{root} {hops} {cap} {at:?}");
+                        let every = [via[0].clone(), via[1].clone()].map(|mut v| {
+                            v.4 = None;
+                            v
+                        });
+                        ended += usize::from(
+                            walk(&conn, &every, root, hops, cap, at).unwrap().0 != want,
+                        );
+                    }
+                }
+            }
+        }
+        // The rows do end links: walking them as today gives other walks.
+        assert!(ended > 0);
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-7800-adea-3a65259a5687: a via table that names no weight is
+    /// walked as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_via_table_with_no_weight_is_walked_as_before() {
+        let conn = linked();
+        conn.execute_batch("INSERT INTO a VALUES ('x', 'y', 1, 0), ('x', 'y', -1, 0)")
+            .unwrap();
+        let via = [via("a", "src", "dst")];
+        assert_eq!(
+            reached(&walk(&conn, &via, "x", 1, 10, None).unwrap()),
+            ["y"]
+        );
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-76ff-b278-bda2e55d10db: a null weight counts as 0, in a walk
+    /// and in the scoring tools.
+    #[tokio::test(start_paused = true)]
+    async fn a_null_weight_counts_as_0() {
+        let conn = linked();
+        let rows =
+            "INSERT INTO a VALUES ('x', 'y', NULL, 0), ('x', 'z', NULL, 0), ('x', 'z', 1, 0)";
+        conn.execute_batch(rows).unwrap();
+        let via = [weighed("a", "src", "dst")];
+        assert_eq!(
+            reached(&walk(&conn, &via, "x", 1, 10, None).unwrap()),
+            ["z"]
+        );
+        let options = json!({ "via": { "a": { "from": "src", "to": "dst", "weight": "weight" } },
+            "cap": 10 });
+        let scores = score(&conn, Scorer::Learned, &options, "x").unwrap();
+        let scores: Vec<(&str, f64)> = scores["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n["id"].as_str().unwrap(), n["score"].as_f64().unwrap()))
+            .collect();
+        assert_eq!(scores, [("z", 1.0), ("y", 0.0)]);
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-7a43-bec2-77077bc19b88: page rank passes nothing from a node
+    /// whose weights sum to zero.
+    #[tokio::test(start_paused = true)]
+    async fn pagerank_passes_nothing_from_a_node_whose_weights_sum_to_zero() {
+        let conn = linked();
+        let rows = "INSERT INTO a VALUES ('x', 'y', 1, 0), ('x', 'y', -1, 0),
+            ('x', 'z', 1, 0), ('x', 'z', -1, 0)";
+        conn.execute_batch(rows).unwrap();
+        let options = json!({ "via": { "a": { "from": "src", "to": "dst", "weight": "weight" } },
+            "hops": 2, "restart": 0.5, "cap": 10 });
+        let scores = score(&conn, Scorer::PageRank, &options, "x").unwrap();
+        for node in scores["nodes"].as_array().unwrap() {
+            assert!(node["score"].as_f64().unwrap().is_finite(), "{node}");
+        }
     }
 }

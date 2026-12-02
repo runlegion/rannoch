@@ -39,7 +39,7 @@ fn text(value: &Value) -> String {
 
 /// A walk's options, parsed: its via tables, its hops and its cap.
 fn parse(options: &Value) -> Result<(Vec<Via>, i64, usize), String> {
-    Ok((vias(options, "time")?, hops(options)?, cap(options)?))
+    Ok((vias(options)?, hops(options)?, cap(options)?))
 }
 
 /// The nodes `(id, hops)` in the order a walk gives them: nearest first, then by id.
@@ -117,9 +117,10 @@ impl Hood {
     /// a table that names one. A row whose `to` is NULL gives none.
     fn edges(&self, conn: &Connection, node: &str) -> Result<Vec<String>, String> {
         let mut far = Vec::new();
-        for (table, from, to, time) in &self.via {
-            let time = time.as_deref().map(quote);
-            let sql = queries::hood_edges(&quote(table), &quote(from), &quote(to), time.as_deref());
+        for (table, from, to, time, weight) in &self.via {
+            let (time, weight) = (time.as_deref().map(quote), weight.as_deref().map(quote));
+            let (table, from, to) = (quote(table), quote(from), quote(to));
+            let sql = queries::hood_edges(&table, &from, &to, time.as_deref(), weight.as_deref());
             let mut st = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
             let args: [&dyn ToSql; 2] = [&node, &self.at];
             let args = &args[..=usize::from(time.is_some())];
@@ -183,15 +184,32 @@ impl Hood {
         Ok(())
     }
 
+    /// Whether a link `node` holds an edge over is gone from the store: a row has made its
+    /// rows' weights sum to zero. Taking in what is new cannot drop it, so the hood is read
+    /// again whole. Only a via table that names a weight can end a link.
+    fn ends_a_link(&self, conn: &Connection, node: &str) -> Result<bool, String> {
+        let Some(held) = self.out.get(node) else {
+            return Ok(false);
+        };
+        if self.via.iter().all(|via| via.4.is_none()) {
+            return Ok(false);
+        }
+        let now: HashSet<String> = self.edges(conn, node)?.into_iter().collect();
+        Ok(held.iter().any(|to| !now.contains(to)))
+    }
+
     /// Reads the edges of `node` again, a node the hood holds inside its last hop, and takes in
-    /// what is new. A hood the cap cut, or this takes past its cap, is read again whole; then
-    /// true.
+    /// what is new. A hood the cap cut, a link of the node's that has ended, or this taking
+    /// past its cap, is read again whole; then true.
     fn fold(&mut self, conn: &Connection, node: &str) -> Result<bool, String> {
         let held = self.depth.get(node).copied();
         let Some(d) = held.filter(|d| *d < self.hops) else {
             return Ok(false);
         };
-        if self.cut || self.expand(conn, vec![(node.to_owned(), d)])? {
+        if self.cut
+            || self.ends_a_link(conn, node)?
+            || self.expand(conn, vec![(node.to_owned(), d)])?
+        {
             self.seed(conn)?;
             return Ok(true);
         }
@@ -1282,6 +1300,65 @@ mod tests {
         fn rows(&self, _: &[Value]) -> Result<(), Error> {
             if self.1 { Err(Error::Store) } else { Ok(()) }
         }
+    }
+
+    /// FR-RANNOCH-136, 01a237c6-c32f-791b-89b5-49ba4f8faaad: warm hoods of 3 hops over a via
+    /// table that names a weight equal the same walk read fresh from the store after each of
+    /// 150 rows, about a third of them ending a link; a hood is read whole when one does.
+    #[tokio::test(start_paused = true)]
+    async fn a_hood_stays_equal_to_the_store_when_links_it_holds_end() {
+        let db = Db::new();
+        run(
+            &db,
+            "CREATE TABLE ties (src TEXT, dst TEXT, weight INTEGER)",
+        );
+        let options = json!({ "via": { "ties": { "from": "src", "to": "dst", "weight": "weight" } },
+            "hops": 3, "cap": 1000 });
+        let tie = |src: &str, dst: &str| json!({ "store": { "table": "ties", "row": { "src": src, "dst": dst } } });
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let roots = ["n1", "n2", "n3", "n4"];
+        let hoods = Hoods::default();
+        let mut live: Vec<(String, String)> = Vec::new();
+        for _ in 0..40 {
+            let (src, dst) = (format!("n{}", below(25)), format!("n{}", below(25)));
+            run(
+                &db,
+                &format!("INSERT INTO ties VALUES ('{src}', '{dst}', 1)"),
+            );
+            live.push((src, dst));
+        }
+        for root in roots {
+            hoods.walk(&options, root, None, || db.open()).unwrap();
+        }
+        let mut ended = 0;
+        for _ in 0..150 {
+            let (src, dst, weight) = if below(3) == 0 && !live.is_empty() {
+                let (src, dst) =
+                    live.swap_remove(usize::try_from(below(live.len() as u64)).unwrap());
+                ended += 1;
+                (src, dst, -1)
+            } else {
+                let (src, dst) = (format!("n{}", below(25)), format!("n{}", below(25)));
+                live.push((src.clone(), dst.clone()));
+                (src, dst, 1)
+            };
+            run(
+                &db,
+                &format!("INSERT INTO ties VALUES ('{src}', '{dst}', {weight})"),
+            );
+            fold(&hoods, &[tie(&src, &dst)], &|| db.open());
+            for root in roots {
+                let warm = hoods.walk(&options, root, None, none).unwrap();
+                assert_eq!(warm, cold(&db.conn(), &options, root, None), "{root}");
+            }
+        }
+        assert!(ended > 30);
     }
 
     /// An event whose source is `source`, at `status`.
