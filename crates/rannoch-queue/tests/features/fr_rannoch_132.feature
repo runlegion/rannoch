@@ -63,3 +63,17 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
     When an event of each is sent and the queue has done with them
     Then every event but the three sent has a source, the event that added it
     And each event the queue added itself has its own: each 1 the event it read, the -1 the event with no flow, and the retry the attempt that failed before it
+
+  # Hand-written for #231.
+
+  @module-rannoch-queue @criterion-231-c1
+  Scenario: A lane starts its held events in id order
+    Given a lane whose dispatcher has read several events
+    When it starts them
+    Then their 1s are sent in id order
+
+  @module-rannoch-queue @criterion-231-c2
+  Scenario: The scheduled lane starts the first held event that is due
+    Given the scheduled lane holds an event not yet due before one that is due
+    When it starts its next event
+    Then the 1 it sends is for the one that is due

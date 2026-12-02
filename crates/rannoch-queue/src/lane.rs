@@ -216,7 +216,7 @@ struct Dispatcher<T, D> {
     /// The id of the last event the lane read.
     cursor: String,
     /// The events read and not yet started, in id order, each with its size.
-    held: Vec<(Row, usize)>,
+    held: std::collections::VecDeque<(Row, usize)>,
     /// The size of the events held and running.
     bytes: usize,
     /// The runs going, each giving back its event's id and size.
@@ -248,7 +248,7 @@ pub(crate) async fn dispatch<T, D>(
         ctx,
         place,
         cursor: Uuid::nil().to_string(),
-        held: Vec::new(),
+        held: std::collections::VecDeque::new(),
         bytes: 0,
         running: JoinSet::new(),
         counted: 0,
@@ -336,7 +336,7 @@ where
                 self.bytes -= size;
                 continue;
             }
-            self.held.push((row, size));
+            self.held.push_back((row, size));
         }
         self.more = stopped;
         !read_all
@@ -363,7 +363,9 @@ where
                 (!self.held.is_empty()).then_some(0)
             };
             let Some(at) = next else { break };
-            let (row, size) = self.held.remove(at);
+            let Some((row, size)) = self.held.remove(at) else {
+                break;
+            };
             let ready = match (row.id, prepare(&self.ctx, row)) {
                 (_, Prepared::Ready(ready)) => ready,
                 (id, Prepared::Done) => {
