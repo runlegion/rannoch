@@ -1,8 +1,9 @@
 //! #134's, #135's and #136's scenarios through the real store, queue and rannoch-processor: an app whose ontology
 //! is its own tables, whose flows write them with the built-in `store` step through a `Warm`
-//! append, and whose reads are events whose flows call rannoch-graph's steps. Each event is
-//! written into `_events` from the app's forgr factory. rannoch-store has one store per
-//! process, so the scenarios take turns.
+//! append, and whose reads are queries whose flows call rannoch-graph's steps, and whose events'
+//! flows read too (FR-RANNOCH-125-c4, FR-RANNOCH-128-c1). Each event is written into `_events`
+//! from the app's forgr factory. rannoch-store has one store per process, so the scenarios take
+//! turns.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,18 @@ const FLOWS: &str = r#"[
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"nope": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}},
       "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
+  ["reached2.json", {"name": "reached2", "ty": 72, "takes": {"node": "string"},
+    "steps": [{"do": "walk", "with": {"walk": {
+      "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 2, "cap": 10}}}]}],
+  ["thenq.json", {"name": "thenq", "ty": 73, "takes": {"node": "string", "at": "number"},
+    "steps": [{"do": "as_of", "with": {"as_of": {"table": "doc_titles", "key": "doc",
+      "time": "written"}}}]}],
+  ["knownq.json", {"name": "knownq", "ty": 74, "takes": {"node": "string", "at": "number"},
+    "steps": [{"do": "as_of", "with": {"as_of": {"table": "doc_titles", "key": "doc",
+      "time": "event"}}}]}],
+  ["nowhereq.json", {"name": "nowhereq", "ty": 75, "takes": {"node": "string"},
+    "steps": [{"do": "walk", "with": {"walk": {
+      "via": {"nope": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}}}]}],
   ["explain.json", {"name": "explain", "ty": 51, "takes": {"node": "string"},
     "steps": [{"do": "why", "with": {"why": {"table": "doc_titles", "key": "doc",
       "event": "event"}}, "next": {"ty": 61, "shape": {"why": "$why"}}}]}],
@@ -240,6 +253,25 @@ impl App {
     }
 }
 
+/// The settings of a scenario that reads by query: every query of the app in one lane.
+const QUERIES: &str = "[lane.asks]\ntys = [70, 71, 72, 73, 74, 75]\nevents = false\n";
+
+/// The config for the scenario `name`, which reads by query. Settings load once in a process, so
+/// the scenario runs again in a child process with the `QUERIES` settings; the parent returns
+/// none once the child passed.
+fn asking(name: &str) -> Result<Option<Config<u16, Value>>> {
+    let Some(settings) = in_child(name, QUERIES)? else {
+        return Ok(None);
+    };
+    let config = Config {
+        settings: Some(settings),
+        ..Config::default()
+    };
+    // The first open loads the settings, so this one does, before the store's.
+    drop(Rannoch::<u16, Value>::open(config.clone())?);
+    Ok(Some(config))
+}
+
 /// The ids a walk's result reached, in order.
 fn ids(result: &Value) -> Vec<&str> {
     let nodes = result["walk"]["nodes"].as_array().into_iter().flatten();
@@ -277,24 +309,28 @@ async fn fr_rannoch_125_c1() {
 /// FR-RANNOCH-125-c2 and 01a216a5-c6f6-7051-82f2-2c64fc1703ed: the app's shape is its
 /// ontology's tables, and they are what rannoch-graph's steps read.
 #[tokio::test(start_paused = true)]
-async fn fr_rannoch_125_c2() {
+async fn fr_rannoch_125_c2() -> Result<()> {
+    let Some(config) = asking("fr_rannoch_125_c2")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given an app whose ontology holds doc_titles and cites
-    let app = App::start("c2").await.unwrap();
+    let app = App::start_with("c2", config).await?;
 
     // Then the store's tables beyond rannoch's _events are the ontology's
     let mut held = tables(&app.conn);
     held.retain(|t| t != "_events" && !t.starts_with("_migratr") && !t.starts_with("sqlite"));
     assert_eq!(held, ["cites", "doc_titles"]);
 
-    // When a flow writes cites into the app's table, and a read walks them
-    app.cite("d1", "d2").await.unwrap();
-    app.cite("d2", "d3").await.unwrap();
+    // When a flow writes cites into the app's table, and a query walks them
+    app.cite("d1", "d2").await?;
+    app.cite("d2", "d3").await?;
 
     // Then the walk reaches what the app's table holds
-    let walked = app.read(50, &json!({ "node": "d1" })).await.unwrap();
+    let walked = app.ask(70, &json!({ "node": "d1" })).await?;
     assert_eq!(ids(&walked), ["d2", "d3"]);
     app.stop().await;
+    Ok(())
 }
 
 /// FR-RANNOCH-125-c4: a read made by an event's flow returns its result as an event.
@@ -368,11 +404,14 @@ async fn fr_rannoch_125_c4() {
 /// FR-RANNOCH-126-c1: rannoch-graph is bitemporal: as of one time, a read by recorded time and
 /// a read by valid time give each its own row.
 #[tokio::test(start_paused = true)]
-async fn fr_rannoch_126_c1() {
+async fn fr_rannoch_126_c1() -> Result<()> {
+    let Some(config) = asking("fr_rannoch_126_c1")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given d1 titled by an event at 1,000, valid from 1,000, and retitled by an event at 2,000,
     // valid from 1,500
-    let app = App::start("bitemporal").await.unwrap();
+    let app = App::start_with("bitemporal", config).await?;
     let title = "INSERT INTO doc_titles VALUES ('d1', ?1, ?2, ?3)";
     for (name, recorded, valid) in [
         ("graph notes", 1_000, 1_000),
@@ -380,43 +419,44 @@ async fn fr_rannoch_126_c1() {
     ] {
         let id = uuid::Builder::from_unix_timestamp_millis(recorded, &[0; 10]).into_uuid();
         app.conn
-            .execute(title, params![name, id.to_string(), valid])
-            .unwrap();
+            .execute(title, params![name, id.to_string(), valid])?;
     }
 
-    // When the app reads d1 as of 1,700 by valid time and by recorded time, each as an event
+    // When the app reads d1 as of 1,700 by valid time and by recorded time, each as a query
     let at = json!({ "node": "d1", "at": 1_700 });
-    let valid = app.read(52, &at).await.unwrap();
-    let recorded = app.read(56, &at).await.unwrap();
+    let valid = app.ask(73, &at).await?;
+    let recorded = app.ask(74, &at).await?;
 
     // Then valid time gives the retitle, and recorded time the title the store held by then
     assert_eq!(valid["row"]["title"], json!("graph store notes"));
     assert_eq!(recorded["row"]["title"], json!("graph notes"));
     app.stop().await;
+    Ok(())
 }
 
 /// 01a2166f-db5e-76d0-9f75-25c911d0f98c: rannoch-graph reads nothing of its own: a step reads
-/// only the table its options name, and one the store does not have fails its read event.
+/// only the table its options name, and one the store does not have fails its query.
 #[tokio::test(start_paused = true)]
-async fn criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own() {
+async fn criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own() -> Result<()> {
+    let name = "criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own";
+    let Some(config) = asking(name)? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given an app with its ontology
-    let app = App::start("utils").await.unwrap();
+    let app = App::start_with("utils", config).await?;
 
-    // When a read's walk names a table the store does not have
-    let id = app.hand(53, &json!({ "node": "d1" })).unwrap();
+    // When a query's walk names a table the store does not have
+    let failed = app.ask(75, &json!({ "node": "d1" })).await;
 
-    // Then the read event gets a -1 naming it, and returns nothing
-    assert_eq!(
-        app.about(id, -1).await,
-        Some(json!("walk: no such table: nope"))
-    );
-    let returned = "SELECT count(*) FROM _events WHERE source = ?1 AND ty = 60";
-    let returned = app
-        .conn
-        .query_row(returned, [id.to_string()], |r| r.get::<_, i64>(0));
-    assert_eq!(returned.unwrap(), 0);
+    // Then the query fails with an error naming it, and no event is written
+    let error = failed.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("nope"), "{error}");
+    let written = "SELECT count(*) FROM _events WHERE ty = 75";
+    let written = app.conn.query_row(written, [], |r| r.get::<_, i64>(0));
+    assert_eq!(written?, 0);
     app.stop().await;
+    Ok(())
 }
 
 /// Inserts into `cites`, written at `at`.
@@ -437,52 +477,60 @@ fn walked_cold(node: &str) -> Result<Value> {
 /// 01a22c7a-85b6-79a1-a1cd-17765e220d2d: warm hoods are part of rannoch-graph's core: the app
 /// asks for no hood, and its walk is kept as one, read without the store.
 #[tokio::test(start_paused = true)]
-async fn every_walk_is_warm() {
+async fn every_walk_is_warm() -> Result<()> {
+    let Some(config) = asking("every_walk_is_warm")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given an app whose tables hold rows, with no hood warm
-    let app = App::start("warm").await.unwrap();
-    app.conn.execute(CITE, params!["d1", "d2", 1_000]).unwrap();
-    app.conn.execute(CITE, params!["d2", "d3", 1_000]).unwrap();
+    let app = App::start_with("warm", config).await?;
+    app.conn.execute(CITE, params!["d1", "d2", 1_000])?;
+    app.conn.execute(CITE, params!["d2", "d3", 1_000])?;
 
     // When the app walks a node
     let node = json!({ "node": "d1" });
-    let first = app.read(50, &node).await.unwrap();
+    let first = app.ask(70, &node).await?;
     assert_eq!(ids(&first), ["d2", "d3"]);
 
     // Then the walk is kept as a hood without the app asking for one: with the table gone, the
     // same walk still gives it
-    app.conn.execute_batch("DROP TABLE cites").unwrap();
-    assert_eq!(app.read(50, &node).await.unwrap(), first);
+    app.conn.execute_batch("DROP TABLE cites")?;
+    assert_eq!(app.ask(70, &node).await?, first);
     app.stop().await;
+    Ok(())
 }
 
 /// 01a22c7a-85b6-79a1-a1cd-178c5112d72c: a hood returns something on which more walks run in
 /// memory: a walk of a node it holds reads the hood.
 #[tokio::test(start_paused = true)]
-async fn a_walk_from_inside_a_warm_hood_reads_the_hood() {
+async fn a_walk_from_inside_a_warm_hood_reads_the_hood() -> Result<()> {
+    let Some(config) = asking("a_walk_from_inside_a_warm_hood_reads_the_hood")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given a hood warm from a walk of a node to three hops
-    let app = App::start("inside").await.unwrap();
+    let app = App::start_with("inside", config).await?;
     for (doc, cited) in [("d1", "d2"), ("d2", "d3"), ("d3", "d4")] {
-        app.conn.execute(CITE, params![doc, cited, 1_000]).unwrap();
+        app.conn.execute(CITE, params![doc, cited, 1_000])?;
     }
     assert_eq!(
-        ids(&app.read(50, &json!({ "node": "d1" })).await.unwrap()),
+        ids(&app.ask(70, &json!({ "node": "d1" })).await?),
         ["d2", "d3", "d4"]
     );
 
     // When a row is written to one of its tables outside the append, and the app then walks a
     // node the hood holds at one hop, over the same relations, to two hops
-    app.conn.execute(CITE, params!["d2", "d9", 2_000]).unwrap();
-    let inner = app.read(66, &json!({ "node": "d2" })).await.unwrap();
+    app.conn.execute(CITE, params!["d2", "d9", 2_000])?;
+    let inner = app.ask(72, &json!({ "node": "d2" })).await?;
 
     // Then the walk gives what that node reached before the row was written
     assert_eq!(
-        inner,
-        json!({ "walk": { "nodes": [{ "id": "d3", "hops": 1 }, { "id": "d4", "hops": 2 }],
-            "cut": false } })
+        inner["walk"],
+        json!({ "nodes": [{ "id": "d3", "hops": 1 }, { "id": "d4", "hops": 2 }],
+            "cut": false })
     );
     app.stop().await;
+    Ok(())
 }
 
 /// Runs the test `name` again in a child process of this binary, with a settings file holding
@@ -513,26 +561,20 @@ fn in_child(name: &str, settings: &str) -> Result<Option<PathBuf>> {
 /// 01a2324e-cd96-7632-b600-e54f2802cc94: a row the append commits that touches a warm hood, from
 /// an event's flow or a query's, is folded into it, and the hood then equals one read fresh from
 /// the store. The query's lane is the process's settings, so the scenario runs in a child
-/// process with a settings file that lists ty 71 in a lane with `events = false`.
+/// process with a settings file that lists the app's queries in a lane with `events = false`.
 #[tokio::test(start_paused = true)]
 async fn a_committed_row_that_touches_a_warm_hood_is_folded_in() -> Result<()> {
     let name = "a_committed_row_that_touches_a_warm_hood_is_folded_in";
-    let Some(settings) = in_child(name, "[lane.asks]\ntys = [71]\nevents = false\n")? else {
+    let Some(config) = asking(name)? else {
         return Ok(());
     };
     let _one = ONE.lock().await;
-    let config = Config {
-        settings: Some(settings),
-        ..Config::default()
-    };
-    // The first open loads the settings, so this one does, before the store's.
-    drop(Rannoch::<u16, Value>::open(config.clone())?);
     let app = App::start_with(name, config).await?;
 
     // Given a warm hood
     app.conn.execute(CITE, params!["d1", "d2", 1_000])?;
     let node = json!({ "node": "d1" });
-    assert_eq!(ids(&app.read(50, &node).await?), ["d2"]);
+    assert_eq!(ids(&app.ask(70, &node).await?), ["d2"]);
 
     // When an event's flow stores a row from a node inside the hood, and a query's flow stores
     // another
@@ -541,13 +583,13 @@ async fn a_committed_row_that_touches_a_warm_hood_is_folded_in() -> Result<()> {
 
     // Then the next walk of the hood's node holds both far nodes, and equals a walk made with
     // no hood warm. The event's 2 is written as its append commits, a moment before the fold.
-    let mut walked = app.read(50, &node).await?;
+    let mut walked = app.ask(70, &node).await?;
     for _ in 0..50 {
         if ids(&walked).len() == 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
-        walked = app.read(50, &node).await?;
+        walked = app.ask(70, &node).await?;
     }
     assert_eq!(ids(&walked), ["d2", "d4", "d3"]);
     assert_eq!(walked["walk"], walked_cold("d1")?);
@@ -557,46 +599,54 @@ async fn a_committed_row_that_touches_a_warm_hood_is_folded_in() -> Result<()> {
 
 /// 01a2324e-cd96-7632-b600-e55ca5c27566: a row that touches no warm hood changes none.
 #[tokio::test(start_paused = true)]
-async fn a_row_that_touches_no_hood_changes_none() {
+async fn a_row_that_touches_no_hood_changes_none() -> Result<()> {
+    let Some(config) = asking("a_row_that_touches_no_hood_changes_none")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given a warm hood, and a row then written to its table outside the append
-    let app = App::start("untouched").await.unwrap();
-    app.conn.execute(CITE, params!["d1", "d2", 1_000]).unwrap();
+    let app = App::start_with("untouched", config).await?;
+    app.conn.execute(CITE, params!["d1", "d2", 1_000])?;
     let node = json!({ "node": "d1" });
-    let before = app.read(50, &node).await.unwrap();
-    app.conn.execute(CITE, params!["d1", "d9", 2_000]).unwrap();
+    let before = app.ask(70, &node).await?;
+    app.conn.execute(CITE, params!["d1", "d9", 2_000])?;
 
     // When an event's flow stores a row from a node the hood does not hold
-    app.cite("e1", "e2").await.unwrap();
+    app.cite("e1", "e2").await?;
 
     // Then the next walk of the hood's node gives what it gave before both rows
-    assert_eq!(app.read(50, &node).await.unwrap(), before);
+    assert_eq!(app.ask(70, &node).await?, before);
     assert_eq!(ids(&before), ["d2"]);
     app.stop().await;
+    Ok(())
 }
 
 /// 01a23350-de27-7803-a387-e09b9125f0e1: the first walk of a node over given relations reads
 /// the store and is kept as a hood rooted at that node; a later walk of the same node and
 /// relations reads no store.
 #[tokio::test(start_paused = true)]
-async fn the_first_walk_reads_the_store_and_later_ones_do_not() {
+async fn the_first_walk_reads_the_store_and_later_ones_do_not() -> Result<()> {
+    let Some(config) = asking("the_first_walk_reads_the_store_and_later_ones_do_not")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given an app whose tables hold rows, with no hood warm
-    let app = App::start("first").await.unwrap();
-    app.conn.execute(CITE, params!["d1", "d2", 1_000]).unwrap();
-    app.conn.execute(CITE, params!["d2", "d3", 1_000]).unwrap();
+    let app = App::start_with("first", config).await?;
+    app.conn.execute(CITE, params!["d1", "d2", 1_000])?;
+    app.conn.execute(CITE, params!["d2", "d3", 1_000])?;
 
     // When the app walks a node, a row is then written to the table outside the append, and the
     // app walks the node again with the same relations
     let node = json!({ "node": "d1" });
-    let first = app.read(50, &node).await.unwrap();
-    app.conn.execute(CITE, params!["d1", "d9", 2_000]).unwrap();
-    let second = app.read(50, &node).await.unwrap();
+    let first = app.ask(70, &node).await?;
+    app.conn.execute(CITE, params!["d1", "d9", 2_000])?;
+    let second = app.ask(70, &node).await?;
 
     // Then the second walk equals the first
     assert_eq!(ids(&first), ["d2", "d3"]);
     assert_eq!(second, first);
     app.stop().await;
+    Ok(())
 }
 
 /// Set in a child process a scenario runs in: the settings file it opens with.

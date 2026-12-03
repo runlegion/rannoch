@@ -34,8 +34,8 @@ Feature: rannoch-graph is utils over the app's ontology tables
   @module-rannoch-graph @criterion-01a2166f-db5e-76d0-9f75-25c911d0f98c
   Scenario: rannoch-graph reads nothing of its own (criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own)
     Given an app with its ontology
-    When a read's walk names a table the store does not have
-    Then the read event gets a -1 naming it, and returns nothing
+    When a query's walk names a table the store does not have
+    Then the query fails with an error naming it, and no event is written
 
   @module-rannoch-graph @criterion-01a216c8-b0d1-76f2-b5b2-b39d928247e3
   Scenario: The utils work on variable tables and columns (criterion_01a216c8_utils_work_on_variable_tables_and_columns)
@@ -45,7 +45,7 @@ Feature: rannoch-graph is utils over the app's ontology tables
   @module-rannoch-graph @criterion-FR-RANNOCH-126-c1
   Scenario: rannoch-graph is bitemporal (fr_rannoch_126_c1)
     Given d1 titled by an event at 1,000, valid from 1,000, and retitled by an event at 2,000, valid from 1,500
-    When the app reads d1 as of 1,700 by valid time and by recorded time, each as an event
+    When the app reads d1 as of 1,700 by valid time and by recorded time, each as a query
     Then valid time gives the retitle, and recorded time the title the store held by then
 
   @module-rannoch-graph @criterion-01a219a7-4cc4-7d50-b375-8fdf0d724ded
