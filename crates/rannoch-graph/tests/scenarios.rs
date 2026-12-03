@@ -310,10 +310,10 @@ async fn fr_rannoch_125_c2() -> Result<()> {
     Ok(())
 }
 
-/// FR-RANNOCH-125-c4: a read made by a query returns its result to the app.
+/// A walk, a why, and as-of reads of a row, a walk and edges each answer a query through the app.
 #[tokio::test(start_paused = true)]
-async fn fr_rannoch_125_c4() -> Result<()> {
-    let Some(config) = asking("fr_rannoch_125_c4")? else {
+async fn reads_over_the_apps_tables_answer_a_query() -> Result<()> {
+    let Some(config) = asking("reads_over_the_apps_tables_answer_a_query")? else {
         return Ok(());
     };
     let _one = ONE.lock().await;
