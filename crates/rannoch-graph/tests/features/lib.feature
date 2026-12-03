@@ -25,8 +25,8 @@ Feature: rannoch-graph is utils over the app's ontology tables
     And a walk as of 1,500 follows only the cites written by then
     And d1's edges as of 999 are none, as of 1,500 its cite of d2, and after 2,000 both
 
-  @module-rannoch-graph @criterion-FR-RANNOCH-125-c4
-  Scenario: A read made by an event's flow returns its result as an event (fr_rannoch_125_c4)
+  @module-rannoch-graph
+  Scenario: Reads over the app's tables answer a query (reads_over_the_apps_tables_answer_a_query)
     Given an app whose doc d1 was titled by one event and retitled by the next, at 1,000 and 2,000, and which cites d2 from d1 at 1,000
     When the app asks a walk, a why, and as-of reads of a row, a walk and edges, each as a query
     Then each query returns its result to the app
