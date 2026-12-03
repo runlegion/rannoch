@@ -29,7 +29,7 @@ enum Tuned {
 
 /// A scorer's options, parsed: its via tables, the scorer tuned, and its cap.
 fn parse(scorer: Scorer, options: &Value) -> Result<(Vec<Via>, Tuned, usize), String> {
-    let via = vias(options, "weight")?;
+    let via = vias(options)?;
     let number = |field: &str| {
         options[field]
             .as_f64()
@@ -66,9 +66,11 @@ pub(crate) fn score(
         Tuned::Shared { .. } => 2,
         Tuned::Learned => 1,
     };
-    // What a row passes on: from the hop it is in, its weight and its node's whole weight.
+    // What a row passes on: from the hop it is in, its weight and its node's whole weight. A
+    // node whose weights sum to zero passes nothing on by page rank.
     let pass = |hop: i64, w: f64, whole: f64| match tuned {
         Tuned::Katz { beta, .. } => beta * w,
+        Tuned::PageRank { .. } if whole == 0.0 => 0.0,
         Tuned::PageRank { restart, .. } => (1.0 - restart) * w / whole,
         Tuned::Shared { rare: true } if hop == 1 => w / whole.max(2.0).ln(),
         Tuned::Shared { .. } | Tuned::Learned => w,
@@ -127,7 +129,7 @@ fn spread(
 /// its weight, 1 when its table names no weight.
 fn rows(conn: &Connection, links: &[Via], node: &str) -> Result<Vec<(String, f64)>> {
     let mut out = Vec::new();
-    for (table, a, b, weight) in links {
+    for (table, a, b, _, weight) in links {
         let (table, a, b) = (quote(table), quote(a), quote(b));
         let weight = weight.as_deref().map(quote);
         let sql = queries::rows(&table, &a, &b, weight.as_deref());
