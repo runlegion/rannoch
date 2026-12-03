@@ -11,11 +11,25 @@ Version 0.3.0, tagged `v0.3.0`.
 - A library only: no CLI, no UI, no network service.
 - Not for use in wasm.
 
+## Words used here
+
+- **The store:** the app's one SQLite file. Rannoch's own table is `_events`; the app's ontology tables sit beside it.
+- **The ontology:** the app's own tables and what they mean, kept in its ontology crate (see [`docs/app-crates.md`](docs/app-crates.md)).
+- **An event:** a row in `_events` with an id (a UUIDv7), a `ty`, its data as JSON, and, when it is about another event, a `source`. A `run_at` makes it wait until then.
+- **A `ty`:** a number saying what kind of event or query something is. Each `ty` has at most one flow.
+- **A status, and "an event's 2":** an event's progress is recorded as more events whose `source` is it, each with a status: 0 accepted, 1 its run started, 2 its flow ran, -1 binned with the reason as its data. "An event's 2" is the event that records status 2 about it.
+- **A lane:** a path events take, set in the settings by the `ty`s it lists. Each lane is written in batches and read by its own cursor, so lanes do not hold each other up.
+- **The append:** what writes a lane's batch into the store: `Events`, optionally wrapped by rannoch-graph's `Warm`, rannoch-events-log's `Log` and rannoch-events-trim's `Trimmed`.
+- **A flow:** a JSON document of steps for one `ty`. **A step** calls an action: one of the app's, a built-in (`emit`, `store`), or one of rannoch-graph's utils. **A next** is the event a step sends on.
+- **A query:** a flow run with no event, for a `ty` listed in a lane with `events = false`; its values go back to the caller. This is how an app reads.
+- **A hood:** what a walk reached, kept in memory so the next read does not touch the store.
+- **A link:** the rows of one table with one `from` and one `to`. A walk that names a `weight` stops following it once its rows' weights sum to zero.
+
 ## How it works
 
 An app sends events to rannoch. Each event is a row in `_events`, the log in the app's SQLite file, and its progress is recorded as further events whose `source` is that event, each with a status: 0 when it is accepted, 1 when the queue starts its run, 2 when its flow has run, and -1 when it is binned. Nothing in `_events` is updated or deleted, unless the app trims it with rannoch-events-trim.
 
-Each event goes to a lane, and each lane is written and read on its own: see "Lanes". The queue hands each due event at status 0 to the flow for its `ty`. A flow is a JSON document of steps; each step calls one or more of the app's actions, and its result can send further events, branch on a value, or wait for another event. The row a built-in `store` step gives is written in the same transaction as the event's 2 when the app's append holds the processor's writes (`Events::with_writes`), so an event that has its 2 has its rows. A read is not an event: an app asks a query, a flow run with no event on a lane that carries none, and an event's flow can read too, its step's next returning the result as an event.
+Each event goes to a lane, and each lane is written and read on its own: see "Lanes". The queue hands each due event at status 0 to the flow for its `ty`. A flow is a JSON document of steps; each step calls one or more of the app's actions, and its result can send further events, branch on a value, or wait for another event. The row a built-in `store` step gives is written in the same transaction as the event's 2 when the app's append holds the processor's writes (`Events::with_writes`), so an event that has its 2 has its rows. A read is not an event: an app asks a query, a flow run with no event on a lane that carries none, and gets the flow's values back. An event's flow can read too, its step's next carrying the result on as an event. [`docs/reading.md`](docs/reading.md) shows how an app reads, with a worked example.
 
 ## The crates
 
@@ -50,7 +64,7 @@ Each crate reads its own section; an app's crate reads its own with `rannoch_set
 
 `Store::new`, `Log::new`, `Trimmed::new` and `Hoods::default` read their sections when they are built, so an app that sets those sections loads its settings first. `Rannoch::open` fails with `Error::Config` when the same `ty` is listed in two lanes, a listed `ty` is not one of the app's, or the default lane or the scheduled lane has `events = false`.
 
-A lane with `events = false` carries queries, not events: `Sender::query(ty, data)` runs the flow for `ty` with no event behind it, as one blocking task of rannoch's runtime, and the receiver it returns gets the flow's values, or the reason it failed, when the steps end. A query has no id and no status and is never a row in `_events`; an event its flow sends is an ordinary event, and the rows its `store` steps give go to the append through `Append::rows` in one write, before those events are sent, and are in the store when the query returns. `Sender::send` of an event whose `ty` such a lane lists returns `Config`, as does `Sender::query` of any other `ty` or with no `asks` in the `Config`. The lane's other settings do nothing.
+A lane with `events = false` carries queries, not events: `Sender::query(ty, data)` runs the flow for `ty` with no event behind it, as one blocking task of rannoch's runtime, and the receiver it returns gets the flow's values, or the reason it failed, when the steps end. A query has no id and no status and is never a row in `_events`; an event its flow sends is an ordinary event, and the rows its `store` steps give go to the append through `Append::rows` in one write, before those events are sent, and are in the store when the query returns. `Sender::send` of an event whose `ty` such a lane lists returns `Config`, as does `Sender::query` of any other `ty` or with no `asks` in the `Config`. The lane's other settings do nothing. [`docs/reading.md`](docs/reading.md) walks through setting it up.
 
 ```toml
 [lane.default]
@@ -108,7 +122,7 @@ The store opens a connection only once no migration is pending, so the order mat
 
 Producers send events with `Sender::send`. To stop, drop any signal sender the app kept, call `rannoch.shutdown()`, then `queue.join()`. rannoch-queue's crate docs start rannoch in this order and send a report event.
 
-[`crates/rannoch-graph/tests/scenarios.rs`](crates/rannoch-graph/tests/scenarios.rs) wires steps 2 to 7 against a file store, writes the app's rows with `store` and reads them with events whose flows call rannoch-graph's steps. It applies the migrations by opening rannoch once with only its store, and writes its events straight into `_events` with forgr's factory instead of sending them.
+[`crates/rannoch-graph/tests/scenarios.rs`](crates/rannoch-graph/tests/scenarios.rs) wires steps 2 to 7 against a file store, writes the app's rows with `store` and reads them through rannoch-graph's steps. It applies the migrations by opening rannoch once with only its store, and writes its events straight into `_events` with forgr's factory instead of sending them.
 
 ## What you can rely on
 
@@ -118,7 +132,10 @@ Producers send events with `Sender::send`. To stop, drop any signal sender the a
 - **After a crash, an event is taken again only when its 1 is not on disk.** The 1 is sent as the event's run starts and written with its lane's next batch. When the process dies before that batch commits, and no other status event about the event is on disk, the queue takes it again when it starts, under its own id, so its run may happen twice. When the 1 committed and the run's results did not, the event stays at its 1: no cursor takes it again, and nothing resends it.
 - **A failed run is retried, with backoff.** The queue sends a retry: a new event with the failed one as its `source`, due after `first_wait`, doubled for each failed attempt before it, until the chain has had `attempts` (10 by default).
 - **With `Events::with_writes`, an event's 2 and its `store` rows commit together,** so a reader never sees a 2 without its rows. The table's own keys decide whether writing the same event's rows again adds any.
-- **Reads are over the tables and columns the app names.** `as_of` reads a key's row with the greatest time at or before T; `why` returns the greatest event among a key's rows and its chain of sources; `walk` returns the nodes a node reaches, nearest first, and whether its cap cut it, as of T when the read gives one; `edges` returns a node's rows of a table written at or before T; `katz`, `pagerank`, `shared` and `learned` score the nodes near a node, highest first.
+- **Reads are over the tables and columns the app names.** `as_of` reads a key's row with the greatest time at or before T; `why` returns the greatest event among a key's rows and its chain of sources; `walk` returns the nodes a node reaches, nearest first, and whether its cap cut it, as of T when the read gives one; `edges` returns a node's rows of a table written at or before T; `katz`, `pagerank`, `shared` and `learned` score the nodes near a node, highest first. [`docs/reading.md`](docs/reading.md) gives each step's options and output.
+- **A link ends without anything being erased.** An app ends a link by writing one more row, so that the weights of its rows sum to zero. A walk whose via table names a `weight` stops following it; a walk as of a time before that row still follows it. A NULL weight counts as 0. Weights cancel exactly only when they are whole numbers.
+- **A query sees what is committed, and its own rows when it returns.** An event's `store` rows are committed with its 2, so no read sees them before the event's 2 is in `_events`; a warm walk can give its hood as it was until the fold just after that commit. The rows a query's flow stores are in the store when it returns. Each query runs as its own task, so a query whose steps are slow holds up no other query's steps; a walk that reads the store, though, holds every hood while it does, and other walks wait for it.
+- **A warm read gives what a fresh read would, for rows the `Warm` append commits.** A hood is folded on each such row that touches it, just after the batch commits, and read again whole when a row ends a link it holds. Rows written any other way, such as the app's own SQL, reach no hood until it is released.
 
 ## How it fails
 
@@ -128,6 +145,7 @@ Producers send events with `Sender::send`. To stop, drop any signal sender the a
 - **A `store` row the table refuses,** by a NOT NULL, CHECK, foreign key or type rule or a trigger, is rolled back at the append with its event's 2, and a -1 for the event is sent in their place, its data `store: ` and SQLite's message, as `store: NOT NULL constraint failed: payments.amount`; the rest of the batch commits, and the nexts the event's step sent stand. The queue does not retry that event. A row holding an integer above `i64::MAX`, or a number that is neither an integer nor a float, is refused the same way rather than stored inexactly, as `store: 18446744073709551615 cannot be held exactly: payments.amount`. A deferred foreign key is the exception: SQLite checks it only at commit, so a row that breaks one fails its whole batch, as in the first item.
 - **A `$graph` item that is not a `store` row** is refused by `Events` the same way, since `Events` writes no graph rows: rolled back with its event's 2 and that event's `store` rows, and a -1 for the event sent in their place, its data `graph: Events writes no graph rows`; the rest of the batch commits.
 - **An event whose data does not serialize** is not written, and when it is a 2, neither are its rows. In its place a -1 is sent: for a 2, for the event it records, as for a refused `store` row; for any other event, for that event itself, by the id it was accepted with, though that id is not in `_events`. Its data is `data: ` and serde's message, as `data: key must be a string`. The rest of the batch commits, so the lane goes on.
+- **A query** fails at `Sender::query` with `Config`, when its `ty` is in no lane with `events = false` or the `Config` has no `asks`, or with `Closed`; or on its receiver with the reason, as a failing step's `walk: node is not a string`, or `store: the store failed` for a row the table refuses, which writes none of the query's rows. A flow that panics drops the receiver. A `wait` in a query's flow fails the query. [`docs/reading.md`](docs/reading.md) lists each case.
 - **After `shutdown`**, `Sender::send` and `Sender::query` return `Closed`; rannoch stops adding new and whatever is in process finishes, so a query already running completes with its rows written and its events accepted, and `shutdown` returns after it has. `queue.join()` returns only once every sender of the append's signal is dropped, so a signal sender the app keeps makes it wait for good; it also waits for every run the queue started. When the queue's task or a lane's dispatcher panicked it returns `Error::Queue`, and runs already started may still be going.
 - **A read the queue cannot make,** of a lane's events or a chain, is logged at `error` and made again after `first_wait`. A row in `_events` that rannoch never writes, such as an id that does not parse, is logged and passed over.
 - **The store's checkpointer,** when it cannot open its connection or checkpoint the WAL, logs at `error` and tries again a second later.
@@ -153,4 +171,4 @@ The inbox benchmark (NFR-RANNOCH-030) runs on demand, not in CI: `cargo bench -p
 
 ## Docs
 
-Each crate's documentation is in its source: `cargo doc --workspace --no-deps --open`. [`docs/app-crates.md`](docs/app-crates.md) says how an app makes its own processor crates and its own ontology crate.
+Each crate's documentation is in its source: `cargo doc --workspace --no-deps --open`. [`docs/reading.md`](docs/reading.md) says how an app reads its knowledge: queries, rannoch-graph's steps, ending a link and warm hoods. [`docs/app-crates.md`](docs/app-crates.md) says how an app makes its own processor crates and its own ontology crate.
