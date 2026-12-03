@@ -2160,7 +2160,8 @@ async fn a_query_whose_flow_stores_has_its_rows_in_the_store_when_it_returns() {
 
     // And the second query fails and its table holds no row
     let failure = refused.await.unwrap();
-    assert_eq!(failure, Err("store: the store failed".to_owned()));
+    let reason = "store: NOT NULL constraint failed: payments.amount";
+    assert_eq!(failure, Err(reason.to_owned()));
     assert_eq!(
         app.count("SELECT count(*) FROM payments WHERE order_id = 'o2'"),
         0
@@ -2231,7 +2232,8 @@ async fn a_query_that_cannot_run_gives_its_caller_an_err_and_a_refused_row_sends
 
     // A row the table refuses fails the query before any event its flow sends is sent
     let refused = failed(207, json!({ "order": "o1" })).await.unwrap();
-    assert_eq!(refused, Err("store: the store failed".to_owned()));
+    let reason = "store: NOT NULL constraint failed: payments.amount";
+    assert_eq!(refused, Err(reason.to_owned()));
 
     // An event the app sends of the query lane's ty is refused, and so is a query of any other
     let sender = app.rannoch.sender();
