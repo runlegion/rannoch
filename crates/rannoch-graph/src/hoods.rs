@@ -599,6 +599,21 @@ impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
     fn rows(&self, rows: &[Value]) -> Result<(), Error> {
         self.hoods.release_idle();
         self.append.rows(rows)?;
+        self.fold_rows(rows);
+        Ok(())
+    }
+
+    fn rows_explained(&self, rows: &[Value]) -> Result<(), String> {
+        self.hoods.release_idle();
+        self.append.rows_explained(rows)?;
+        self.fold_rows(rows);
+        Ok(())
+    }
+}
+
+impl<A> Warm<A> {
+    /// Folds rows the append has written into the warm hoods.
+    fn fold_rows(&self, rows: &[Value]) {
         let looked = self.hoods.look(rows.iter());
         // Written already: a hood made since had them.
         let looked = Looked {
@@ -606,7 +621,6 @@ impl<T, D, A: Append<T, D>> Append<T, D> for Warm<A> {
             ..looked
         };
         self.hoods.cool(&looked, &store);
-        Ok(())
     }
 }
 
@@ -1469,6 +1483,34 @@ mod tests {
 
         let warm = Warm::new(Stub(writes.clone(), false), writes, hoods.clone());
         warm.rows(&[touching]).unwrap();
+        let after = hoods.walk(&options, "d1", None, none).unwrap();
+        assert_eq!(after, cold(&db.conn(), &options, "d1", None));
+        assert_eq!(ids(&after), ["d2", "d5"]);
+    }
+
+    /// `rows_explained` folds a warm hood as `rows` does, and gives the inner append's reason.
+    #[tokio::test(start_paused = true)]
+    async fn warm_explained_rows_fold_the_hoods_the_rows_touch() {
+        let _one = ONE.lock().await;
+        let db = Db::new();
+        let _store = the_store(&db);
+        run(&db, "INSERT INTO cites (doc, cited) VALUES ('d1', 'd2')");
+        let options = cites(2, 10);
+        let hoods = Hoods::default();
+        let before = hoods.walk(&options, "d1", None, || db.open()).unwrap();
+        let writes = Writes::default();
+        let touching = cite("d2", "d5");
+        run(&db, "INSERT INTO cites (doc, cited) VALUES ('d2', 'd5')");
+
+        let failing = Warm::new(Stub(writes.clone(), true), writes.clone(), hoods.clone());
+        assert_eq!(
+            failing.rows_explained(std::slice::from_ref(&touching)),
+            Err("store: the store failed".to_owned())
+        );
+        assert_eq!(hoods.walk(&options, "d1", None, none).unwrap(), before);
+
+        let warm = Warm::new(Stub(writes.clone(), false), writes, hoods.clone());
+        warm.rows_explained(&[touching]).unwrap();
         let after = hoods.walk(&options, "d1", None, none).unwrap();
         assert_eq!(after, cold(&db.conn(), &options, "d1", None));
         assert_eq!(ids(&after), ["d2", "d5"]);

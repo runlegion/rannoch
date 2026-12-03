@@ -220,16 +220,23 @@ impl<T: Copy + Into<u16>, D: Serialize + From<String>> Append<T, D> for Events {
     }
 
     fn rows(&self, rows: &[Value]) -> Result<(), Error> {
+        <Self as Append<T, D>>::rows_explained(self, rows).map_err(|_| Error::Store)
+    }
+
+    fn rows_explained(&self, rows: &[Value]) -> Result<(), String> {
+        let failed = || format!("store: {}", Error::Store);
         let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let tx = conn.transaction().map_err(|_| Error::Store)?;
+        let tx = conn.transaction().map_err(|_| failed())?;
         for row in rows {
             // A row the table refuses, or an item that is no store row, fails the write; the
             // transaction is dropped uncommitted, so none of the rows is written.
-            if !matches!(store_in(&tx, row), Ok(true)) {
-                return Err(Error::Store);
+            match store_in(&tx, row) {
+                Ok(true) => {}
+                Err(Unwritten::Refused(reason)) => return Err(reason),
+                _ => return Err(failed()),
             }
         }
-        tx.commit().map_err(|_| Error::Store)
+        tx.commit().map_err(|_| failed())
     }
 }
 

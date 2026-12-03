@@ -456,7 +456,7 @@ where
         // A row is written with its event's 2, and a query has no event: its rows go to the
         // append in one write of their own, ahead of its events.
         if !rows.is_empty() {
-            sender.rows(&rows).map_err(|e| format!("store: {e}"))?;
+            sender.rows_explained(&rows)?;
         }
         for event in sends {
             sender.send(event).map_err(|e| e.to_string())?;

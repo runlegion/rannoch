@@ -208,7 +208,7 @@ On the receiver, as `Ok(Err(reason))`:
 - **A `next` the app's `ty` type cannot hold:** `ty <n> is not the app's`. **A `next` whose delay is out of range:** `a delay of <n> ms to ty <t> is out of range`.
 - **No flow for the `ty`:** `no flow for ty 81`, when a query lane lists a `ty` the app has no flow for. `compile` does not catch this.
 - **Data that is not a JSON object:** `a query's data is not an object`.
-- **A row the table refuses:** `store: the store failed`. A query's rows are written in one transaction, so none of them is written, and since rows go first, none of its events is sent. The reason does not say which row or why.
+- **A row the table refuses:** `store: ` and SQLite's message, as `store: NOT NULL constraint failed: links.weight`. A query's rows are written in one transaction, so none of them is written, and since rows go first, none of its events is sent.
 - **A `next` or `wait` that is refused:** `the configuration does not make sense`. A `wait` in a query's flow is always refused: it is sent as an event of the flow's own `ty`, and a lane that carries queries takes no events. A `next` that names a query's `ty` is refused the same way. The query's rows, and the events sent before the refused one, stay.
 
 On the receiver, as `Err(RecvError)`:

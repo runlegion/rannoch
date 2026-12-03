@@ -53,6 +53,15 @@ pub trait Append<T, D>: fmt::Debug + Send + Sync {
         let _ = rows;
         Err(Error::Store)
     }
+
+    /// Writes `rows` as `rows` does, and on failure gives the reason as text.
+    ///
+    /// # Errors
+    ///
+    /// The reason the write failed, as `store: ` and a message.
+    fn rows_explained(&self, rows: &[serde_json::Value]) -> Result<(), String> {
+        self.rows(rows).map_err(|e| format!("store: {e}"))
+    }
 }
 
 /// What core needs from the processor to answer a query: the flows, run with no event.
@@ -497,6 +506,19 @@ impl<T: PartialEq, D> Sender<T, D> {
     pub fn rows(&self, rows: &[serde_json::Value]) -> Result<(), Error> {
         let append = lock(&self.broker).append.clone().ok_or(Error::Config)?;
         append.rows(rows)
+    }
+
+    /// Hands the append the store rows as [`Sender::rows`] does, and on failure gives the
+    /// reason as text.
+    ///
+    /// # Errors
+    ///
+    /// `store: ` and the configuration's message when it has no append; otherwise the append's
+    /// reason.
+    pub fn rows_explained(&self, rows: &[serde_json::Value]) -> Result<(), String> {
+        let append = lock(&self.broker).append.clone();
+        let append = append.ok_or_else(|| format!("store: {}", Error::Config))?;
+        append.rows_explained(rows)
     }
 }
 
