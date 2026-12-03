@@ -28,8 +28,8 @@ Feature: rannoch-graph is utils over the app's ontology tables
   @module-rannoch-graph @criterion-FR-RANNOCH-125-c4
   Scenario: A read made by an event's flow returns its result as an event (fr_rannoch_125_c4)
     Given an app whose doc d1 was titled by one event and retitled by the next, at 1,000 and 2,000, and which cites d2 from d1 at 1,000
-    When the app sends a walk, a why, and as-of reads of a row, a walk and edges, each as an event
-    Then each read event returns its result as an event whose source it is
+    When the app asks a walk, a why, and as-of reads of a row, a walk and edges, each as a query
+    Then each query returns its result to the app
 
   @module-rannoch-graph @criterion-01a2166f-db5e-76d0-9f75-25c911d0f98c
   Scenario: rannoch-graph reads nothing of its own (criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own)

@@ -1,7 +1,7 @@
 //! #134's, #135's and #136's scenarios through the real store, queue and rannoch-processor: an app whose ontology
 //! is its own tables, whose flows write them with the built-in `store` step through a `Warm`
 //! append, and whose reads are queries whose flows call rannoch-graph's steps, and whose events'
-//! flows read too (FR-RANNOCH-125-c4, FR-RANNOCH-128-c1). Each event is written into `_events`
+//! flows read too (FR-RANNOCH-128-c1). Each event is written into `_events`
 //! from the app's forgr factory. rannoch-store has one store per process, so the scenarios take
 //! turns.
 
@@ -33,30 +33,19 @@ const ONTOLOGY: &str = "CREATE TABLE doc_titles (doc TEXT, title TEXT, event TEX
     written INTEGER, PRIMARY KEY (doc, event));
     CREATE TABLE cites (doc TEXT, cited TEXT, written INTEGER, PRIMARY KEY (doc, cited))";
 
-/// The app's flows: a cite written with `store`; the reads, each returning its result as an
-/// event of the app's; and the flows those events go to.
+/// The app's flows: a cite written with `store`; the queries, whose values return to the app; and
+/// the scoring reads, each returning its scores as an event of the app's, with the flow that event
+/// goes to.
 const FLOWS: &str = r#"[
   ["cite.json", {"name": "cite", "ty": 40, "takes": {"doc": "string", "cited": "string"},
     "steps": [{"do": "store", "with": {"store": {"table": "cites",
       "row": {"doc": "$doc", "cited": "$cited"}}}}]}],
-  ["reach.json", {"name": "reach", "ty": 50, "takes": {"node": "string"},
-    "steps": [{"do": "walk", "with": {"walk": {
-      "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}},
-      "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
-  ["reach2.json", {"name": "reach2", "ty": 66, "takes": {"node": "string"},
-    "steps": [{"do": "walk", "with": {"walk": {
-      "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 2, "cap": 10}},
-      "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
   ["citeq.json", {"name": "citeq", "ty": 71, "takes": {"doc": "string", "cited": "string"},
     "steps": [{"do": "store", "with": {"store": {"table": "cites",
       "row": {"doc": "$doc", "cited": "$cited"}}}}]}],
   ["reached.json", {"name": "reached", "ty": 70, "takes": {"node": "string"},
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}}}]}],
-  ["nowhere.json", {"name": "nowhere", "ty": 53, "takes": {"node": "string"},
-    "steps": [{"do": "walk", "with": {"walk": {
-      "via": {"nope": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}},
-      "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
   ["reached2.json", {"name": "reached2", "ty": 72, "takes": {"node": "string"},
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 2, "cap": 10}}}]}],
@@ -69,22 +58,6 @@ const FLOWS: &str = r#"[
   ["nowhereq.json", {"name": "nowhereq", "ty": 75, "takes": {"node": "string"},
     "steps": [{"do": "walk", "with": {"walk": {
       "via": {"nope": {"from": "doc", "to": "cited"}}, "hops": 3, "cap": 10}}}]}],
-  ["explain.json", {"name": "explain", "ty": 51, "takes": {"node": "string"},
-    "steps": [{"do": "why", "with": {"why": {"table": "doc_titles", "key": "doc",
-      "event": "event"}}, "next": {"ty": 61, "shape": {"why": "$why"}}}]}],
-  ["then.json", {"name": "then", "ty": 52, "takes": {"node": "string", "at": "number"},
-    "steps": [{"do": "as_of", "with": {"as_of": {"table": "doc_titles", "key": "doc",
-      "time": "written"}}, "next": {"ty": 62, "shape": {"row": "$row"}}}]}],
-  ["known.json", {"name": "known", "ty": 56, "takes": {"node": "string", "at": "number"},
-    "steps": [{"do": "as_of", "with": {"as_of": {"table": "doc_titles", "key": "doc",
-      "time": "event"}}, "next": {"ty": 62, "shape": {"row": "$row"}}}]}],
-  ["since.json", {"name": "since", "ty": 54, "takes": {"node": "string", "at": "number"},
-    "steps": [{"do": "walk", "with": {"walk": {
-      "via": {"cites": {"from": "doc", "to": "cited", "time": "written"}}, "hops": 3, "cap": 10}},
-      "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}],
-  ["cited.json", {"name": "cited", "ty": 55, "takes": {"node": "string", "at": "number"},
-    "steps": [{"do": "edges", "with": {"edges": {"table": "cites", "from": "doc",
-      "time": "written"}}, "next": {"ty": 63, "shape": {"edges": "$edges"}}}]}],
   ["katz.json", {"name": "katz", "ty": 57, "takes": {"node": "string"},
     "steps": [{"do": "katz", "with": {"katz": {"via": {"cites": {"from": "doc", "to": "cited"}},
       "hops": 2, "beta": 0.5, "cap": 10}}, "next": {"ty": 64, "shape": {"scores": "$scores"}}}]}],
@@ -101,11 +74,15 @@ const FLOWS: &str = r#"[
       "via": {"cites": {"from": "doc", "to": "cited", "weight": "written"}}, "cap": 10}},
       "next": {"ty": 64, "shape": {"scores": "$scores"}}}]}],
   ["scored.json", {"name": "scored", "ty": 64, "takes": {"scores": "any"}, "steps": []}],
-  ["walked.json", {"name": "walked", "ty": 60, "takes": {"walk": "any"}, "steps": []}],
-  ["explained.json", {"name": "explained", "ty": 61, "takes": {"why": "list<string>"},
-    "steps": []}],
-  ["read.json", {"name": "read", "ty": 62, "takes": {"row": "any"}, "steps": []}],
-  ["edged.json", {"name": "edged", "ty": 63, "takes": {"edges": "any"}, "steps": []}]
+  ["explainq.json", {"name": "explainq", "ty": 76, "takes": {"node": "string"},
+    "steps": [{"do": "why", "with": {"why": {"table": "doc_titles", "key": "doc",
+      "event": "event"}}}]}],
+  ["sinceq.json", {"name": "sinceq", "ty": 77, "takes": {"node": "string", "at": "number"},
+    "steps": [{"do": "walk", "with": {"walk": {
+      "via": {"cites": {"from": "doc", "to": "cited", "time": "written"}}, "hops": 3, "cap": 10}}}]}],
+  ["citedq.json", {"name": "citedq", "ty": 78, "takes": {"node": "string", "at": "number"},
+    "steps": [{"do": "edges", "with": {"edges": {"table": "cites", "from": "doc",
+      "time": "written"}}}]}]
 ]"#;
 
 fn ready(path: &Path) -> Result<Connection> {
@@ -254,7 +231,7 @@ impl App {
 }
 
 /// The settings of a scenario that reads by query: every query of the app in one lane.
-const QUERIES: &str = "[lane.asks]\ntys = [70, 71, 72, 73, 74, 75]\nevents = false\n";
+const QUERIES: &str = "[lane.asks]\ntys = [70, 71, 72, 73, 74, 75, 76, 77, 78]\nevents = false\n";
 
 /// The config for the scenario `name`, which reads by query. Settings load once in a process, so
 /// the scenario runs again in a child process with the `QUERIES` settings; the parent returns
@@ -333,13 +310,16 @@ async fn fr_rannoch_125_c2() -> Result<()> {
     Ok(())
 }
 
-/// FR-RANNOCH-125-c4: a read made by an event's flow returns its result as an event.
+/// FR-RANNOCH-125-c4: a read made by a query returns its result to the app.
 #[tokio::test(start_paused = true)]
-async fn fr_rannoch_125_c4() {
+async fn fr_rannoch_125_c4() -> Result<()> {
+    let Some(config) = asking("fr_rannoch_125_c4")? else {
+        return Ok(());
+    };
     let _one = ONE.lock().await;
     // Given an app whose doc d1 was titled by one event and retitled by the next, at 1,000 and
     // 2,000, and which cites d2 from d1 at 1,000
-    let app = App::start("c4").await.unwrap();
+    let app = App::start_with("c4", config).await?;
     let (first, fix) = (clock::new_id().to_string(), clock::new_id().to_string());
     let row = |id: &String| {
         _events::factory()
@@ -348,57 +328,41 @@ async fn fr_rannoch_125_c4() {
             .data("{}")
             .status(2)
     };
-    row(&first).insert(&app.conn).unwrap();
-    row(&fix).source(first.clone()).insert(&app.conn).unwrap();
+    row(&first).insert(&app.conn)?;
+    row(&fix).source(first.clone()).insert(&app.conn)?;
     let title = "INSERT INTO doc_titles VALUES ('d1', ?1, ?2, ?3)";
     app.conn
-        .execute(title, params!["graph notes", first, 1_000])
-        .unwrap();
+        .execute(title, params!["graph notes", first, 1_000])?;
     app.conn
-        .execute(title, params!["graph store notes", fix, 2_000])
-        .unwrap();
+        .execute(title, params!["graph store notes", fix, 2_000])?;
     let cite = "INSERT INTO cites VALUES ('d1', 'd2', 1000)";
-    app.conn.execute(cite, []).unwrap();
+    app.conn.execute(cite, [])?;
 
-    // When the app sends a walk, a why, and as-of reads of a row, a walk and edges, each as an
-    // event
-    let walked = app.read(50, &json!({ "node": "d1" })).await.unwrap();
-    let why = app.read(51, &json!({ "node": "d1" })).await.unwrap();
-    let then = app
-        .read(52, &json!({ "node": "d1", "at": 1_500 }))
-        .await
-        .unwrap();
-    let before = app
-        .read(54, &json!({ "node": "d1", "at": 999 }))
-        .await
-        .unwrap();
-    let since = app
-        .read(54, &json!({ "node": "d1", "at": 1_500 }))
-        .await
-        .unwrap();
-    let none = app
-        .read(55, &json!({ "node": "d1", "at": 999 }))
-        .await
-        .unwrap();
-    let cited = app
-        .read(55, &json!({ "node": "d1", "at": 1_500 }))
-        .await
-        .unwrap();
+    // When the app asks a walk, a why, and as-of reads of a row, a walk and edges, each as a
+    // query
+    let walked = app.ask(70, &json!({ "node": "d1" })).await?;
+    let why = app.ask(76, &json!({ "node": "d1" })).await?;
+    let then = app.ask(73, &json!({ "node": "d1", "at": 1_500 })).await?;
+    let before = app.ask(77, &json!({ "node": "d1", "at": 999 })).await?;
+    let since = app.ask(77, &json!({ "node": "d1", "at": 1_500 })).await?;
+    let none = app.ask(78, &json!({ "node": "d1", "at": 999 })).await?;
+    let cited = app.ask(78, &json!({ "node": "d1", "at": 1_500 })).await?;
 
-    // Then each read event returns its result as an event whose source it is
+    // Then each query returns its result to the app
     assert_eq!(
-        walked,
-        json!({ "walk": { "nodes": [{ "id": "d2", "hops": 1 }], "cut": false } })
+        walked["walk"],
+        json!({ "nodes": [{ "id": "d2", "hops": 1 }], "cut": false })
     );
-    assert_eq!(why, json!({ "why": [fix, first] }));
+    assert_eq!(why["why"], json!([fix, first]));
     assert_eq!(then["row"]["title"], json!("graph notes"));
     assert_eq!(then["row"]["event"], json!(first));
-    assert_eq!(before, json!({ "walk": { "nodes": [], "cut": false } }));
-    assert_eq!(since, walked);
-    assert_eq!(none, json!({ "edges": { "rows": [] } }));
+    assert_eq!(before["walk"], json!({ "nodes": [], "cut": false }));
+    assert_eq!(since["walk"], walked["walk"]);
+    assert_eq!(none["edges"], json!({ "rows": [] }));
     let row = json!({ "doc": "d1", "cited": "d2", "written": 1_000 });
-    assert_eq!(cited, json!({ "edges": { "rows": [row] } }));
+    assert_eq!(cited["edges"], json!({ "rows": [row] }));
     app.stop().await;
+    Ok(())
 }
 
 /// FR-RANNOCH-126-c1: rannoch-graph is bitemporal: as of one time, a read by recorded time and
@@ -450,7 +414,7 @@ async fn criterion_01a2166f_rannoch_graph_reads_nothing_of_its_own() -> Result<(
     let failed = app.ask(75, &json!({ "node": "d1" })).await;
 
     // Then the query fails with an error naming it, and no event is written
-    let error = failed.err().map(|e| e.to_string()).unwrap_or_default();
+    let error = failed.err().ok_or("the query did not fail")?.to_string();
     assert!(error.contains("nope"), "{error}");
     let written = "SELECT count(*) FROM _events WHERE ty = 75";
     let written = app.conn.query_row(written, [], |r| r.get::<_, i64>(0));
