@@ -10,7 +10,7 @@ Both paths are proven by fixtures in this repo, each built and run by a test:
 The app takes rannoch's crates from git, pinned to a tag, one line per crate it uses:
 
 ```toml
-rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.2.0" }
+rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.3.0" }
 ```
 
 ## A processor crate
