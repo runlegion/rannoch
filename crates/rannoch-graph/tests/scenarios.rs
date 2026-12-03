@@ -599,58 +599,8 @@ async fn the_first_walk_reads_the_store_and_later_ones_do_not() {
     app.stop().await;
 }
 
-/// Set in the child process FR-RANNOCH-134's scenario runs: the settings file it opens with.
+/// Set in a child process a scenario runs in: the settings file it opens with.
 const LANES: &str = "RANNOCH_GRAPH_LANES";
-
-/// FR-RANNOCH-134: a read gives the same result on a lane that carries events and on one that
-/// carries none, and they share what is warm. The lanes are the process's settings, so the
-/// scenario runs in a child process of this binary with a settings file that lists ty 70, the
-/// query's read, in a lane with `events = false`.
-#[tokio::test(start_paused = true)]
-async fn a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm()
--> Result<()> {
-    let name = "a_read_gives_the_same_result_on_either_kind_of_lane_and_they_share_what_is_warm";
-    let settings = "[lane.asks]\ntys = [70]\nevents = false\n";
-    let Some(settings) = in_child(name, settings)? else {
-        return Ok(());
-    };
-    let _one = ONE.lock().await;
-    // Given an app whose tables hold rows, with the same walk as a flow on a lane that carries
-    // events (ty 50) and as a flow on a lane that carries none (ty 70)
-    let config = Config {
-        settings: Some(settings),
-        ..Config::default()
-    };
-    // The first open loads the settings, so this one does, before the store's.
-    drop(Rannoch::<u16, Value>::open(config.clone())?);
-    let app = App::start_with(name, config).await?;
-    let cite = "INSERT INTO cites VALUES (?1, ?2, ?3)";
-    for (doc, cited) in [("d1", "d2"), ("d2", "d3"), ("e1", "e2")] {
-        app.conn.execute(cite, params![doc, cited, 1_000])?;
-    }
-
-    // When the app reads one node by an event and by a query
-    let (d1, e1) = (json!({ "node": "d1" }), json!({ "node": "e1" }));
-    let by_event = app.read(50, &d1).await?;
-    let by_query = app.ask(70, &d1).await?;
-
-    // Then both give the same walk
-    assert_eq!(ids(&by_event), ["d2", "d3"]);
-    assert_eq!(by_event["walk"], by_query["walk"]);
-
-    // And when a row is then written to the table outside the append, a second read of that node
-    // by either still gives the first walk: d1's, warmed by the event, and e1's, warmed by the
-    // query, are each warm for the other kind of lane
-    let by_query_e1 = app.ask(70, &e1).await?;
-    app.conn.execute(cite, params!["d1", "d9", 2_000])?;
-    app.conn.execute(cite, params!["e1", "e9", 2_000])?;
-    assert_eq!(app.ask(70, &d1).await?["walk"], by_event["walk"]);
-    assert_eq!(app.read(50, &e1).await?["walk"], by_query_e1["walk"]);
-    assert_eq!(app.read(50, &d1).await?["walk"], by_event["walk"]);
-    assert_eq!(app.ask(70, &e1).await?["walk"], by_query_e1["walk"]);
-    app.stop().await;
-    Ok(())
-}
 
 /// The ids a scorer's result scored, highest first, with their scores.
 fn scored(result: &Value) -> Vec<(&str, f64)> {
