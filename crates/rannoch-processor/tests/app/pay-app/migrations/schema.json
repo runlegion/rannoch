@@ -19,7 +19,7 @@
     {
       "type": "index",
       "name": "_events_ty",
-      "sql": "CREATE INDEX \"_events_ty\" ON \"_events\" (\"status\", \"ty\", \"id\")"
+      "sql": "CREATE INDEX \"_events_ty\" ON \"_events\" (\"status\", \"ty\", \"id\") WHERE run_at IS NULL"
     },
     {
       "type": "index",

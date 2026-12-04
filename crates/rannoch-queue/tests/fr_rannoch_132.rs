@@ -289,6 +289,66 @@ fn run_of(ran: &Ran, data: &str) -> Option<(usize, Uuid, DateTime<Utc>)> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lane_listed_under_default_reads_and_runs_its_tys() -> Result<()> {
+    const NAME: &str = "a_lane_listed_under_default_reads_and_runs_its_tys";
+    // Given a settings file whose default lane lists ty 5
+    if !child(NAME, "[lane.default]\ntys = [5]\n")? {
+        return Ok(());
+    }
+    let record: Ran = Arc::default();
+    let (r5, r30) = (record.clone(), record.clone());
+    let flows = ByTy(HashMap::from([
+        (5, flow(move |e| note(&r5, e))),
+        (30, flow(move |e| note(&r30, e))),
+    ]));
+    let app = App::start(NAME, flows, |_| Ok(())).await?;
+
+    // When events of ty 5 and of ty 30, which no lane lists, are sent
+    app.send(5, "listed", None)?;
+    app.send(30, "unlisted", None)?;
+
+    // Then the default lane reads and runs both
+    let both = || run_of(&record, "listed").is_some() && run_of(&record, "unlisted").is_some();
+    assert!(
+        until(Duration::from_secs(5), both).await,
+        "{:?}",
+        ran(&record)
+    );
+    for data in ["listed", "unlisted"] {
+        let (_, id, _) = run_of(&record, data).ok_or(data)?;
+        assert_eq!(lane_of(id).as_deref(), Some("default"));
+    }
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ty_listed_under_scheduled_is_read_and_run_by_the_scheduled_lane() -> Result<()> {
+    const NAME: &str = "a_ty_listed_under_scheduled_is_read_and_run_by_the_scheduled_lane";
+    // Given a settings file whose scheduled lane lists ty 6
+    if !child(NAME, "[lane.scheduled]\ntys = [6]\n")? {
+        return Ok(());
+    }
+    let record: Ran = Arc::default();
+    let r6 = record.clone();
+    let flows = ByTy(HashMap::from([(6, flow(move |e| note(&r6, e)))]));
+    let app = App::start(NAME, flows, |_| Ok(())).await?;
+
+    // When an event of ty 6 with no run_at is sent
+    app.send(6, "listed", None)?;
+
+    // Then the scheduled lane reads and runs it
+    let ran_it = || run_of(&record, "listed").is_some();
+    assert!(
+        until(Duration::from_secs(5), ran_it).await,
+        "{:?}",
+        ran(&record)
+    );
+    let (_, id, _) = run_of(&record, "listed").ok_or("listed")?;
+    assert_eq!(lane_of(id).as_deref(), Some("scheduled"));
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
 async fn each_event_goes_to_its_lane_and_run_at_events_to_the_scheduled_lane() -> Result<()> {
     const NAME: &str = "each_event_goes_to_its_lane_and_run_at_events_to_the_scheduled_lane";
     // Given a settings file whose lane table lists ty 12 in lane 'items', a ty 30 that no lane
