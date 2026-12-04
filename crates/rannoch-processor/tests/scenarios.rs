@@ -23,9 +23,10 @@ use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Ask, Config, Error, Event, Rannoch, Status, clock};
 use rannoch_events::Events;
 use rannoch_processor::{Action, FlowDoc, Processor, Sig, check};
-use rannoch_queue::{Flows, Queue, Settings};
+use rannoch_queue::{Flow, Flows, Queue, Settings};
 use rannoch_store::{Opened, Store};
-use rusqlite::Connection;
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
+use rusqlite::{Connection, StatementStatus};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -2317,6 +2318,199 @@ fn sources() -> std::io::Result<Vec<(PathBuf, String)>> {
     Ok(files)
 }
 
+/// What a traced connection stepped: each statement's SQL and how many times it had been
+/// prepared again when it finished.
+type Stepped = Arc<Mutex<Vec<(String, i32)>>>;
+
+/// The app's store connection over `path`, noting each statement it finishes.
+fn traced(path: &Path) -> Result<(Connection, Stepped)> {
+    let mut conn = ready(path)?;
+    let stepped = Stepped::default();
+    let notes = stepped.clone();
+    conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                let again = stmt.get_status(StatementStatus::RePrepare);
+                notes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((stmt.sql().into_owned(), again));
+            }
+        }),
+    )?;
+    Ok((conn, stepped))
+}
+
+/// The queue's flows, `inner`'s, each run noting the task it ran in.
+struct Noted {
+    inner: Arc<Processor<Ty, Value>>,
+    tasks: Arc<Mutex<std::collections::HashSet<tokio::task::Id>>>,
+}
+
+impl Flows<Ty, Value> for Noted {
+    fn flow(&self, ty: u16) -> Option<Arc<Flow<Ty, Value>>> {
+        let flow = self.inner.flow(ty)?;
+        let tasks = self.tasks.clone();
+        let run = move |event: &rannoch_queue::Row,
+                        root: &rannoch_queue::Row,
+                        sender: &rannoch_core::Sender<Ty, Value>| {
+            if let Some(task) = tokio::task::try_id() {
+                tasks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(task);
+            }
+            (flow.run)(event, root, sender)
+        };
+        Some(Arc::new(Flow { run: Box::new(run) }))
+    }
+}
+
+/// What a traced run of events came to: the statements the queue's connection and the
+/// processor's finished, and the tasks the runs were in.
+struct Traced {
+    queue: Vec<(String, i32)>,
+    processor: Vec<(String, i32)>,
+    tasks: usize,
+}
+
+/// Seeds `events` (ty, data) into a fresh store with the payments table, runs them through the
+/// real queue and `BUILT_IN`'s flows on the default lane with a connection of the queue's and
+/// one of the processor's that note each statement they finish, and returns once each has its 2.
+async fn traced_run(name: &str, events: &[(u16, Value)]) -> Result<Traced> {
+    let path = database(name)?;
+    let store = migrated(&path).await?;
+    let seed = ready(&path)?;
+    seed.execute_batch(PAYMENTS)?;
+    for (ty, data) in events {
+        let row = _events::factory()
+            .id(clock::new_id().to_string())
+            .ty(i64::from(*ty))
+            .data(data.to_string())
+            .status(0);
+        row.insert(&seed)?;
+    }
+    let (processor_conn, processor_notes) = traced(&path)?;
+    let flows = built_in().map_err(|e| format!("{e:?}"))?;
+    let processor = Arc::new(Processor::new(&flows, Vec::new(), processor_conn)?);
+    let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
+    let append = Events::new(ready(&path)?, signal.clone()).with_writes(processor.writes());
+    let rannoch = Rannoch::open(Config {
+        store: Some(store),
+        append: Some(Arc::new(append) as Arc<dyn Append<Ty, Value>>),
+        ..Config::default()
+    })?;
+    let (queue_conn, queue_notes) = traced(&path)?;
+    let tasks = Arc::default();
+    let noted = Arc::new(Noted {
+        inner: processor,
+        tasks: Arc::clone(&tasks),
+    });
+    let settings = Settings {
+        attempts: 1,
+        ..Settings::new(Duration::from_millis(100))
+    };
+    let running = Queue::start(queue_conn, wake, rannoch.sender(), noted, settings);
+    let read = ready(&path)?;
+    let count = || {
+        let sql = "SELECT count(*) FROM _events WHERE status = 2 AND source IS NOT NULL";
+        read.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0)
+    };
+    let total = i64::try_from(events.len())?;
+    assert!(
+        until(Duration::from_secs(120), || count() == total).await,
+        "{} of {} events have their 2",
+        count(),
+        events.len()
+    );
+    drop(signal);
+    shutdown(rannoch).await;
+    assert_eq!(join(running).await, Ok(()));
+    let taken = |notes: &Stepped| notes.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let tasks = tasks.lock().unwrap_or_else(PoisonError::into_inner).len();
+    Ok(Traced {
+        queue: taken(&queue_notes),
+        processor: taken(&processor_notes),
+        tasks,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_runs_a_thousand_events_in_groups_and_prepares_no_statement_again() {
+    // Given a thousand events of one ty whose flow has one step
+    let events: Vec<(u16, Value)> = (0..1000)
+        .map(|i| (86, json!({ "order": format!("o{i}"), "amount": 1 })))
+        .collect();
+
+    // When the default lane runs them
+    let run = traced_run("a_lane_runs_a_thousand_events", &events)
+        .await
+        .unwrap();
+
+    // Then no statement the queue or the processor stepped was prepared again
+    assert_ne!(run.queue.len(), 0, "the queue stepped no statement");
+    for (sql, again) in run.queue.iter().chain(&run.processor) {
+        assert_eq!(*again, 0, "prepared again: {sql}");
+    }
+
+    // and the lane ran them in at most ceil(1000 / 256) + 1 tasks
+    assert!(run.tasks >= 1, "no run noted its task");
+    assert!(
+        run.tasks <= 1000_usize.div_ceil(256) + 1,
+        "{} tasks",
+        run.tasks
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_of_a_ty_no_flow_waits_on_reads_no_waits() {
+    // Given flows in which ty 83 is waited for and ty 86 is not
+    // When events of ty 86 run
+    let paid = [(86, json!({ "order": "o1", "amount": 1 }))];
+    let run = traced_run("a_run_of_a_ty_no_flow_waits_on", &paid)
+        .await
+        .unwrap();
+
+    // Then the processor read nothing from _events for waits
+    let read = |run: &Traced| run.processor.iter().any(|(sql, _)| sql.contains("$wait"));
+    assert!(!read(&run), "{:?}", run.processor);
+
+    // and an event of ty 83, which a flow waits for, does read the waits
+    let answer = [(83, json!({ "ticket": "t1" }))];
+    let run = traced_run("a_run_of_a_ty_a_flow_waits_on", &answer)
+        .await
+        .unwrap();
+    assert!(read(&run), "{:?}", run.processor);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_waits_statement_is_not_prepared_again() {
+    // Given events of ty 83, which a flow waits for, two of them so the processor steps the
+    // waits statement more than once
+    let answers = [
+        (83, json!({ "ticket": "t1" })),
+        (83, json!({ "ticket": "t2" })),
+        (83, json!({ "ticket": "t3" })),
+    ];
+
+    // When they run
+    let run = traced_run("the_waits_statement_is_not_prepared_again", &answers)
+        .await
+        .unwrap();
+
+    // Then the processor stepped the waits statement for each, and never prepared it again
+    let waits: Vec<_> = run
+        .processor
+        .iter()
+        .filter(|(sql, _)| sql.contains("$wait"))
+        .collect();
+    assert!(waits.len() >= 2, "{:?}", run.processor);
+    for (sql, again) in waits {
+        assert_eq!(*again, 0, "prepared again: {sql}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn rannoch_processor_calls_no_real_time_function() {
     // Given rannoch-processor's code and tests
@@ -2370,6 +2564,6 @@ async fn every_rannoch_processor_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 37 here and pay-app's main
-    assert_eq!(runs, 73);
+    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 40 here and pay-app's main
+    assert_eq!(runs, 76);
 }

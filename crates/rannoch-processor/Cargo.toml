@@ -17,6 +17,7 @@ serde_json = "1"
 uuid = "1"
 
 [dev-dependencies]
+rusqlite = { version = "0.41", features = ["bundled", "trace"] }
 rannoch-core = { path = "../rannoch-core", features = ["testing"] }
 rannoch-store = { path = "../rannoch-store" }
 tokio = { version = "1", features = ["macros", "rt", "sync", "test-util", "time"] }

@@ -1289,3 +1289,280 @@ async fn the_scheduled_lane_starts_the_first_held_event_that_is_due() -> Result<
     assert_eq!(ones_in_order(&path)?, ["\"due\""]);
     app.stop().await
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_with_two_workers_has_two_events_in_their_runs_at_once() -> Result<()> {
+    const NAME: &str = "a_lane_with_two_workers_has_two_events_in_their_runs_at_once";
+    if !child(NAME, "[lane.items]\ntys = [30]\nworkers = 2\n")? {
+        return Ok(());
+    }
+    let gate = Arc::new(Gate::default());
+    let _opens = Opens(gate.clone());
+    let going = Arc::new(AtomicUsize::new(0));
+    let (g, n) = (gate.clone(), going.clone());
+    let flows = ByTy(HashMap::from([(
+        30,
+        flow(move |_| {
+            n.fetch_add(1, Ordering::SeqCst);
+            g.wait();
+        }),
+    )]));
+    let seed = |conn: &mut Connection| -> Result<()> {
+        for i in 0..2 {
+            _events::factory()
+                .id(clock::new_id().to_string())
+                .ty(30)
+                .data(format!("\"e{i}\""))
+                .status(0)
+                .insert(conn)?;
+        }
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+    let both = || going.load(Ordering::SeqCst) == 2;
+    let ok = until(Duration::from_secs(5), both).await;
+    let at_once = going.load(Ordering::SeqCst);
+    gate.open();
+    assert!(ok, "two workers ran {at_once} of two events at once");
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving() -> Result<()>
+{
+    const NAME: &str =
+        "a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving";
+    if !child(NAME, "[lane.items]\ntys = [30]\n")? {
+        return Ok(());
+    }
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r = ran.clone();
+    let flows = ByTy(HashMap::from([(
+        30,
+        flow(move |_| {
+            r.fetch_add(1, Ordering::SeqCst);
+        }),
+    )]));
+    let (s, minus, e) = (clock::new_id(), clock::new_id(), clock::new_id());
+    let seed = move |conn: &mut Connection| -> Result<()> {
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)",
+            [s.to_string()],
+        )?;
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)",
+            [minus.to_string(), s.to_string()],
+        )?;
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, '\"e\"', NULL, 0)",
+            [e.to_string(), s.to_string()],
+        )?;
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+    let failed = || {
+        lines()
+            .iter()
+            .any(|l| l.contains("could not read the chain"))
+    };
+    assert!(
+        until(Duration::from_secs(5), failed).await,
+        "no chain failure: {:?}",
+        lines()
+    );
+    // The store recovers: the chain can be read now.
+    let store = store_of(NAME);
+    ready(&store)?.execute(
+        "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
+        [s.to_string()],
+    )?;
+    // Steady wakes, one every 20 ms, for 5 s; first_wait is 100 ms.
+    let mut at = None;
+    for i in 0..250 {
+        app.signal.send(())?;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+        if ran.load(Ordering::SeqCst) > 0 {
+            at = Some(i);
+            break;
+        }
+    }
+    let quiet = until(Duration::from_secs(1), || ran.load(Ordering::SeqCst) > 0).await;
+    eprintln!("ran under steady wakes after tick {at:?}; ran once wakes stopped: {quiet}");
+    assert!(
+        at.is_some(),
+        "the event did not run in 5 s of steady wakes (ran after they stopped: {quiet})"
+    );
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read() -> Result<()> {
+    const NAME: &str = "the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read";
+    if !child(NAME, "[lane.items]\ntys = [30]\n")? {
+        return Ok(());
+    }
+    let (ran, sched) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (ran_flow, sched_flow) = (ran.clone(), sched.clone());
+    let flows = ByTy(HashMap::from([
+        (
+            30,
+            flow(move |_| {
+                ran_flow.fetch_add(1, Ordering::SeqCst);
+            }),
+        ),
+        (
+            40,
+            flow(move |_| {
+                sched_flow.fetch_add(1, Ordering::SeqCst);
+            }),
+        ),
+    ]));
+    let (source, minus, kept, delayed) = (
+        clock::new_id(),
+        clock::new_id(),
+        clock::new_id(),
+        clock::new_id(),
+    );
+    let due = clock::now() + TimeDelta::seconds(1);
+    let seed = move |conn: &mut Connection| -> Result<()> {
+        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)", [source.to_string()])?;
+        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)", [minus.to_string(), source.to_string()])?;
+        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, '\"e\"', NULL, 0)", [kept.to_string(), source.to_string()])?;
+        _events::factory()
+            .id(delayed.to_string())
+            .ty(40)
+            .data("\"d\"")
+            .run_at(due.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .status(0)
+            .insert(conn)?;
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+    // When the scheduled event is due while the default lane's chain-failing event is held
+    for _ in 0..150 {
+        app.signal.send(())?;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(clock::now() > due);
+
+    // Then the scheduled lane has not started it ahead of the held event
+    assert_eq!(
+        sched.load(Ordering::SeqCst),
+        0,
+        "the scheduled event ran ahead"
+    );
+
+    // and once the chain can be read both run
+    let store = store_of(NAME);
+    ready(&store)?.execute(
+        "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
+        [source.to_string()],
+    )?;
+    let both = || ran.load(Ordering::SeqCst) == 1 && sched.load(Ordering::SeqCst) == 1;
+    assert!(until(Duration::from_secs(5), both).await);
+    app.stop().await
+}
+
+/// The runs a flow saw: the task each was in, and its data.
+type Runs = Arc<Mutex<Vec<(Option<tokio::task::Id>, String)>>>;
+
+#[tokio::test(start_paused = true)]
+async fn two_events_given_back_are_held_in_id_order() -> Result<()> {
+    const NAME: &str = "two_events_given_back_are_held_in_id_order";
+    if !child(NAME, "[lane.items]\ntys = [30]\nworkers = 3\n")? {
+        return Ok(());
+    }
+    let (g1, g2) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
+    let (_o1, _o2) = (Opens(g1.clone()), Opens(g2.clone()));
+    let runs: Runs = Arc::default();
+    let (rr, a, b) = (runs.clone(), g1.clone(), g2.clone());
+    let flows = ByTy(HashMap::from([(
+        30,
+        flow(move |row| {
+            rr.lock()
+                .unwrap()
+                .push((tokio::task::try_id(), row.data.clone()));
+            if row.data == "\"e3\"" {
+                a.wait();
+            }
+            if row.data == "\"e5\"" {
+                b.wait();
+            }
+        }),
+    )]));
+    let (s1, m1, s2, m2) = (
+        clock::new_id(),
+        clock::new_id(),
+        clock::new_id(),
+        clock::new_id(),
+    );
+    let es: Vec<Uuid> = (0..6).map(|_| clock::new_id()).collect();
+    let es2 = es.clone();
+    let seed = move |conn: &mut Connection| -> Result<()> {
+        for (s, m) in [(s1, m1), (s2, m2)] {
+            conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)", [s.to_string()])?;
+            conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)", [m.to_string(), s.to_string()])?;
+        }
+        for (i, e) in es2.iter().enumerate() {
+            let src = match i {
+                1 => Some(s1.to_string()),
+                3 => Some(s2.to_string()),
+                _ => None,
+            };
+            conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, ?3, NULL, 0)",
+                rusqlite::params![e.to_string(), src, format!("\"e{}\"", i + 1)])?;
+        }
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+    let failed = |id: Uuid| {
+        lines()
+            .iter()
+            .any(|l| l.contains("could not read the chain") && l.contains(&id.to_string()))
+    };
+    assert!(
+        until(Duration::from_secs(5), || failed(es[1])).await,
+        "e2 never failed"
+    );
+    until(Duration::from_millis(100), || false).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    g1.open();
+    assert!(
+        until(Duration::from_secs(5), || failed(es[3])).await,
+        "e4 never failed"
+    );
+    until(Duration::from_millis(100), || false).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let store = store_of(NAME);
+    for s in [s1, s2] {
+        ready(&store)?.execute(
+            "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
+            [s.to_string()],
+        )?;
+    }
+    app.send(30, "e7", None)?;
+    let has = |d: &str| runs.lock().unwrap().iter().any(|(_, x)| x == d);
+    let all = until(Duration::from_secs(5), || {
+        has("\"e2\"") && has("\"e4\"") && has("\"e7\"")
+    })
+    .await;
+    let got = runs.lock().unwrap().clone();
+    g2.open();
+    assert!(all, "{got:?}");
+
+    // Then the earlier event runs before the later one
+    let pos = |d: &str| got.iter().position(|(_, x)| x == d);
+    let (p2, p4) = (pos("\"e2\""), pos("\"e4\""));
+    assert!(p2.is_some() && p2 < p4, "{got:?}");
+    app.stop().await
+}

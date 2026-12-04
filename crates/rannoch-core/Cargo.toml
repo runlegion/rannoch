@@ -23,12 +23,19 @@ uuid = { version = "1", features = ["v7"] }
 forgr = { version = "0.1", features = ["fake"] }
 rannoch-core = { path = ".", features = ["testing"] }
 rannoch-events = { path = "../rannoch-events" }
+rannoch-processor = { path = "../rannoch-processor" }
+rannoch-queue = { path = "../rannoch-queue" }
 rannoch-store = { path = "../rannoch-store" }
 rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "test-util"] }
 
 [[bench]]
 name = "inbox"
+harness = false
+
+[[bench]]
+name = "lane"
 harness = false
 
 [build-dependencies]

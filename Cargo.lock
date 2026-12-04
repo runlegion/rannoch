@@ -1269,6 +1269,8 @@ dependencies = [
  "migratr",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-processor",
+ "rannoch-queue",
  "rannoch-settings",
  "rannoch-store",
  "rusqlite",

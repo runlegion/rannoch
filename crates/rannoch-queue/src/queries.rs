@@ -1,13 +1,19 @@
 //! This crate's SQL, checked by forgr against the app's schema.json.
 
-/// The events at status 0 of `ty` `?2`, with no `run_at`, after the cursor `?1`, in id order, that
-/// no status event has as its source: one `ty` of a lane other than the scheduled lane. Each row
-/// ends with its data's size in bytes.
-pub(crate) const LANE: &str = "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
-octet_length(e.data) FROM _events e WHERE e.status = 0 AND e.ty = ?2 AND e.id > ?1
+/// The events at status 0 of `ty`, with no `run_at`, after the cursor `?1`, in id order, that no
+/// status event has as its source: one `ty` of a lane other than the scheduled lane. Each row
+/// ends with its data's size in bytes. The `ty` is in the text as an integer, so SQLite does not
+/// prepare the statement again on each bind; a `u16` cannot put anything else in the text, and
+/// each `ty` has its own cached statement.
+pub(crate) fn lane(ty: u16) -> String {
+    format!(
+        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
+octet_length(e.data) FROM _events e WHERE e.status = 0 AND e.ty = {ty} AND e.id > ?1
 AND e.run_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
-ORDER BY e.id";
+ORDER BY e.id"
+    )
+}
 
 /// The scheduled lane's events: those at status 0 with a `run_at`, after the cursor `?1`, in id
 /// order, that no status event has as its source. Each row ends with its data's size in bytes.
