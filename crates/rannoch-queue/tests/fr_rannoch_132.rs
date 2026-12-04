@@ -1405,22 +1405,22 @@ async fn the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read() 
         return Ok(());
     }
     let (ran, sched) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (r, q) = (ran.clone(), sched.clone());
+    let (ran_flow, sched_flow) = (ran.clone(), sched.clone());
     let flows = ByTy(HashMap::from([
         (
             30,
             flow(move |_| {
-                r.fetch_add(1, Ordering::SeqCst);
+                ran_flow.fetch_add(1, Ordering::SeqCst);
             }),
         ),
         (
             40,
             flow(move |_| {
-                q.fetch_add(1, Ordering::SeqCst);
+                sched_flow.fetch_add(1, Ordering::SeqCst);
             }),
         ),
     ]));
-    let (s, minus, e, d) = (
+    let (source, minus, kept, delayed) = (
         clock::new_id(),
         clock::new_id(),
         clock::new_id(),
@@ -1428,11 +1428,11 @@ async fn the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read() 
     );
     let due = clock::now() + TimeDelta::seconds(1);
     let seed = move |conn: &mut Connection| -> Result<()> {
-        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)", [s.to_string()])?;
-        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)", [minus.to_string(), s.to_string()])?;
-        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, '\"e\"', NULL, 0)", [e.to_string(), s.to_string()])?;
+        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)", [source.to_string()])?;
+        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)", [minus.to_string(), source.to_string()])?;
+        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, '\"e\"', NULL, 0)", [kept.to_string(), source.to_string()])?;
         _events::factory()
-            .id(d.to_string())
+            .id(delayed.to_string())
             .ty(40)
             .data("\"d\"")
             .run_at(due.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
@@ -1461,12 +1461,15 @@ async fn the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read() 
     let store = store_of(NAME);
     ready(&store)?.execute(
         "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
-        [s.to_string()],
+        [source.to_string()],
     )?;
     let both = || ran.load(Ordering::SeqCst) == 1 && sched.load(Ordering::SeqCst) == 1;
     assert!(until(Duration::from_secs(5), both).await);
     app.stop().await
 }
+
+/// The runs a flow saw: the task each was in, and its data.
+type Runs = Arc<Mutex<Vec<(Option<tokio::task::Id>, String)>>>;
 
 #[tokio::test(start_paused = true)]
 async fn two_events_given_back_are_held_in_id_order() -> Result<()> {
@@ -1476,7 +1479,7 @@ async fn two_events_given_back_are_held_in_id_order() -> Result<()> {
     }
     let (g1, g2) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
     let (_o1, _o2) = (Opens(g1.clone()), Opens(g2.clone()));
-    let runs: Arc<Mutex<Vec<(Option<tokio::task::Id>, String)>>> = Arc::default();
+    let runs: Runs = Arc::default();
     let (rr, a, b) = (runs.clone(), g1.clone(), g2.clone());
     let flows = ByTy(HashMap::from([(
         30,
@@ -1527,20 +1530,16 @@ async fn two_events_given_back_are_held_in_id_order() -> Result<()> {
         until(Duration::from_secs(5), || failed(es[1])).await,
         "e2 never failed"
     );
-    std::thread::sleep(Duration::from_millis(100));
+    until(Duration::from_millis(100), || false).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
     g1.open();
-    for _ in 0..200 {
-        if failed(es[3]) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-        tokio::task::yield_now().await;
-    }
-    assert!(failed(es[3]), "e4 never failed");
-    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        until(Duration::from_secs(5), || failed(es[3])).await,
+        "e4 never failed"
+    );
+    until(Duration::from_millis(100), || false).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
