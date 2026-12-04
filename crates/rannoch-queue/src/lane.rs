@@ -252,18 +252,22 @@ where
     let mut rest = group.into_iter();
     while let Some((row, size)) = rest.next() {
         let id = row.id;
-        // The event starts, so it is no longer one a lane has read and not started.
-        ctx.waiting.send_modify(|n| *n -= 1);
+        // An event that starts is no longer one a lane has read and not started; one given back
+        // still is.
+        let started = |ctx: &Context<T, D>| ctx.waiting.send_modify(|n| *n -= 1);
         match prepare(ctx, row) {
             Prepared::Ready(ready) => {
+                started(ctx);
                 log::debug!("lane {name} started {id}");
                 ctx.board.start(id);
                 run_ready(ctx, ready);
                 ctx.board.done(id, true);
             }
-            Prepared::Done => ctx.board.done(id, false),
+            Prepared::Done => {
+                started(ctx);
+                ctx.board.done(id, false);
+            }
             Prepared::Again(row) => {
-                ctx.waiting.send_modify(|n| *n += 1);
                 finished.again.push((row, size));
                 finished.again.extend(rest);
                 return finished;
@@ -560,7 +564,7 @@ where
     }
 
     /// Takes what a run or a group finished: its events' sizes are no longer held, and the
-    /// events it did not start are held again, in front. Whether there were any, to be tried
+    /// events it did not start are held again, each at its id place. Whether there were any, to be tried
     /// again after `first_wait`.
     fn finish(&mut self, finished: Result<Finished, tokio::task::JoinError>) -> bool {
         let finished = match finished {
@@ -572,8 +576,10 @@ where
         self.bytes -= finished.done.iter().map(|(_, size)| size).sum::<usize>();
         let again = !finished.again.is_empty();
         self.counted += finished.again.len();
-        for event in finished.again.into_iter().rev() {
-            self.held.push_front(event);
+        // Back at their id places: what is held stays in id order, whatever came back first.
+        for event in finished.again {
+            let at = self.held.partition_point(|(row, _)| row.id < event.0.id);
+            self.held.insert(at, event);
         }
         again
     }

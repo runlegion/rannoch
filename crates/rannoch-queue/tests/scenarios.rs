@@ -689,6 +689,6 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
         }
     }
     // 7 in the library, its doc example's main, 6 here, 2 in failures.rs, 2 in
-    // queue_settings.rs and 17 in fr_rannoch_132.rs
-    assert_eq!(runs, 35);
+    // queue_settings.rs and 19 in fr_rannoch_132.rs
+    assert_eq!(runs, 37);
 }
