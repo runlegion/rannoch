@@ -1,4 +1,4 @@
-//! NFR-RANNOCH-024: the events a second one lane runs, end to end.
+//! #260: the events a second one lane runs, end to end.
 //!
 //! On demand, not in CI: `cargo bench -p rannoch-core --bench lane`, as the inbox bench runs. It
 //! sends 1,000,000 events of one `ty` from one producer through the real queue, once to the default lane and once to a lane that lists the `ty` and has four workers,
