@@ -291,7 +291,10 @@ mod check;
 mod doc;
 
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use chrono::TimeDelta;
 use rannoch_core::{Event, Sender, Status, clock};
@@ -485,20 +488,31 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
             by_name.insert(action.sig().action.clone(), action);
         }
         let docs: Arc<Vec<FlowDoc>> = Arc::new(serde_json::from_str(flows)?);
+        // A run reads the waits for its `ty` only when a flow waits for it, so one statement is
+        // cached for each such `ty`, on top of the connection's others.
+        let waited = Arc::new(wait_tys(&docs));
+        lock(&conn).set_prepared_statement_cache_capacity(16 + waited.len());
         let mut by_ty: HashMap<u16, Arc<Flow<T, D>>> = HashMap::new();
         let writes = Writes::default();
         for doc in docs.iter().cloned() {
             let (actions, ty) = (by_name.clone(), doc.ty);
             let (docs, conn, seen, writes) =
                 (docs.clone(), conn.clone(), seen.clone(), writes.clone());
+            let waited = waited.clone();
             let process = move |event: &Row, root: &Row, sender: &Sender<T, D>| {
                 let (id, at, mut graph) = (event.id, (root.id, event.ty), Vec::new());
                 let ty = |ty| T::try_from(ty).map_err(|_| format!("ty {ty} is not the app's"));
                 let sends = serde_json::from_str(&root.data)
                     .map_err(|e| format!("root data: {e}"))
                     .and_then(|data: Map<String, Value>| {
+                        // A run whose root has no `$wait` and whose `ty` no flow waits for has no
+                        // wait to find, as `waits` returns when it finds none.
                         let (mut outs, said) =
-                            waits(&lock(&conn), &mut lock(&seen), &docs, at, &data)?;
+                            if data.contains_key("$wait") || waited.contains(&event.ty) {
+                                waits(&lock(&conn), &mut lock(&seen), &docs, at, &data)?
+                            } else {
+                                (Vec::new(), "done")
+                            };
                         if said == "done" {
                             let nexts = run(&doc, &actions, data, &mut graph)?.into_iter();
                             outs.extend(nexts.map(|(to, data, delay)| (id, to, data, delay)));
@@ -579,14 +593,37 @@ fn lock<X>(mutex: &Mutex<X>) -> std::sync::MutexGuard<'_, X> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The SQL that reads the waits in `_events` waiting for `ty`, with the `ty` in its text as an
+/// integer, so that SQLite does not prepare the statement again on each bind: the partial index
+/// `_events_wait` covers a comparison with a constant. A `u16` cannot put anything else in the
+/// text. Each `ty` has its own cached statement.
+fn waits_sql(ty: u16) -> String {
+    format!(
+        "SELECT w.id, w.data, json_group_array(json_array(s.status, s.data))
+        FILTER (WHERE s.id IS NOT NULL) FROM _events w LEFT JOIN _events s ON s.source = w.id
+        WHERE json_extract(w.data, '$.\"$wait\".for') = {ty} GROUP BY w.id ORDER BY w.id"
+    )
+}
+
 /// The waits in `_events` waiting for `ty`, as written: id, data, and the rows about each as a
 /// JSON array of (status, data).
 fn waits_for(conn: &Connection, ty: u16) -> rusqlite::Result<Vec<(String, String, String)>> {
-    let sql = "SELECT w.id, w.data, json_group_array(json_array(s.status, s.data))
-        FILTER (WHERE s.id IS NOT NULL) FROM _events w LEFT JOIN _events s ON s.source = w.id
-        WHERE json_extract(w.data, '$.\"$wait\".for') = ?1 GROUP BY w.id ORDER BY w.id";
     let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
-    conn.prepare_cached(sql)?.query_map([ty], row)?.collect()
+    conn.prepare_cached(&waits_sql(ty))?
+        .query_map([], row)?
+        .collect()
+}
+
+/// Every `ty` a flow's `wait` step waits for.
+fn wait_tys(docs: &[FlowDoc]) -> HashSet<u16> {
+    let nexts = docs.iter().flat_map(|doc| &doc.steps);
+    let nexts = nexts.filter_map(|step| step.next.as_ref());
+    nexts
+        .filter_map(|next| match next {
+            Next::Wait { wait } => Some(wait.for_ty),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A wait's data and the rows about it as written, parsed, with its step and its vals; or why
@@ -1298,15 +1335,11 @@ mod tests {
         else {
             panic!("migrations pending");
         };
-        // A copy of `waits_for`'s SQL, which the issue keeps unchanged.
-        let sql =
-            "EXPLAIN QUERY PLAN SELECT w.id, w.data, json_group_array(json_array(s.status, s.data))
-        FILTER (WHERE s.id IS NOT NULL) FROM _events w LEFT JOIN _events s ON s.source = w.id
-        WHERE json_extract(w.data, '$.\"$wait\".for') = ?1 GROUP BY w.id ORDER BY w.id";
+        let sql = format!("EXPLAIN QUERY PLAN {}", super::waits_sql(61));
         let plan: Vec<String> = conn
-            .prepare(sql)
+            .prepare(&sql)
             .unwrap()
-            .query_map([61], |r| r.get(3))
+            .query_map([], |r| r.get(3))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
