@@ -22,13 +22,6 @@ ORDER BY e.id";
 pub(crate) const NEXT_TY: &str =
     "SELECT ty FROM _events WHERE status = 0 AND run_at IS NULL AND ty > ?1 ORDER BY ty LIMIT 1";
 
-/// The id of the newest event at status 0 of `ty` `?1`, with no `run_at`, that has a 1: where a
-/// lane's cursor resumes for that `ty`.
-pub(crate) const RESUME: &str = "SELECT e.id FROM _events e WHERE e.status = 0 AND e.ty = ?1
-AND e.run_at IS NULL
-AND EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status = 1)
-ORDER BY e.id DESC LIMIT 1";
-
 /// A -1 with the id `?1` about the event `?2`, of `ty` `?3`, whose data is `?4` as a JSON string.
 pub(crate) const BIN: &str = "INSERT INTO _events (id, source, ty, data, run_at, status)
 VALUES (?1, ?2, ?3, json_quote(?4), NULL, -1)";

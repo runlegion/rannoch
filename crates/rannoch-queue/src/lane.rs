@@ -1,7 +1,6 @@
 //! A lane's dispatcher: its cursor reads the lane's own events from `_events` after the last id it
 //! read, one `ty` at a time (the scheduled lane also by `run_at`), holding at most the lane's
-//! memory limit of read events, and it runs them with the lane's workers. On start the cursor
-//! resumes from the lane's last read.
+//! memory limit of read events, and it runs them with the lane's workers.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -23,7 +22,7 @@ use crate::{Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, ro
 /// in, or the default lane's when no lane lists it. A lane reads each of its `ty`s as one range
 /// of `_events_ty`, merged by id: its listed `ty`s, and for the default lane also each `ty` of
 /// the store that no lane lists. The scheduled lane also reads its events with a `run_at` as a
-/// range of `_events_scheduled`, with a cursor of its own.
+/// range of `_events_scheduled`, merged with its `ty`s by id.
 #[derive(Debug)]
 pub(crate) struct Lane {
     pub(crate) name: String,
@@ -186,11 +185,10 @@ fn tys_of(conn: &Connection, lane: &Lane) -> rusqlite::Result<Vec<u16>> {
     Ok(tys)
 }
 
-/// One range of a lane's read: its rows, whether it is the scheduled lane's `run_at` range, and
-/// the row it is at, which is not yet taken, with its id and size.
+/// One range of a lane's read: its rows, and the row it is at, which is not yet taken, with its
+/// id and size.
 struct Range<'s> {
     rows: Rows<'s>,
-    scheduled: bool,
     at: Option<(String, usize, Option<Row>)>,
 }
 
@@ -209,18 +207,17 @@ impl Range<'_> {
     }
 }
 
-/// Reads the lane's events after its cursors, in id order, while their size fits in `budget`
-/// bytes, or the one event after them when `alone` and it does not fit; moves each cursor to the
-/// id of the last event read through it: `cursor` for the lane's `ty` ranges, `scheduled` for
-/// the scheduled lane's `run_at` range. Each `ty` of the lane is one range on the store and the
-/// ranges are merged by id. Each event comes with its size: the row and its data. A row rannoch
-/// never writes, one that does not parse, is passed over with a log line. Whether the store read
-/// all it was asked, `false` when a read failed after the events read before it, and whether the
-/// read stopped at `budget` with more events after it.
+/// Reads the lane's events after `cursor`, in id order, while their size fits in `budget`
+/// bytes, or the one event after it when `alone` and it does not fit; moves `cursor` to the id of
+/// the last event read. Each `ty` of the lane is one range on the store, and the scheduled lane's
+/// `run_at` is one more; the ranges are merged by id. Each event comes with its size: the row and
+/// its data. A row rannoch never writes, one that does not parse, is passed over with a log line.
+/// Whether the store read all it was asked, `false` when a read failed after the events read
+/// before it, and whether the read stopped at `budget` with more events after it.
 fn read(
     conn: &Connection,
     lane: &Lane,
-    (cursor, scheduled): (&mut String, &mut String),
+    cursor: &mut String,
     budget: usize,
     alone: bool,
 ) -> (Vec<(Row, usize)>, bool, bool) {
@@ -234,18 +231,14 @@ fn read(
         for ty in tys_of(conn, lane)? {
             selects.push((conn.prepare_cached(queries::LANE)?, Some(ty)));
         }
-        let (after, after_scheduled) = (cursor.clone(), scheduled.clone());
+        let after = cursor.clone();
         let mut ranges = Vec::new();
         for (select, ty) in &mut selects {
             let rows = match ty {
                 Some(ty) => select.query(params![after, *ty])?,
-                None => select.query(params![after_scheduled])?,
+                None => select.query(params![after])?,
             };
-            let mut range = Range {
-                rows,
-                scheduled: ty.is_none(),
-                at: None,
-            };
+            let mut range = Range { rows, at: None };
             range.advance()?;
             ranges.push(range);
         }
@@ -275,11 +268,7 @@ fn read(
                     lane.name
                 ),
             }
-            if range.scheduled {
-                scheduled.clone_from(&id);
-            } else {
-                cursor.clone_from(&id);
-            }
+            cursor.clone_from(&id);
             range.advance()?;
         }
         Ok(())
@@ -294,32 +283,14 @@ fn read(
     (out, read_all, stopped)
 }
 
-/// Where the lane's cursor over its `ty` ranges resumes: the greatest id among the lane's events
-/// at status 0 with no `run_at` that has a 1, found for each `ty` but `report` from its newest
-/// event down; the nil id when it has none. The scheduled lane's `run_at` range starts from the
-/// nil id.
-fn resume(conn: &Connection, lane: &Lane, report: Option<u16>) -> rusqlite::Result<String> {
-    let mut last = Uuid::nil().to_string();
-    for ty in tys_of(conn, lane)?.iter().filter(|ty| Some(**ty) != report) {
-        let mut select = conn.prepare_cached(queries::RESUME)?;
-        let found: Option<String> = select.query_row(params![ty], |r| r.get(0)).optional()?;
-        if let Some(id) = found {
-            last = last.max(id);
-        }
-    }
-    Ok(last)
-}
-
 /// A lane's dispatcher's state.
 struct Dispatcher<T, D> {
     lane: Lane,
     ctx: Context<T, D>,
     /// The lane's place on the context's board.
     place: usize,
-    /// The id of the last event the lane read from its `ty` ranges.
+    /// The id of the last event the lane read.
     cursor: String,
-    /// The id of the last event the scheduled lane read from its `run_at` range.
-    scheduled: String,
     /// The events read and not yet started, in id order, each with its size.
     held: std::collections::VecDeque<(Row, usize)>,
     /// The size of the events held and running.
@@ -348,16 +319,11 @@ pub(crate) async fn dispatch<T, D>(
     D: From<String> + Send + 'static,
 {
     let mut busy = ctx.waiting.subscribe();
-    let cursor = resume(&lock(&ctx.conn), &lane, ctx.settings.report).unwrap_or_else(|err| {
-        log::error!("lane {} could not resume its cursor: {err}", lane.name);
-        Uuid::nil().to_string()
-    });
     let mut lane = Dispatcher {
         lane,
         ctx,
         place,
-        cursor,
-        scheduled: Uuid::nil().to_string(),
+        cursor: Uuid::nil().to_string(),
         held: std::collections::VecDeque::new(),
         bytes: 0,
         running: JoinSet::new(),
@@ -422,23 +388,22 @@ where
         let (read, read_all, stopped) = read(
             &lock(&self.ctx.conn),
             &self.lane,
-            (&mut self.cursor, &mut self.scheduled),
+            &mut self.cursor,
             budget,
             alone,
         );
-        let at = self.cursor.clone().max(self.scheduled.clone());
         if !read.is_empty() {
             self.bytes += read.iter().map(|(_, size)| size).sum::<usize>();
             log::debug!(
                 "lane {} read {} events up to {}, holding {} bytes",
                 self.lane.name,
                 read.len(),
-                at,
+                self.cursor,
                 self.bytes
             );
         }
         let rows = read.iter().map(|(row, _)| row);
-        self.ctx.board.read(self.place, &at, rows);
+        self.ctx.board.read(self.place, &self.cursor, rows);
         for (row, size) in read {
             log::debug!("lane {} read {}", self.lane.name, row.id);
             // A report is answered as it is read, so it never waits behind a run.
@@ -545,7 +510,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Lane, read, resume};
+    use super::{Lane, read};
     use crate::queries;
     use rusqlite::{Connection, StatementStatus, params};
     use uuid::Uuid;
@@ -597,12 +562,6 @@ mod tests {
                 plan_of(&store, queries::SCHEDULED, params![nil]),
             ),
             (
-                queries::RESUME,
-                "_events_ty",
-                "ty=?",
-                plan_of(&store, queries::RESUME, params![1]),
-            ),
-            (
                 queries::NEXT_TY,
                 "_events_ty",
                 "ty>?",
@@ -633,8 +592,8 @@ mod tests {
     }
 
     /// Inserts `count` events of `ty` at status 0 (with a `run_at` when `scheduled`) whose ids are
-    /// numbered from `base`; with `done`, each has a 1 and a 2.
-    fn insert(store: &Connection, base: i64, count: i64, ty: u16, scheduled: bool, done: bool) {
+    /// numbered from `base`.
+    fn insert(store: &Connection, base: i64, count: i64, ty: u16, scheduled: bool) {
         if count == 0 {
             return;
         }
@@ -643,43 +602,15 @@ mod tests {
         } else {
             "NULL"
         };
-        let numbered =
-            "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < ?2 - 1)";
-        let named = |shift: &str| format!("printf('00000000-0000-7000-8000-%012x', ?1 + n{shift})");
         store
             .execute(
                 &format!(
-                    "{numbered} INSERT INTO _events (id, source, ty, data, run_at, status)
-                     SELECT {}, NULL, ?3, json_quote('x'), {run_at}, 0 FROM c",
-                    named("")
+                    "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < ?2 - 1)
+                     INSERT INTO _events (id, source, ty, data, run_at, status)
+                     SELECT printf('00000000-0000-7000-8000-%012x', ?1 + n), NULL, ?3,
+                     json_quote('x'), {run_at}, 0 FROM c"
                 ),
                 params![base, count, ty],
-            )
-            .unwrap();
-        for (status, shift) in [(1, " + ?2"), (2, " + ?2 + ?2")] {
-            if done {
-                store
-                    .execute(
-                        &format!(
-                            "{numbered} INSERT INTO _events (id, source, ty, data, run_at, status)
-                             SELECT {}, {}, ?3, json_quote('x'), NULL, {status} FROM c",
-                            named(shift),
-                            named("")
-                        ),
-                        params![base, count, ty],
-                    )
-                    .unwrap();
-            }
-        }
-    }
-
-    /// Inserts a status event about event `n`, of `ty`.
-    fn status(store: &Connection, n: i64, ty: u16, status: i64) {
-        store
-            .execute(
-                "INSERT INTO _events (id, source, ty, data, run_at, status)
-                 VALUES (?1, ?2, ?3, json_quote('x'), NULL, ?4)",
-                params![id(n + 0x1000), id(n), ty, status],
             )
             .unwrap();
     }
@@ -697,118 +628,50 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lanes_read_does_not_grow_with_other_events() {
         // The lane's own 100 events wait, at `ty` 1; what else the store holds differs.
-        let read = |others: i64, scheduled: i64, own_done: i64| {
+        let read = |others: i64, scheduled: i64| {
             let store = rannoch_core::forgr::empty_store();
-            insert(&store, 0x10_0000, own_done, 1, false, true);
-            insert(&store, 0x40_0000, 100, 1, false, false);
+            insert(&store, 0x40_0000, 100, 1, false);
             // One event of another lane's `ty` above the lane's, so the lane's range ends at the
             // same place in each store, whatever else the store holds.
-            insert(&store, 0x50_0000, 1, 9, false, false);
-            insert(&store, 0x20_0000, others, 2, false, false);
+            insert(&store, 0x50_0000, 1, 9, false);
+            insert(&store, 0x20_0000, others, 2, false);
             // The scheduled lane's events, of another `ty` and of the lane's own.
-            insert(&store, 0x30_0000, scheduled, 3, true, false);
-            insert(&store, 0x38_0000, scheduled, 1, true, false);
-            let cursor = resume(&store, &lane_of(vec![1]), None).unwrap();
-            steps(&store, queries::LANE, params![cursor, 1])
+            insert(&store, 0x30_0000, scheduled, 3, true);
+            insert(&store, 0x38_0000, scheduled, 1, true);
+            steps(&store, queries::LANE, params![Uuid::nil().to_string(), 1])
         };
-        let small = read(1_000, 0, 0);
+        let small = read(1_000, 0);
         println!("1,000 others: {small:?}");
         assert_eq!(small.1, 100);
-        for (others, scheduled, own_done) in [(100_000, 0, 0), (0, 100_000, 0), (0, 0, 100_000)] {
-            let big = read(others, scheduled, own_done);
-            println!("{others} others, {scheduled} scheduled, {own_done} own with a 2: {big:?}");
+        for (others, scheduled) in [(100_000, 0), (0, 100_000)] {
+            let big = read(others, scheduled);
+            println!("{others} others, {scheduled} scheduled: {big:?}");
             assert_eq!(big.1, small.1);
             assert_eq!(big.0, small.0, "{big:?}");
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_lane_resumes_from_its_last_read() {
+    async fn the_scheduled_lane_reads_its_listed_tys_and_its_run_at_events_in_id_order() {
+        // The scheduled lane lists `ty` 1; a scheduled event lies below its `ty` 1 events, and
+        // another lane's event above them.
         let store = rannoch_core::forgr::empty_store();
-        insert(&store, 0x10, 5, 1, false, true);
-        insert(&store, 0x20, 5, 2, false, false);
-        insert(&store, 0x30, 5, 2, false, true);
-        insert(&store, 0x40, 5, 1, false, false);
-        // `ty` 1's newest event with a 1 is the last of its first batch, `ty` 2's of its second.
-        assert_eq!(resume(&store, &lane_of(vec![1]), None).unwrap(), id(0x14));
-        assert_eq!(resume(&store, &lane_of(vec![2]), None).unwrap(), id(0x34));
-        assert_eq!(
-            resume(&store, &lane_of(vec![1, 2]), None).unwrap(),
-            id(0x34)
-        );
-        // A report's `ty` does not move it.
-        assert_eq!(
-            resume(&store, &lane_of(vec![1, 2]), Some(2)).unwrap(),
-            id(0x14)
-        );
-        assert_eq!(
-            resume(&store, &lane_of(vec![9]), None).unwrap(),
-            Uuid::nil().to_string()
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_minus_1_for_a_ty_not_the_apps_does_not_move_the_cursor_past_an_unstarted_event() {
-        // The default lane holds an event with no status, and above it an event of a `ty` that
-        // is not the app's, which has its -1.
-        let store = rannoch_core::forgr::empty_store();
-        insert(&store, 0x10, 1, 1, false, false);
-        insert(&store, 0x20, 1, 99, false, false);
-        status(&store, 0x20, 99, -1);
-        let default = Lane {
-            name: "default".to_owned(),
-            scheduled: false,
-            default: true,
-            tys: Vec::new(),
-            listed: Vec::new(),
-            limit: usize::MAX,
-            workers: 1,
-        };
-
-        // When the lane resumes and reads, it reads the first event
-        let mut cursor = resume(&store, &default, None).unwrap();
-        assert_eq!(cursor, Uuid::nil().to_string());
-        let mut scheduled = Uuid::nil().to_string();
-        let (read, read_all, _) = read(
-            &store,
-            &default,
-            (&mut cursor, &mut scheduled),
-            usize::MAX,
-            false,
-        );
-        let ids: Vec<String> = read.iter().map(|(row, _)| row.id.to_string()).collect();
-        assert!(read_all);
-        assert_eq!(ids, [id(0x10)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_scheduled_lane_reads_its_listed_tys_and_its_run_at_events_from_cursors_of_their_own()
-     {
-        // The scheduled lane lists `ty` 1. A scheduled event lies below `ty` 1's event with a 1.
-        let store = rannoch_core::forgr::empty_store();
-        insert(&store, 0x10, 1, 3, true, false);
-        insert(&store, 0x20, 1, 1, false, true);
-        insert(&store, 0x30, 1, 1, false, false);
+        insert(&store, 0x10, 1, 3, true);
+        insert(&store, 0x20, 2, 1, false);
+        insert(&store, 0x30, 1, 2, false);
         let lane = Lane {
             name: "scheduled".to_owned(),
             scheduled: true,
             ..lane_of(vec![1])
         };
 
-        let mut cursor = resume(&store, &lane, None).unwrap();
-        assert_eq!(cursor, id(0x20));
-        let mut scheduled = Uuid::nil().to_string();
-        let (read, _, _) = read(
-            &store,
-            &lane,
-            (&mut cursor, &mut scheduled),
-            usize::MAX,
-            false,
-        );
+        let mut cursor = Uuid::nil().to_string();
+        let (read, read_all, _) = read(&store, &lane, &mut cursor, usize::MAX, false);
 
-        // The lane reads the scheduled event below its resumed cursor, and the `ty` 1 event
-        // above it, in id order
+        // The lane reads the scheduled event and its `ty` 1 events, in id order
         let ids: Vec<String> = read.iter().map(|(row, _)| row.id.to_string()).collect();
-        assert_eq!(ids, [id(0x10), id(0x30)]);
+        assert!(read_all);
+        assert_eq!(ids, [id(0x10), id(0x20), id(0x21)]);
+        assert_eq!(cursor, id(0x21));
     }
 }
