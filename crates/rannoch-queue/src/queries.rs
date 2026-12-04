@@ -1,16 +1,26 @@
 //! This crate's SQL, checked by forgr against the app's schema.json.
 
-/// A lane's events at status 0 after the cursor `?1`, in id order, that no status event has as
-/// its source: with `?2` set, the scheduled lane's, every event with a `run_at`; and every event
-/// with no `run_at` whose `ty` is in the JSON array `?3`, or, with `?4` set, the default lane's,
-/// whose `ty` is not in the JSON array `?5`. Each row ends with its data's size in bytes.
+/// The events at status 0 of `ty` `?2`, with no `run_at`, after the cursor `?1`, in id order, that
+/// no status event has as its source: one `ty` of a lane other than the scheduled lane. Each row
+/// ends with its data's size in bytes.
 pub(crate) const LANE: &str = "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
-octet_length(e.data) FROM _events e WHERE e.id > ?1 AND e.status = 0
-AND CASE WHEN e.run_at IS NOT NULL THEN ?2
-ELSE e.ty IN (SELECT value FROM json_each(?3))
-OR (?4 AND e.ty NOT IN (SELECT value FROM json_each(?5))) END
+octet_length(e.data) FROM _events e WHERE e.status = 0 AND e.ty = ?2 AND e.id > ?1
+AND e.run_at IS NULL
 AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
 ORDER BY e.id";
+
+/// The scheduled lane's events: those at status 0 with a `run_at`, after the cursor `?1`, in id
+/// order, that no status event has as its source. Each row ends with its data's size in bytes.
+pub(crate) const SCHEDULED: &str = "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
+octet_length(e.data) FROM _events e INDEXED BY _events_scheduled
+WHERE e.status = 0 AND e.run_at IS NOT NULL AND e.id > ?1
+AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
+ORDER BY e.id";
+
+/// The smallest `ty` above `?1` of an event at status 0 with no `run_at`: one step through the `ty`s the store
+/// holds, one seek for each.
+pub(crate) const NEXT_TY: &str =
+    "SELECT ty FROM _events WHERE status = 0 AND run_at IS NULL AND ty > ?1 ORDER BY ty LIMIT 1";
 
 /// A -1 with the id `?1` about the event `?2`, of `ty` `?3`, whose data is `?4` as a JSON string.
 pub(crate) const BIN: &str = "INSERT INTO _events (id, source, ty, data, run_at, status)

@@ -1,6 +1,11 @@
 {
-  "version": 20261123000001,
+  "version": 20261203000001,
   "objects": [
+    {
+      "type": "index",
+      "name": "_events_scheduled",
+      "sql": "CREATE INDEX \"_events_scheduled\" ON \"_events\" (\"id\") WHERE status = 0 AND run_at IS NOT NULL"
+    },
     {
       "type": "index",
       "name": "_events_source",
@@ -8,8 +13,13 @@
     },
     {
       "type": "index",
-      "name": "_events_status",
-      "sql": "CREATE INDEX \"_events_status\" ON \"_events\" (\"status\")"
+      "name": "_events_status_id",
+      "sql": "CREATE INDEX \"_events_status_id\" ON \"_events\" (\"status\", \"id\")"
+    },
+    {
+      "type": "index",
+      "name": "_events_ty",
+      "sql": "CREATE INDEX \"_events_ty\" ON \"_events\" (\"status\", \"ty\", \"id\") WHERE run_at IS NULL"
     },
     {
       "type": "index",
