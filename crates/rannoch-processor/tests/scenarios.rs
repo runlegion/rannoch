@@ -2485,6 +2485,33 @@ async fn a_run_of_a_ty_no_flow_waits_on_reads_no_waits() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_waits_statement_is_not_prepared_again() {
+    // Given events of ty 83, which a flow waits for, two of them so the processor steps the
+    // waits statement more than once
+    let answers = [
+        (83, json!({ "ticket": "t1" })),
+        (83, json!({ "ticket": "t2" })),
+        (83, json!({ "ticket": "t3" })),
+    ];
+
+    // When they run
+    let run = traced_run("the_waits_statement_is_not_prepared_again", &answers)
+        .await
+        .unwrap();
+
+    // Then the processor stepped the waits statement for each, and never prepared it again
+    let waits: Vec<_> = run
+        .processor
+        .iter()
+        .filter(|(sql, _)| sql.contains("$wait"))
+        .collect();
+    assert!(waits.len() >= 2, "{:?}", run.processor);
+    for (sql, again) in waits {
+        assert_eq!(*again, 0, "prepared again: {sql}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn rannoch_processor_calls_no_real_time_function() {
     // Given rannoch-processor's code and tests
     let files = sources().unwrap();
@@ -2537,6 +2564,6 @@ async fn every_rannoch_processor_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 39 here and pay-app's main
-    assert_eq!(runs, 75);
+    // 17 in lib.rs, 15 in check.rs, 3 in doc.rs, 40 here and pay-app's main
+    assert_eq!(runs, 76);
 }

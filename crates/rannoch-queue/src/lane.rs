@@ -240,9 +240,9 @@ where
     }
 }
 
-/// Runs `group`, a lane's held events in id order: each is prepared, given its 1 and run as
-/// `Dispatcher::start` does for one event. An event whose chain the store could not read, and
-/// every event after it, is given back to be held again, so no event starts out of id order.
+/// Runs `group`, a lane's held events in id order: each is prepared, given its 1 as its run
+/// starts, and run, as the scheduled lane's one event is. An event whose chain the store could
+/// not read, and every event after it, are given back to be held again.
 fn run_group<T, D>(ctx: &Context<T, D>, name: &str, group: Vec<(Row, usize)>) -> Finished
 where
     T: TryFrom<u16> + Copy + PartialEq,
@@ -368,15 +368,13 @@ struct Dispatcher<T, D> {
     counted: usize,
     /// Whether the last read stopped at the lane's limit, so a finished run reads more.
     more: bool,
-    /// Whether a group's event could not be prepared: nothing starts until `first_wait` is up.
-    paused: bool,
 }
 
 /// Lane `lane`'s dispatcher. It reads when it starts and each time `wake` signals; while its last
 /// read stopped at the lane's limit it reads more as runs finish, the scheduled lane after each
 /// run, any other lane once what it holds is at most half the limit. The scheduled lane runs each
 /// event once its `run_at` comes and no other lane holds an event it has not started, one at a
-/// time; every other lane runs its events in id order, in groups of up to 256 to a worker. Each
+/// time; every other lane runs its events in id order, in groups of up to `GROUP` to a worker. Each
 /// event's 1 is sent as its run is started.
 /// Once `wake` closes it reads nothing more: the scheduled lane starts nothing more, every other
 /// lane starts what it holds, and it returns once its runs have finished.
@@ -400,20 +398,23 @@ pub(crate) async fn dispatch<T, D>(
         running: JoinSet::new(),
         counted: 0,
         more: false,
-        paused: false,
     };
     // A dispatcher reads when it starts, on each signal, and, while its last read stopped at the
     // limit, as its runs finish.
     let (mut open, mut wanted) = (true, true);
+    // Whether a group gave back an event it could not prepare: the pass after it starts nothing,
+    // and waits `first_wait` or any other signal for the next.
+    let mut gave_back = false;
     loop {
-        let mut again = lane.paused;
+        let mut again = std::mem::take(&mut gave_back);
+        let hold = again;
         if open && (wanted || (lane.more && lane.has_room())) {
             again |= lane.fill();
         }
         wanted = false;
         let now = rannoch_core::clock::now();
         // Once `wake` closes, the scheduled lane starts nothing more.
-        let (blocked, failed) = if (open || !lane.lane.scheduled) && !lane.paused {
+        let (blocked, failed) = if (open || !lane.lane.scheduled) && !hold {
             lane.start(now, &mut busy)
         } else {
             (false, false)
@@ -433,10 +434,9 @@ pub(crate) async fn dispatch<T, D>(
                 wanted = true;
             }
             Some(finished) = lane.running.join_next() => {
-                lane.finish(finished);
+                gave_back = lane.finish(finished);
             }
             () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
-                lane.paused = false;
                 wanted |= again;
             }
             _ = busy.changed(), if blocked => {}
@@ -491,24 +491,12 @@ where
 
     /// Starts what the lane's workers have room for, sending each event's 1 as it starts: the
     /// scheduled lane's due events one at a time, while no other lane holds an event it has not
-    /// started, and any other lane's events in id order, a group of up to `GROUP` to a worker.
+    /// started, and any other lane's events in id order, a group to a worker.
     /// Whether the scheduled lane waits on the other lanes, and whether an event's chain could
-    /// not be read, to be tried again after `first_wait`; a group's is told by `finish`.
+    /// not be read, to be tried again after `first_wait`.
     fn start(&mut self, now: DateTime<Utc>, busy: &mut watch::Receiver<usize>) -> (bool, bool) {
         if !self.lane.scheduled {
-            // Each worker runs a group of up to `GROUP` held events in id order.
-            self.count();
-            while self.running.len() < self.lane.workers && !self.held.is_empty() {
-                let group: Vec<(Row, usize)> =
-                    self.held.drain(..GROUP.min(self.held.len())).collect();
-                // The group's events stay counted in `waiting` until each starts, so they are
-                // no longer counted as held.
-                self.counted -= group.len();
-                let (ctx, name) = (self.ctx.clone(), self.lane.name.clone());
-                self.running
-                    .spawn_blocking(move || run_group(&ctx, &name, group));
-            }
-            return (false, false);
+            return self.start_groups();
         }
         // The scheduled lane starts one due event at a time.
         while self.running.len() < self.lane.workers {
@@ -552,9 +540,29 @@ where
         (false, false)
     }
 
+    /// Starts groups for the lane's free workers, which share what the lane holds: each group
+    /// takes up to `GROUP` held events, and, while more than one worker is free, no more than its
+    /// share. A group's task prepares and runs its events in id order.
+    fn start_groups(&mut self) -> (bool, bool) {
+        self.count();
+        while self.running.len() < self.lane.workers && !self.held.is_empty() {
+            let free = self.lane.workers - self.running.len();
+            let take = GROUP.min(self.held.len().div_ceil(free));
+            let group: Vec<(Row, usize)> = self.held.drain(..take).collect();
+            // The group's events stay counted in `waiting` until each starts, so they are no
+            // longer counted as held.
+            self.counted -= group.len();
+            let (ctx, name) = (self.ctx.clone(), self.lane.name.clone());
+            self.running
+                .spawn_blocking(move || run_group(&ctx, &name, group));
+        }
+        (false, false)
+    }
+
     /// Takes what a run or a group finished: its events' sizes are no longer held, and the
-    /// events it did not start are held again, in front, and tried again after `first_wait`.
-    fn finish(&mut self, finished: Result<Finished, tokio::task::JoinError>) {
+    /// events it did not start are held again, in front. Whether there were any, to be tried
+    /// again after `first_wait`.
+    fn finish(&mut self, finished: Result<Finished, tokio::task::JoinError>) -> bool {
         let finished = match finished {
             Ok(finished) => finished,
             // A panic outside a run, in the app's `Flows::flow`, is the dispatcher's.
@@ -562,13 +570,12 @@ where
             Err(_) => Finished::default(),
         };
         self.bytes -= finished.done.iter().map(|(_, size)| size).sum::<usize>();
-        if !finished.again.is_empty() {
-            self.counted += finished.again.len();
-            for event in finished.again.into_iter().rev() {
-                self.held.push_front(event);
-            }
-            self.paused = true;
+        let again = !finished.again.is_empty();
+        self.counted += finished.again.len();
+        for event in finished.again.into_iter().rev() {
+            self.held.push_front(event);
         }
+        again
     }
 
     /// Whether the lane may read more because a run finished: the scheduled lane always may; any

@@ -1,8 +1,7 @@
 //! NFR-RANNOCH-024: the events a second one lane runs, end to end.
 //!
-//! On demand, not in CI: `cargo bench -p rannoch-processor --bench lane`, as the inbox bench in
-//! rannoch-core runs. It sends 1,000,000 events of one `ty` from one producer through the real
-//! queue, once to the default lane and once to a lane that lists the `ty` and has four workers,
+//! On demand, not in CI: `cargo bench -p rannoch-core --bench lane`, as the inbox bench runs. It
+//! sends 1,000,000 events of one `ty` from one producer through the real queue, once to the default lane and once to a lane that lists the `ty` and has four workers,
 //! each running a one-step `store` flow, and prints events a second from the first send to the
 //! last event's 2 on disk. The lanes are the process's settings, so each run is a child process
 //! of this binary, started with `LANE_BENCH` set to its lane.

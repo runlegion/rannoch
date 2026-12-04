@@ -1289,3 +1289,111 @@ async fn the_scheduled_lane_starts_the_first_held_event_that_is_due() -> Result<
     assert_eq!(ones_in_order(&path)?, ["\"due\""]);
     app.stop().await
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_with_two_workers_has_two_events_in_their_runs_at_once() -> Result<()> {
+    const NAME: &str = "a_lane_with_two_workers_has_two_events_in_their_runs_at_once";
+    if !child(NAME, "[lane.items]\ntys = [30]\nworkers = 2\n")? {
+        return Ok(());
+    }
+    let gate = Arc::new(Gate::default());
+    let _opens = Opens(gate.clone());
+    let going = Arc::new(AtomicUsize::new(0));
+    let (g, n) = (gate.clone(), going.clone());
+    let flows = ByTy(HashMap::from([(
+        30,
+        flow(move |_| {
+            n.fetch_add(1, Ordering::SeqCst);
+            g.wait();
+        }),
+    )]));
+    let seed = |conn: &mut Connection| -> Result<()> {
+        for i in 0..2 {
+            _events::factory()
+                .id(clock::new_id().to_string())
+                .ty(30)
+                .data(format!("\"e{i}\""))
+                .status(0)
+                .insert(conn)?;
+        }
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+    let both = || going.load(Ordering::SeqCst) == 2;
+    let ok = until(Duration::from_secs(5), both).await;
+    let at_once = going.load(Ordering::SeqCst);
+    gate.open();
+    assert!(ok, "two workers ran {at_once} of two events at once");
+    app.stop().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving() -> Result<()>
+{
+    const NAME: &str =
+        "a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving";
+    if !child(NAME, "[lane.items]\ntys = [30]\n")? {
+        return Ok(());
+    }
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r = ran.clone();
+    let flows = ByTy(HashMap::from([(
+        30,
+        flow(move |_| {
+            r.fetch_add(1, Ordering::SeqCst);
+        }),
+    )]));
+    let (s, minus, e) = (clock::new_id(), clock::new_id(), clock::new_id());
+    let seed = move |conn: &mut Connection| -> Result<()> {
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)",
+            [s.to_string()],
+        )?;
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)",
+            [minus.to_string(), s.to_string()],
+        )?;
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, '\"e\"', NULL, 0)",
+            [e.to_string(), s.to_string()],
+        )?;
+        Ok(())
+    };
+    let app = App::start(NAME, flows, seed).await?;
+    app.signal.send(())?;
+    let failed = || {
+        lines()
+            .iter()
+            .any(|l| l.contains("could not read the chain"))
+    };
+    assert!(
+        until(Duration::from_secs(5), failed).await,
+        "no chain failure: {:?}",
+        lines()
+    );
+    // The store recovers: the chain can be read now.
+    let store = store_of(NAME);
+    ready(&store)?.execute(
+        "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
+        [s.to_string()],
+    )?;
+    // Steady wakes, one every 20 ms, for 5 s; first_wait is 100 ms.
+    let mut at = None;
+    for i in 0..250 {
+        app.signal.send(())?;
+        tokio::time::advance(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+        if ran.load(Ordering::SeqCst) > 0 {
+            at = Some(i);
+            break;
+        }
+    }
+    let quiet = until(Duration::from_secs(1), || ran.load(Ordering::SeqCst) > 0).await;
+    eprintln!("ran under steady wakes after tick {at:?}; ran once wakes stopped: {quiet}");
+    assert!(
+        at.is_some(),
+        "the event did not run in 5 s of steady wakes (ran after they stopped: {quiet})"
+    );
+    app.stop().await
+}

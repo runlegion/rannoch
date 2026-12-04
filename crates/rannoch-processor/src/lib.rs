@@ -489,9 +489,10 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
         }
         let docs: Arc<Vec<FlowDoc>> = Arc::new(serde_json::from_str(flows)?);
         // A run reads the waits for its `ty` only when a flow waits for it, so one statement is
-        // cached for each such `ty`, on top of the connection's others.
+        // cached for each such `ty`, on top of the 16 statements rusqlite's cache holds by
+        // default.
         let waited = Arc::new(wait_tys(&docs));
-        lock(&conn).set_prepared_statement_cache_capacity(16 + waited.len());
+        lock(&conn).set_prepared_statement_cache_capacity(RUSQLITE_CACHE + waited.len());
         let mut by_ty: HashMap<u16, Arc<Flow<T, D>>> = HashMap::new();
         let writes = Writes::default();
         for doc in docs.iter().cloned() {
@@ -592,6 +593,9 @@ impl<T, D> Flows<T, D> for Processor<T, D> {
 fn lock<X>(mutex: &Mutex<X>) -> std::sync::MutexGuard<'_, X> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// How many statements rusqlite caches on a connection by default.
+const RUSQLITE_CACHE: usize = 16;
 
 /// The SQL that reads the waits in `_events` waiting for `ty`, with the `ty` in its text as an
 /// integer, so that SQLite does not prepare the statement again on each bind: the partial index
