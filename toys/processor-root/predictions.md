@@ -26,3 +26,20 @@ Setup:
 | P7 | A unit that fails after inserting its rows leaves 0 rows. Its retry leaves exactly 44,730. | 0.85 |
 | P8 | Bad standing: 2 events (place, check), and nothing reserved or billed. | 0.9 |
 | P9 | `root.rs` has no `use crate::` line and fewer than 120 lines. | 0.75 |
+
+## Results (release build, same day)
+
+All ten predictions held. The full output is in results.txt.
+
+| # | Held | Measured |
+|---|---|---|
+| P1 | yes | 8 events, all 2, in the predicted order. Rows as predicted. On hand 88 and 7. |
+| P2 | yes | 6 events. Releases 2. On hand back to 100 and 10. |
+| P3 | yes | 2 failures, rolled back, so the third attempt was the only write: 2 reservations, on hand 88 and 7. The flow completed, 3 s later from backoff. |
+| P3b | yes | reserve ended -1 after 3 attempts, with 0 reservations and nothing after it. |
+| P4 | yes | due at +3d released both lines. paid at +4d wrote 1 refund, 0 payments and 0 shipments. |
+| P5 | yes | Dropped with paid and due still pending, reopened, and finished with P1's rows. |
+| P6 | yes | 44,730 rows in one event: 45.8 ms. 89,460 rows: 74.2 ms, 1.62 times as long. |
+| P7 | yes | 0 rows after the failure, 44,730 after the retry. |
+| P8 | yes | 2 events (place, check). Nothing reserved. |
+| P9 | yes | root.rs is 68 lines, with 0 `use crate::` lines. |

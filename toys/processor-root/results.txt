@@ -1,0 +1,26 @@
+P1 happy path
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 paid+60000ms=2, 100 ship+60000ms=2, 100 due+3d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 1, shipments 1, releases 0, refunds 0, _failures 0; on hand dornish-red 88, dragonglass 7
+P2 unpaid
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 due+3d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 0, shipments 0, releases 2, refunds 0, _failures 0; on hand dornish-red 100, dragonglass 10
+P3 reserve fails twice after writing
+  events: 100 place=2, 100 check=2, 100 reserve+3000ms=2, 100 bill+3000ms=2, 131 +3000ms=2, 100 paid+63000ms=2, 100 ship+63000ms=2, 100 due+3d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 1, shipments 1, releases 0, refunds 0, _failures 2; on hand dornish-red 88, dragonglass 7
+P3b reserve always fails
+  events: 100 place=2, 100 check=2, 100 reserve+3000ms=-1
+  rows:   orders 1, order_details 2, reservations 0, payments 0, shipments 0, releases 0, refunds 0, _failures 3; on hand dornish-red 100, dragonglass 10
+P4 pays at +4d
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 due+3d=2, 100 paid+4d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 0, shipments 0, releases 2, refunds 1, _failures 0; on hand dornish-red 100, dragonglass 10
+P5 restart after: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 paid+60000ms=0, 100 due+3d=0
+P5 reopened and run on
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 paid+60000ms=2, 100 ship+60000ms=2, 100 due+3d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 1, shipments 1, releases 0, refunds 0, _failures 0; on hand dornish-red 88, dragonglass 7
+P8 bad standing
+  events: 100 place=2, 100 check=2
+  rows:   orders 1, order_details 2, reservations 0, payments 0, shipments 0, releases 0, refunds 0, _failures 0; on hand dornish-red 100, dragonglass 10
+P6 facefx unit x1: 44730 rows in one event, 45.8 ms, status 104 =2
+P6 facefx unit x2: 89460 rows in one event, 74.2 ms, status 104 =2
+P7 unit fails after writing: 0 rows after the failure, 44730 after the retry; 104 +1000ms=2
+P9 root.rs: 68 lines, 0 `use crate::` lines
