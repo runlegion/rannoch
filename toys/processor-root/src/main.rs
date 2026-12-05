@@ -1,8 +1,12 @@
 //! Runs the predictions in ../predictions.md and prints what happened.
 
+mod cal;
 mod facefx;
+mod flows;
+mod kessel_unit;
 mod queue;
 mod root;
+mod round2;
 mod westwind;
 
 use queue::Queue;
@@ -52,6 +56,7 @@ fn fresh(name: &str, procs: HashMap<u16, Box<dyn Processor>>) -> Queue {
     let q = Queue::open(&path, procs).expect("open");
     q.conn.execute_batch(westwind::SCHEMA).expect("westwind schema");
     q.conn.execute_batch(facefx::SCHEMA).expect("facefx schema");
+    q.conn.execute_batch(flows::SCHEMA).expect("flows schema");
     q.conn
         .execute_batch(
             "INSERT INTO products VALUES ('dornish-red', 100), ('dragonglass', 10);
@@ -183,4 +188,7 @@ fn main() {
     let root = include_str!("root.rs");
     let crate_uses = root.lines().filter(|l| l.contains("use crate::")).count();
     println!("P9 root.rs: {} lines, {crate_uses} `use crate::` lines", root.lines().count());
+
+    println!("\n== round 2 ==");
+    round2::run();
 }

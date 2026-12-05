@@ -1,0 +1,4 @@
+P6 facefx unit x1: 44730 rows in one event, 28.3 ms, status 104 =2
+P6 facefx unit x2: 89460 rows in one event, 74.8 ms, status 104 =2
+F2 kessel unit, real read_facefx: 113.3 ms, kx_unit 1, kx_spice_node 8574, kx_spice_fact 35210, kx_spice_value 946, kx_spice_label 24; events 1x2; failures []
+F3 fan-out: 5002 events (5002x2), units done 5000, checks 1 (units 5000), last event ty 202, 1718 ms

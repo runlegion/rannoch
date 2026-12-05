@@ -1,0 +1,30 @@
+== round 2 ==
+F1 accept order (as P1)
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 paid+60000ms=2, 100 ship+60000ms=2, 100 due+3d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 1, shipments 1, releases 0, refunds 0, _failures 0; on hand dornish-red 88, dragonglass 7
+R  F1: knowledge unchanged after sending its root again
+F2 kessel unit, real read_facefx: 109.2 ms, kx_unit 1, kx_spice_node 8574, kx_spice_fact 35210, kx_spice_value 946, kx_spice_label 24; events 1x2; failures []
+F3 fan-out: 5002 events (5002x2), units done 5000, checks 1 (units 5000), last event ty 202, 43365 ms
+R  F3: knowledge unchanged after sending its root again
+F4 join: ship_ready events per order: pay-first 1, stock-first 1, same-instant 1; ship_ready rows 3
+R  F4: knowledge unchanged after sending its root again
+F5a bolton cancelled at +1d (outcome cancelled)
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 cancel+1d=2, 100 due+3d=2, 100 paid+4d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 0, shipments 0, releases 2, refunds 1, _failures 0; on hand dornish-red 100, dragonglass 10
+F5b stark cancelled at +1d after shipping (outcome too_late)
+  events: 100 place=2, 100 check=2, 100 reserve=2, 100 bill=2, 131 =2, 100 paid+60000ms=2, 100 ship+60000ms=2, 100 cancel+1d=2, 100 due+3d=2
+  rows:   orders 1, order_details 2, reservations 2, payments 1, shipments 1, releases 0, refunds 0, _failures 0; on hand dornish-red 88, dragonglass 7
+F6 webhook (defaults): status -1, failures 3, delivered at 0 s
+F6 webhook (8 attempts, 60 s doubling): status 2, failures 6, delivered at 3780 s
+F7 pipe: events 3000 (3000x2), parse 1000 classify 1000 index 1000, index rows 1000
+R  F7: knowledge unchanged after sending its root again
+F8 delivered 3 times: messages 1, notify events 1, notifications 1, events 4x2
+R  F8: knowledge unchanged after sending its root again
+F9 walk: visited 364, visit events 365, 365x2
+R  F9: knowledge unchanged after sending its root again
+F10 window: summaries [(0, 248), (1, 248), (2, 248), (3, 256)], total 1000
+F11 nightly: 9 reports: 2027-01-01 02:00:00.000, 2027-01-02 02:00:00.000, 2027-01-03 02:00:00.000, 2027-01-04 02:00:00.000, 2027-01-05 02:00:00.000, 2027-01-06 02:00:00.000, 2027-01-07 02:00:00.000, 2027-01-10 05:00:00.000, 2027-01-11 02:00:00.000
+F12 renewals A: 2027-02-28, 2027-03-31
+F12 renewals B: 2027-02-28, 2027-03-15, 2027-04-15
+F12 B's 03-31 renewal events: 1 (ran and did nothing), events 1x0 9x2
+P9 root.rs: 74 lines, 0 `use crate::` lines

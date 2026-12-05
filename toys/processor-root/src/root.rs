@@ -20,12 +20,18 @@ pub trait Processor {
 /// What the root gives every process call: the event's own transaction, and emit.
 pub struct Ctx<'a> {
     tx: &'a Transaction<'a>,
+    now: i64,
     emits: Vec<(u16, Value, i64)>,
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(tx: &'a Transaction<'a>) -> Self {
-        Self { tx, emits: Vec::new() }
+    pub fn new(tx: &'a Transaction<'a>, now: i64) -> Self {
+        Self { tx, now, emits: Vec::new() }
+    }
+
+    /// The queue's clock, in milliseconds, when this event runs.
+    pub fn now(&self) -> i64 {
+        self.now
     }
 
     /// The event's own transaction. Everything written here commits with the event's 2, or

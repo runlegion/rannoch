@@ -17,3 +17,5 @@ pub const INSERT_REFUND: &str = "INSERT INTO refunds (order_id, payment_id) VALU
 pub const INSERT_SHIPMENT: &str = "INSERT INTO shipments (order_id, shipper_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
 pub const RELEASE_ALL: &str = "INSERT INTO releases (order_id, product_id)
     SELECT order_id, product_id FROM reservations WHERE order_id = ?1 ON CONFLICT DO NOTHING";
+pub const SHIPPED: &str = "SELECT count(*) FROM shipments WHERE order_id = ?1";
+pub const INSERT_CANCEL: &str = "INSERT INTO cancellations (order_id, outcome) VALUES (?1, ?2) ON CONFLICT DO NOTHING";

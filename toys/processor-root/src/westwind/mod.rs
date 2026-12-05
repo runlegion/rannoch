@@ -87,6 +87,15 @@ impl Processor for AcceptOrder {
                     db.execute(q::RELEASE_ALL, [&order]).map_err(err)?;
                 }
             }
+            "cancel" => {
+                let shipped: i64 = db.query_row(q::SHIPPED, [&order], |r| r.get(0)).map_err(err)?;
+                if shipped > 0 {
+                    db.execute(q::INSERT_CANCEL, params![order, "too_late"]).map_err(err)?;
+                } else {
+                    db.execute(q::INSERT_CANCEL, params![order, "cancelled"]).map_err(err)?;
+                    db.execute(q::RELEASE_ALL, [&order]).map_err(err)?;
+                }
+            }
             other => return Err(format!("accept_order: no state {other:?}")),
         }
         Ok(())
@@ -124,4 +133,5 @@ CREATE TABLE releases (order_id TEXT, product_id TEXT, PRIMARY KEY (order_id, pr
 CREATE TABLE payments (order_id TEXT PRIMARY KEY, payment_id TEXT, amount INTEGER);
 CREATE TABLE refunds (order_id TEXT PRIMARY KEY, payment_id TEXT);
 CREATE TABLE shipments (order_id TEXT PRIMARY KEY, shipper_id TEXT);
+CREATE TABLE cancellations (order_id TEXT PRIMARY KEY, outcome TEXT);
 ";

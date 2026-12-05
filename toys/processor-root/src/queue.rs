@@ -11,12 +11,17 @@ pub const BACKOFF_MS: i64 = 1_000;
 pub struct Queue {
     pub conn: Connection,
     procs: HashMap<u16, Box<dyn Processor>>,
+    /// The system's retry settings per ty: attempts, then the first backoff in ms, doubling.
+    settings: HashMap<u16, (i64, i64)>,
     pub now: i64,
 }
 
 impl Queue {
     pub fn open(path: &str, procs: HashMap<u16, Box<dyn Processor>>) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
+        if std::env::var("TOY_WAL").is_ok() {
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS _events (id INTEGER PRIMARY KEY, ty INTEGER NOT NULL,
                data TEXT NOT NULL, run_at INTEGER NOT NULL, status INTEGER NOT NULL DEFAULT 0,
@@ -24,7 +29,12 @@ impl Queue {
              CREATE TABLE IF NOT EXISTS _failures (event INTEGER, attempt INTEGER, error TEXT);",
         )?;
         let now = conn.query_row("SELECT coalesce(max(run_at), 0) FROM _events WHERE status != 0", [], |r| r.get(0))?;
-        Ok(Self { conn, procs, now })
+        Ok(Self { conn, procs, settings: HashMap::new(), now })
+    }
+
+    /// The system's retry settings for `ty`; a flow never sets these.
+    pub fn retry(&mut self, ty: u16, attempts: i64, backoff_ms: i64) {
+        self.settings.insert(ty, (attempts, backoff_ms));
     }
 
     pub fn send(&self, ty: u16, data: &serde_json::Value, run_at: i64) -> rusqlite::Result<()> {
@@ -60,7 +70,7 @@ impl Queue {
             return Ok(());
         };
         let tx = self.conn.transaction()?;
-        let mut ctx = Ctx::new(&tx);
+        let mut ctx = Ctx::new(&tx, now);
         match p.process(event, &mut ctx) {
             Ok(()) => {
                 let emits = ctx.into_emits();
@@ -77,11 +87,12 @@ impl Queue {
                 drop(ctx);
                 drop(tx); // rolls back everything the processor wrote
                 let tried = attempts + 1;
+                let (most, backoff) = self.settings.get(&event.ty).copied().unwrap_or((ATTEMPTS, BACKOFF_MS));
                 self.conn.execute("INSERT INTO _failures VALUES (?1, ?2, ?3)", params![event.id, tried, e])?;
-                if tried >= ATTEMPTS {
+                if tried >= most {
                     self.conn.execute("UPDATE _events SET status = -1, attempts = ?2 WHERE id = ?1", params![event.id, tried])?;
                 } else {
-                    let at = now + BACKOFF_MS * (1 << attempts);
+                    let at = now + backoff * (1 << attempts);
                     self.conn.execute("UPDATE _events SET attempts = ?2, run_at = ?3 WHERE id = ?1", params![event.id, tried, at])?;
                 }
                 Ok(())
