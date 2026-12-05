@@ -1,0 +1,2 @@
+W6 cancel and paid together, 300 orders, 1 workers: shipped and released 0; shipped 0, released orders 300, refunds 300, too_late 0; ran 2250, conflicts 0, failures 0
+W6 cancel and paid together, 300 orders, 4 workers: shipped and released 0; shipped 0, released orders 300, refunds 300, too_late 0; ran 2249, conflicts 29, failures 0

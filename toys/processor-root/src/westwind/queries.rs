@@ -19,3 +19,19 @@ pub const RELEASE_ALL: &str = "INSERT INTO releases (order_id, product_id)
     SELECT order_id, product_id FROM reservations WHERE order_id = ?1 ON CONFLICT DO NOTHING";
 pub const SHIPPED: &str = "SELECT count(*) FROM shipments WHERE order_id = ?1";
 pub const INSERT_CANCEL: &str = "INSERT INTO cancellations (order_id, outcome) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+
+pub const QUERIES: &[(&str, &str)] = &[
+    ("INSERT_ORDER", INSERT_ORDER),
+    ("INSERT_DETAIL", INSERT_DETAIL),
+    ("STANDING", STANDING),
+    ("ON_HAND", ON_HAND),
+    ("RESERVE", RESERVE),
+    ("RELEASED", RELEASED),
+    ("PAID", PAID),
+    ("INSERT_PAYMENT", INSERT_PAYMENT),
+    ("INSERT_REFUND", INSERT_REFUND),
+    ("INSERT_SHIPMENT", INSERT_SHIPMENT),
+    ("RELEASE_ALL", RELEASE_ALL),
+    ("SHIPPED", SHIPPED),
+    ("INSERT_CANCEL", INSERT_CANCEL),
+];

@@ -2,7 +2,7 @@
 //! transaction, one prepared statement per table. The decode is stood in by deterministic rows of
 //! the live unit 4ed202b8's counts: 8,574 nodes, 35,210 facts, 946 values.
 
-mod queries;
+pub mod queries;
 
 use crate::root::{Ctx, Event, Processor};
 use rusqlite::params;

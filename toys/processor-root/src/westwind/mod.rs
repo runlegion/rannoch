@@ -1,6 +1,6 @@
 //! accept_order (ty 100): reads where the order's flow is, does that one thing, emits the next.
 
-mod queries;
+pub mod queries;
 
 use crate::root::{Ctx, Event, FlowState, Processor};
 use queries as q;
@@ -78,8 +78,14 @@ impl Processor for AcceptOrder {
                 }
             }
             "ship" => {
-                let shipper = if p["total"].as_i64().unwrap_or(0) < 1_000 { "ravens" } else { "longships" };
-                db.execute(q::INSERT_SHIPMENT, params![order, shipper]).map_err(err)?;
+                // A cancel can land between paid and ship: the store, not the payload, says so.
+                let released: i64 = db.query_row(q::RELEASED, [&order], |r| r.get(0)).map_err(err)?;
+                if released > 0 {
+                    db.execute(q::INSERT_REFUND, params![order, s(&p, "payment_id")]).map_err(err)?;
+                } else {
+                    let shipper = if p["total"].as_i64().unwrap_or(0) < 1_000 { "ravens" } else { "longships" };
+                    db.execute(q::INSERT_SHIPMENT, params![order, shipper]).map_err(err)?;
+                }
             }
             "due" => {
                 let paid: i64 = db.query_row(q::PAID, [&order], |r| r.get(0)).map_err(err)?;

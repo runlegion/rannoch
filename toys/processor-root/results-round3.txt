@@ -1,0 +1,16 @@
+W1 fan-out x20 on 4 workers: check events per run [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]; first run: units done 5000, not 2: 0, 3317 ms, ran 5002, conflicts 0, failures 0
+W2 500 joins on 4 workers: release events 500, most for one order 1, orders released 500; ran 1500, conflicts 0, failures 0
+W3 cpu-bound: 1 worker 4.21 s, 4 workers 1.28 s, speedup 3.28x; 4-worker ran 400, conflicts 0, failures 0; rows 40000
+W4 write-bound: 1 worker 3.00 s, 4 workers 2.71 s, speedup 1.11x; 4-worker ran 400, conflicts 0, failures 0; rows 4000000
+W6 cancel and paid together, 300 orders, 4 workers: shipped and released 150; shipped 150, released orders 300, refunds 150, too_late 0; ran 2250, conflicts 21, failures 0
+L1 lanes: 100 orders shipped at 77 ms, when 0 of 20 webhooks were done; all webhooks done at 40044 ms
+C1 crash: status while the child held it 1; rows after kill -9 0; reclaimed and done in 4.0 s; rows 100 (distinct 100); event status 2
+K1 good config: 4 processors in lanes ["orders", "timers", "webhooks"]
+K1 bad config: 4 errors at load:
+    entry 0 (ty 100, acept_order): no processor named "acept_order"
+    entry 2 (ty 400, deliver): missing field `url`
+    entry 3 (ty 900, nightly): invalid type: string "two", expected u8
+    entry 4 (ty 131, payment_side): ty 131 is already wired
+K2 queries: all 40 prepare against the schema
+K2 with a bad query: pick_shipper.SHIPPED_BY: no such column: shipper in SELECT shipper FROM shipments WHERE order_id = ?1 at offset 7
+P9 root.rs: 74 lines, 0 `use crate::` lines

@@ -13,7 +13,7 @@ pub struct Event {
 
 /// The one thing every processor is: it takes an event and succeeds or fails. An `Err` is the
 /// event's -1; the system retries it by its own settings.
-pub trait Processor {
+pub trait Processor: Send + Sync {
     fn process(&self, event: &Event, ctx: &mut Ctx<'_>) -> Result<(), String>;
 }
 

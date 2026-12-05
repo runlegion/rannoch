@@ -1,6 +1,9 @@
 //! Runs the predictions in ../predictions.md and prints what happened.
 
 mod cal;
+mod config;
+mod pool;
+mod round3;
 mod facefx;
 mod flows;
 mod kessel_unit;
@@ -13,7 +16,7 @@ use queue::Queue;
 use root::{Ctx, Event, FlowState, Processor};
 use rusqlite::Connection;
 use serde_json::json;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::collections::HashMap;
 use std::time::Instant;
 use westwind::{ACCEPT_ORDER, DAY, PAYMENT_REQUEST};
@@ -24,15 +27,14 @@ struct Flaky<P> {
     inner: P,
     state: &'static str,
     fails: u32,
-    seen: Cell<u32>,
+    seen: AtomicU32,
 }
 
 impl<P: Processor> Processor for Flaky<P> {
     fn process(&self, event: &Event, ctx: &mut Ctx<'_>) -> Result<(), String> {
         self.inner.process(event, ctx)?;
         if self.state.is_empty() || event.data.state() == self.state {
-            let n = self.seen.get();
-            self.seen.set(n + 1);
+            let n = self.seen.fetch_add(1, Ordering::SeqCst);
             if n < self.fails {
                 return Err(format!("injected failure {}", n + 1));
             }
@@ -42,7 +44,7 @@ impl<P: Processor> Processor for Flaky<P> {
 }
 
 fn flaky<P>(inner: P, state: &'static str, fails: u32) -> Flaky<P> {
-    Flaky { inner, state, fails, seen: Cell::new(0) }
+    Flaky { inner, state, fails, seen: AtomicU32::new(0) }
 }
 
 fn dir() -> String {
@@ -61,7 +63,7 @@ fn fresh(name: &str, procs: HashMap<u16, Box<dyn Processor>>) -> Queue {
         .execute_batch(
             "INSERT INTO products VALUES ('dornish-red', 100), ('dragonglass', 10);
              INSERT INTO customers VALUES ('stark', 'good', 60000), ('greyjoy', 'good', NULL),
-               ('bolton', 'good', 345600000), ('baratheon', 'bad', 60000);",
+               ('bolton', 'good', 345600000), ('baratheon', 'bad', 60000), ('fastpay', 'good', 0);",
         )
         .expect("seed");
     q
@@ -121,6 +123,15 @@ fn report(name: &str, q: &Queue) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("crash-child") {
+        round3::crash_child(&args[2]);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("round3") {
+        round3::run();
+        return;
+    }
     let far = 10 * DAY;
 
     let mut q = fresh("p1", westwind_procs(Box::new(westwind::AcceptOrder)));

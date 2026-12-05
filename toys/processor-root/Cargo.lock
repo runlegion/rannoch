@@ -401,6 +401,7 @@ dependencies = [
  "kessel-spice",
  "rannoch-processor",
  "rusqlite",
+ "serde",
  "serde_json",
 ]
 
