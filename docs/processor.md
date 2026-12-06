@@ -12,7 +12,7 @@ A processor does one thing to one event. It implements rannoch-processor's root 
         ctx.emit(next)              next events
         ctx.emit_after(next, ms)    next events for later
      -> Ok:  its writes, its nexts and the event's 2 commit together
-     -> -1:  nothing is written; the system handles it by its settings
+     -> -1:  nothing is written; it goes to the dead letter queue
 ```
 
 ## The root
@@ -35,7 +35,7 @@ Each `processor-*` crate keeps the SQL its processors run in one `queries.rs`. E
 
 ## Failure
 
-A processor that fails returns -1, and the system handles it by its settings. Neither the processor nor the flow names a retry. An event that ends with an error is a 2 whose data is the error message, and it is done. See [queue.md](queue.md).
+A processor that fails returns -1, and the -1 goes to the dead letter queue, which retries it by the system's settings. Neither the processor nor the flow names a retry. An event that ends with an error is a 2 whose data is the error message, and it is done. See [queue.md](queue.md).
 
 ## Processor crates
 
