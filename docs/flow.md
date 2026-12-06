@@ -10,7 +10,7 @@ A flow is a walk. Each event is one step of it, and its payload says where the w
      |                 reads the store: what has happened since
      |                 does its one thing
      v
-  its 2, carrying its rows and its next event (state = check)
+  its writes, its next event (state = check) and its 2, committed together
      |
      v
   event (ty, payload: state = check) --> processor for ty --> ...
@@ -30,7 +30,7 @@ Every feature is an emit and a read of the store. No processor runs another proc
 | reply | Another flow answers by emitting an event at this flow's state, for example `paid`. |
 | enter mid-walk | An event arrives at a state the walk is in, for example `cancel`. |
 | schedule | The processor emits itself for the next run time, computed from now, so it never drifts and runs once after downtime. |
-| error | A failure is retried by the system. When the retries are spent, the -1 reaches the flow's processor as one more state. |
+| error | A processor returns -1 and the system handles it. An event that ends with an error is a 2 whose data is the error message, and it is done. |
 
 ## The rule for acting
 
