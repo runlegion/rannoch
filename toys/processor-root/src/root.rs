@@ -15,6 +15,11 @@ pub struct Event {
 /// event's -1; the system retries it by its own settings.
 pub trait Processor: Send + Sync {
     fn process(&self, event: &Event, ctx: &mut Ctx<'_>) -> Result<(), String>;
+
+    /// The named outlets this processor may put events on; the wiring maps each to an event type.
+    fn outlets(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// What the root gives every process call: the event's own transaction, and emit.
@@ -22,11 +27,12 @@ pub struct Ctx<'a> {
     tx: &'a Transaction<'a>,
     now: i64,
     emits: Vec<(u16, Value, i64)>,
+    outs: Vec<(String, Value, i64)>,
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(tx: &'a Transaction<'a>, now: i64) -> Self {
-        Self { tx, now, emits: Vec::new() }
+        Self { tx, now, emits: Vec::new(), outs: Vec::new() }
     }
 
     /// The queue's clock, in milliseconds, when this event runs.
@@ -50,8 +56,23 @@ impl<'a> Ctx<'a> {
         self.emits.push((ty, data, delay_ms));
     }
 
+    /// An event put on the named outlet, sent with this event's 2 to the type the wiring maps it to.
+    pub fn out(&mut self, outlet: &str, data: Value) {
+        self.outs.push((outlet.to_owned(), data, 0));
+    }
+
+    /// As `out`, due `delay_ms` later.
+    pub fn out_after(&mut self, outlet: &str, data: Value, delay_ms: i64) {
+        self.outs.push((outlet.to_owned(), data, delay_ms));
+    }
+
     pub fn into_emits(self) -> Vec<(u16, Value, i64)> {
         self.emits
+    }
+
+    /// The events emitted by type, and the events put on outlets.
+    pub fn split(self) -> (Vec<(u16, Value, i64)>, Vec<(String, Value, i64)>) {
+        (self.emits, self.outs)
     }
 }
 

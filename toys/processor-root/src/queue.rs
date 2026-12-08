@@ -14,6 +14,8 @@ pub struct Queue {
     /// The system's retry settings per ty: attempts, then the first backoff in ms, doubling.
     settings: HashMap<u16, (i64, i64)>,
     pub now: i64,
+    /// For each event type, where each outlet of its step leads (round 6). None: no outlets.
+    pub wiring: Option<HashMap<u16, HashMap<String, u16>>>,
 }
 
 impl Queue {
@@ -29,7 +31,7 @@ impl Queue {
              CREATE TABLE IF NOT EXISTS _failures (event INTEGER, attempt INTEGER, error TEXT);",
         )?;
         let now = conn.query_row("SELECT coalesce(max(run_at), 0) FROM _events WHERE status != 0", [], |r| r.get(0))?;
-        Ok(Self { conn, procs, settings: HashMap::new(), now })
+        Ok(Self { conn, procs, settings: HashMap::new(), now, wiring: None })
     }
 
     /// The system's retry settings for `ty`; a flow never sets these.
@@ -71,9 +73,17 @@ impl Queue {
         };
         let tx = self.conn.transaction()?;
         let mut ctx = Ctx::new(&tx, now);
-        match p.process(event, &mut ctx) {
-            Ok(()) => {
-                let emits = ctx.into_emits();
+        let wiring = self.wiring.as_ref().and_then(|w| w.get(&event.ty));
+        let done = p.process(event, &mut ctx).and_then(|()| {
+            let (mut emits, outs) = ctx.split();
+            for (outlet, data, delay) in outs {
+                let ty = wiring.and_then(|w| w.get(&outlet)).ok_or_else(|| format!("outlet {outlet} is not wired"))?;
+                emits.push((*ty, data, delay));
+            }
+            Ok(emits)
+        });
+        match done {
+            Ok(emits) => {
                 {
                     let mut send = tx.prepare_cached("INSERT INTO _events (ty, data, run_at, source) VALUES (?1, ?2, ?3, ?4)")?;
                     for (ty, data, delay) in emits {
@@ -84,7 +94,6 @@ impl Queue {
                 tx.commit()
             }
             Err(e) => {
-                drop(ctx);
                 drop(tx); // rolls back everything the processor wrote
                 let tried = attempts + 1;
                 let (most, backoff) = self.settings.get(&event.ty).copied().unwrap_or((ATTEMPTS, BACKOFF_MS));

@@ -5,6 +5,7 @@ mod config;
 mod pool;
 mod round3;
 mod round5;
+mod round6;
 mod facefx;
 mod flows;
 mod kessel_unit;
@@ -127,6 +128,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("crash-child") {
         round3::crash_child(&args[2]);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("round6") {
+        round6::run();
         return;
     }
     if args.get(1).map(String::as_str) == Some("round5") {

@@ -1,0 +1,8 @@
+O1 wired flow: good order ran [100, 101, 103], other ran [100, 102]; status 2: 5, -1: 0; shipments 1, notices 1
+O2 bad wiring: refused at load with 5 errors:
+    ty 100 (accept): outlet refused is not wired
+    ty 100 (accept): outlet lost is wired but accept has no such outlet
+    ty 101 (take_payment): outlet paid goes to ty 199, which no step takes
+    ty 101 is wired twice
+    ty 103: no step named shipp
+O3 undeclared outlet: status -1, attempts 3, rows kept 0, events emitted 0; failures ["outlet sideways is not wired", "outlet sideways is not wired", "outlet sideways is not wired"]
