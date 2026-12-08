@@ -38,7 +38,7 @@ Each pattern is a processor's emit plus a read of the store, in the event's tran
 | Gather | Each arrival records itself; the one that finds the count complete emits once. The count is data, sent by whoever knows it. | round 2, F3; round 3, W1: emitted exactly once in 20 runs on 4 workers |
 | Join | Two facts arrive in either order; whichever finds the other already stored acts. | round 2, F4; round 3, W2: 500 joins, each released once |
 | Guard | A step that acts on the world (ships, charges, sends) first reads the store for what has happened since. | round 2, F5; round 3, W6: without the read, a cancel between `paid` and `ship` still shipped |
-| Latest per key | A step reads `_events` for a newer event on its key still waiting; if one exists, it ends. | round 5, L1: 50 events, 5 runs, each with the newest value |
+| Latest per key | A step reads `_events` ([queue.md](queue.md), what an app may read) for a newer event on its key still waiting; if one exists, it ends. | round 5, L1: 50 events, 5 runs, each with the newest value |
 | Settle, debounce | Each change emits a check with a later `run_at`; the check that finds a newer change ends. | round 5, T1: 12 changes, 1 deploy, 10 minutes after the last |
 | Deadline, timeout | The step emits a check with a later `run_at`; when it fires, it reads whether the thing happened. | round 1, P2 and P4; round 5, D1: the delivered dispatch ended, the other expired at 12 h |
 | Schedule | The processor emits itself for the next run time, computed from now, so it never drifts and runs once after downtime. | round 2, F11 |

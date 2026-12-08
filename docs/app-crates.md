@@ -30,7 +30,7 @@ Each step's options are a typed struct, parsed at load; a bad option fails the l
 
 ### Its clock
 
-A step that reads the time or makes an id does it through `rannoch_core::clock`: `now()`, `elapsed()` and `new_id()`, all on tokio's time. A test that freezes tokio's clock, with `#[tokio::test(start_paused = true)]`, freezes the step's time and ids too.
+A step reads the time with `Ctx::now` and nothing else, so it has one clock. The queue sets `Ctx::now` from `rannoch_core::clock`, on tokio's time, and a step makes an id with `rannoch_core::clock::new_id()`. A test that freezes tokio's clock, with `#[tokio::test(start_paused = true)]`, freezes the step's time and ids too.
 
 ### rannoch's stock steps
 
