@@ -399,7 +399,10 @@ version = "0.0.0"
 dependencies = [
  "kessel-proc",
  "kessel-spice",
+ "rannoch-core",
+ "rannoch-graph",
  "rannoch-processor",
+ "rannoch-store",
  "rusqlite",
  "serde",
  "serde_json",
@@ -460,6 +463,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rannoch-graph"
+version = "0.3.1"
+source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+dependencies = [
+ "rannoch-core",
+ "rannoch-events",
+ "rannoch-processor",
+ "rannoch-settings",
+ "rannoch-store",
+ "rusqlite",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "rannoch-processor"
 version = "0.3.1"
 source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
@@ -498,6 +516,20 @@ source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb7
 dependencies = [
  "config",
  "serde",
+]
+
+[[package]]
+name = "rannoch-store"
+version = "0.3.1"
+source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+dependencies = [
+ "log",
+ "migratr",
+ "rannoch-core",
+ "rannoch-settings",
+ "rusqlite",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

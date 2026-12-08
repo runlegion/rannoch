@@ -15,3 +15,7 @@ serde = { version = "1", features = ["derive"] }
 kessel-proc = { path = "/home/sean/projects/huttspawn/kessel/crates/kessel-proc" }
 kessel-spice = { path = "/home/sean/projects/huttspawn/kessel/crates/kessel-spice" }
 rannoch-processor = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+# Round 5 only: rannoch-graph's steps over the toy's file.
+rannoch-graph = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+rannoch-store = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+rannoch-core = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }

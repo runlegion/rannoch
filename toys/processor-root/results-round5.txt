@@ -1,0 +1,15 @@
+L1 latest per key: ran 50; syncs written 5, with v 9: 5; ended with no write 45; status 2: 50, -1: 0
+T1 settle: deploys 1 at minute(s) [21]; checks run 12, ended stale 11
+D1 deadline: expired [("B", 12)] (id, hour); expiry events ended 2: 1
+G1 load: sent 1196, status 2: 1196, -1: 0
+G1 rows: customer 40, employee 9, shipper 3, supplier 8, category 8, product 20, price 20, ord 320, placed 320, took 320, shipped_by 320, contains 788, in_category 20, supplied_by 20, reports_to 8
+G2 price: old 6, new 12; as_of 2025-08-15 Ok(Number(6.0)), 2025-09-15 Ok(Number(12.0)); why (id, ty) Ok([(1199, 531), (1197, 533)]) (price.set 531, raised 533); bins after changes 0
+G2 lines of the raised product whose unit_price is the price as of their order: 35 of 52; lines dated after the raise: 16
+G3 walk as of 2025-08-31: 24 nodes; old supplier true, new supplier false
+G3 walk as of 2025-09-02: 24 nodes; old supplier false, new supplier true
+G4 chain: manager at hop Some(1), their manager at hop Some(2); reached 2
+R1 replay: resent 1196; tables whose count changed []; why before Ok([(17, 530)]), after Ok([(17, 530)])
+R2 rebuilt queue: resent 1196; tables whose count changed []; why now Ok([])
+R3 no event column: Ok([])
+R3 an as_of whose time column is misspelt: Ok(Null)
+R3 a walk whose weight column is misspelt: Err("walk: no such column: s.wieght in SELECT CAST(e.\"dst\" AS TEXT) FROM \"supplied_by\" e WHERE e.\"src\" = ?1 AND (SELECT total(s.\"wieght\") FROM \"supplied_by\" s\n                WHERE s.\"src\" = e.\"src\" AND s.\"dst\" = e.\"dst\") <> 0 at offset 87"); spelt right: Ok(1)

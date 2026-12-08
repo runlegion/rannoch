@@ -25,7 +25,7 @@ impl Queue {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS _events (id INTEGER PRIMARY KEY, ty INTEGER NOT NULL,
                data TEXT NOT NULL, run_at INTEGER NOT NULL, status INTEGER NOT NULL DEFAULT 0,
-               attempts INTEGER NOT NULL DEFAULT 0);
+               attempts INTEGER NOT NULL DEFAULT 0, source INTEGER);
              CREATE TABLE IF NOT EXISTS _failures (event INTEGER, attempt INTEGER, error TEXT);",
         )?;
         let now = conn.query_row("SELECT coalesce(max(run_at), 0) FROM _events WHERE status != 0", [], |r| r.get(0))?;
@@ -75,9 +75,9 @@ impl Queue {
             Ok(()) => {
                 let emits = ctx.into_emits();
                 {
-                    let mut send = tx.prepare_cached("INSERT INTO _events (ty, data, run_at) VALUES (?1, ?2, ?3)")?;
+                    let mut send = tx.prepare_cached("INSERT INTO _events (ty, data, run_at, source) VALUES (?1, ?2, ?3, ?4)")?;
                     for (ty, data, delay) in emits {
-                        send.execute(params![ty, data.to_string(), now + delay])?;
+                        send.execute(params![ty, data.to_string(), now + delay, event.id])?;
                     }
                 }
                 tx.execute("UPDATE _events SET status = 2 WHERE id = ?1", [event.id])?;
