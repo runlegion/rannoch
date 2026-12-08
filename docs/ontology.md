@@ -56,7 +56,42 @@ Westwind is Northwind's shape: customers, orders, order details, products, categ
 | `products.supplier_id` | link `supplied_by` |
 | `employees.reports_to` | link `reports_to`, employee to employee |
 
-A producer reads each relational row and sends it as one event; one processor turns it into rows in that event's transaction. An order line reads its order's date from the store, so the line is true from the day the order was placed. Westwind's 1,196 rows became 40 customers, 9 employees, 3 shippers, 8 suppliers, 8 categories, 20 products, 20 prices and 320 orders, with 1,796 link rows.
+A producer reads each relational row and sends it as one event; one processor turns it into rows in that event's transaction. An order line reads its order's date from the store, so the line is true from the day the order was placed.
+
+```rust
+// Part of the ingest step (toys/processor-root, src/round5.rs): one relational row in, its facts
+// and links out. `x` is the event's id, written into every row as its `event`.
+"orders" => {
+    let on = date_ms(s(r, "order_date"));
+    run(q::INSERT_ORD, &[&id, &on, &x])?;
+    link(ctx, "placed", s(r, "customer_id"), id, on, 1, x)?;
+    link(ctx, "took", s(r, "employee_id"), id, on, 1, x)?;
+    link(ctx, "shipped_by", id, s(r, "shipper_id"), on, 1, x)?;
+}
+"order_details" => {
+    // A read of the store: the line is true from its order's date.
+    let order = s(r, "order_id");
+    let on: Option<i64> = db.query_row(q::ORDER_DATE, [order], |row| row.get(0)).map_err(e)?;
+    let on = on.ok_or_else(|| format!("order {order} is not recorded yet"))?;
+    run(q::INSERT_CONTAINS, &[&order, &s(r, "product_id"), &on, &r["quantity"].as_i64(),
+        &r["unit_price"].as_f64(), &r["discount"].as_f64(), &x])?;
+}
+```
+
+```sql
+-- queries.rs, for the step above
+INSERT_ORD:      INSERT INTO ord VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING
+ORDER_DATE:      SELECT min(at) FROM ord WHERE id = ?1
+INSERT_CONTAINS: INSERT INTO contains VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING
+LINK:            INSERT INTO <link> (src, dst, at, weight, event) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING
+```
+
+Ending a link, from the `supplier.set` step: read which supplier the link is with now, then write a -1 row against it and a +1 row for the new one, both at the change's time.
+
+```sql
+CURRENT_SUPPLIER: SELECT dst FROM supplied_by WHERE src = ?1 AND at <= ?2
+                  GROUP BY dst HAVING sum(weight) != 0
+``` Westwind's 1,196 rows became 40 customers, 9 employees, 3 shippers, 8 suppliers, 8 categories, 20 products, 20 prices and 320 orders, with 1,796 link rows.
 
 Then the world changes, as two events:
 

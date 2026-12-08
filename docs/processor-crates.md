@@ -46,6 +46,21 @@ Each pattern is a processor's emit plus a read of the store, in the event's tran
 | Again | An outlet back to the step's own event type: a new event, not a retry. | none needed |
 | A cascade in one commit | One step walks what depends on the change, in order, and writes every result in its transaction. | none needed |
 
+The guard, from Westwind's order flow (round 1; round 3, W6). A cancel can land between `paid` and `ship`; the payload cannot know, so `ship` reads the store first:
+
+```rust
+"ship" => {
+    let released: i64 = db.query_row(q::RELEASED, [&order], |r| r.get(0)).map_err(err)?;
+    if released > 0 {
+        db.execute(q::INSERT_REFUND, params![order, s(&p, "payment_id")]).map_err(err)?;
+    } else {
+        db.execute(q::INSERT_SHIPMENT, params![order, shipper]).map_err(err)?;
+    }
+}
+```
+
+Without that read, 150 of 300 orders that were paid and cancelled at the same instant shipped after their stock was released. With it, none did.
+
 Latest per key, from round 5:
 
 ```rust
