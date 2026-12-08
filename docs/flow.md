@@ -27,11 +27,12 @@ A flow is how an app's events move through its steps. Its document is wiring: ea
 | | | late | payment check, later |
 
 - One event type goes to one step.
-- Every outlet a step names is wired to an event type. The wiring is checked at load: an outlet with no event type, or an event type with no step, fails the load, which lists every error.
+- A step declares its outlets and puts each event on one by name (`ctx.out("accepted", payload)`); the wiring decides which event type it becomes.
+- The wiring is checked at load, and the load lists every error: a declared outlet that is not wired, a wired outlet the step does not declare, an outlet to an event type no step takes, an event type wired twice, and a step that does not exist. An event put on an outlet the step never declared fails, and nothing it wrote is kept.
 - A step that emits nothing ends that line of the flow.
 - A step may emit many events on one outlet: an archive's units, one per unit.
 
-The document's file format is not settled here.
+Proven on rannoch branch `toys/processor-root`, round 6, which wires its steps from a JSON list of `{"on": ty, "step": name, "out": {outlet: ty}}`; the document's file format is not settled here.
 
 ## The rules
 

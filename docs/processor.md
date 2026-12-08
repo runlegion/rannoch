@@ -9,8 +9,8 @@ A processor does one thing to one event. It implements rannoch-processor's root 
      3. do its one thing
      4. ctx.store()                 the event's own transaction: writes through
                                     its crate's queries.rs
-        ctx.emit(next)              next events
-        ctx.emit_after(next, ms)    next events for later
+        ctx.out(outlet, next)       next events, on a named outlet
+        ctx.out_after(outlet, next, ms)   next events for later
      -> Ok:  its writes, its nexts and the event's 2 commit together
      -> -1:  nothing is written; it goes to the dead letter queue
 ```
@@ -20,14 +20,15 @@ A processor does one thing to one event. It implements rannoch-processor's root 
 The root trait knows nothing about what processors do. It gives every processor the same things:
 
 - `Processor::process(&Event, &mut Ctx) -> Result<(), String>`
-- `Ctx::store`, `Ctx::emit`, `Ctx::emit_after` and `Ctx::now`
+- `Processor::outlets`, the named outlets it may put events on
+- `Ctx::store`, `Ctx::out`, `Ctx::out_after` and `Ctx::now`
 - `FlowState`, to read a payload's state and give the payload at another state
 
 The root imports no processor crate.
 
 ## Store and emit
 
-`store` is the event's own transaction. A processor writes through it, and its writes, its next events and the event's 2 commit together. A processor that returns -1 writes none of them.
+`store` is the event's own transaction. A processor writes through it, and its writes, its next events and the event's 2 commit together. A processor puts each next event on one of its outlets, and the wiring ([flow.md](flow.md)) sends it to an event type. A processor that returns -1 writes none of them.
 
 ## Queries and options
 

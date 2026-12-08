@@ -5,7 +5,7 @@ A `processor-*` crate holds an app's processors: each takes one event, does one 
 ## The rules rannoch keeps
 
 1. An event type goes to one step.
-2. A step's named outlets go to event types. The wiring is checked at load: a step cannot emit to an outlet the wiring does not map.
+2. A step's named outlets go to event types. The wiring is checked at load: a step cannot emit to an outlet the wiring does not map (round 6).
 3. One event runs one step. Its writes, its emitted events and its 2 commit together, in the event's own transaction; a failure rolls all three back.
 4. The payload says where the flow is.
 5. A delay is a `run_at`.
@@ -117,4 +117,4 @@ Each of these asks the queue to be something else. The right form is on the righ
 | Running to empty and stopping | A queue runs for the life of the app. Waiting events cost nothing. |
 | Several steps sharing values inside one event | One step, as large as the work, or two steps with the value in the payload. |
 
-Proof: rannoch branch `toys/processor-root`, rounds 1 to 3 and 5. The toy's processors emit by event type; with the wiring, they emit by outlet name. Requirements: FR-RANNOCH-119, FR-RANNOCH-124. Design: RESEARCH 01a248a0-425c (the flow walk).
+Proof: rannoch branch `toys/processor-root`, rounds 1 to 3, 5 and 6. Rounds 1 to 5 emit by event type, and round 6 by outlet; the patterns are the same either way. Requirements: FR-RANNOCH-119, FR-RANNOCH-124. Design: RESEARCH 01a248a0-425c (the flow walk).
