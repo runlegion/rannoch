@@ -31,7 +31,7 @@ Rounds 5 and 6, rerun on the changed root and queue, give the same results as be
 
 ## Results (results-round7.txt)
 
-Run on puck (macOS, release build, `--no-default-features`: kessel's crates for F2 are on rzr only).
+Run on puck (macOS, release build). Cargo resolves path dependencies even when they are optional, and kessel's crates for F2 are on rzr only, so on puck the `kessel-proc` and `kessel-spice` lines were deleted from an uncommitted copy of Cargo.toml (and `default` emptied) before building; the committed Cargo.toml and Cargo.lock are unchanged from that. The default build on rzr, with F2's new `#[cfg(feature = "kessel")]` gating in main.rs and round2.rs, has not run since; the 5aaa98b commit message's claim that the toy now builds where kessel's crates are not on disk is wrong.
 
 | # | Held? | What happened |
 |---|---|---|
