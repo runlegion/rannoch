@@ -22,14 +22,14 @@ What the tables are, what a row carries and how it is keyed are the app's choice
 - **A thing** is a row of its kind's table, keyed by its id and the time it is true from.
 - **A fact that changes** gets its own table, so its history is rows. A product's name stays on `product`; its price, which changes, is `price`.
 - **A link** is the rows of one link table with one `src` and one `dst`. Facts that belong to the link go on its rows: an order line is `contains`, from an order to a product, with its quantity, unit price and discount.
-- **Every row carries** `at`, the time it is true from (valid time, in ms), and `event`, the id of the event that wrote it (its recorded time, since ids are UUIDv7). Westwind carries both because its reads use `as_of` and `why`; an app that asks neither question carries neither.
+- **Every row carries** `at`, the time it is true from (valid time, in ms); `event`, the id of the event that wrote it (its recorded time, since ids are UUIDv7); and `source`, that event's source. Westwind carries all three because its reads use `as_of` and `why`; an app that asks neither question carries none of them.
 
 ## Westwind's choices
 
 1. **Rows are only added.** A changed fact is a new row at its own time. `as_of` reads the newest row at or before a time.
 2. **A link ends with a row, not a delete.** Write a row with weight -1 against the +1 that started it; a walk follows a link only while its weights do not sum to zero. Use whole numbers, 1 and -1, so the sum is exactly zero.
 3. **The key is the thing and its time, never the event.** A repeat of the same fact writes nothing (`ON CONFLICT DO NOTHING`), so replaying events changes nothing. The `event` column keeps the first writer.
-4. **Every row names its event,** so `why` can walk from any fact back to the event that wrote it, and on through each event's source.
+4. **Every row names its event and that event's source,** so `why` reads from any fact back to the event that wrote it and the event that caused that one, from Westwind's own tables. The step takes both from its own event. The chain goes further only through events whose step wrote a row: `price.raised` writes none, so a price's chain ends there.
 5. **Times come from the event, never the clock.** The valid time is in the payload; the recorded time is the event's id. A replay then writes the same rows.
 
 What round 5 showed for choices 3 and 4:
@@ -42,7 +42,7 @@ What round 5 showed for choices 3 and 4:
 
 Round 5's event ids were integers, and `why` and `as_of` by recorded time ran on a copy of its file with the ids as zero-padded text. A UUIDv7 id as the recorded time is the design; no toy has run it.
 
-A lane with trim on (rannoch-events-trim) removes events the same way, so `why` on a row its events wrote answers nothing.
+A lane with trim on (rannoch-events-trim) removes events the same way, so `why` as built answers nothing for a row whose events were trimmed. That is why `why` now reads the app's rows and not `_events` ([reading.md](reading.md)). Round 5 ran only the old form: that the new form answers after a rebuild, after trim and after a replay is a prediction for toy round 8.
 
 ## Westwind, from tables to a graph
 
@@ -110,10 +110,10 @@ Three questions the relational tables could not answer, each one read in Westwin
 
 ```json
 {"do": "as_of", "with": {"table": "price", "key": "product", "time": "at"}}
-{"do": "why",   "with": {"table": "price", "key": "product", "event": "event"}}
+{"do": "why",   "with": {"table": "price", "key": "product", "event": "event", "source": "source"}}
 ```
 
-`as_of` at 2025-08-15 gives 6, and at 2025-09-15 gives 12. `why` gives the `price.set` event, then its source, the `price.raised` event. Read against `contains`, it shows which lines hold the price of their day: 35 of the product's 52 lines.
+`as_of` at 2025-08-15 gives 6, and at 2025-09-15 gives 12. `why` gives the `price.set` event, then its source, the `price.raised` event, both from the `price` row (the proposed form; round 5 read them from `_events`). Read against `contains`, it shows which lines hold the price of their day: 35 of the product's 52 lines.
 
 **Who supplied what this customer bought, as of a date?**
 
@@ -144,7 +144,7 @@ The blocks read a table that records who said a fact and how sure they were like
 Recent work on knowledge graphs, much of it for agent memory, uses the same shapes Westwind uses:
 
 - **Two times on every fact.** Zep's Graphiti keeps when an edge was true and when it was recorded, and invalidates an edge rather than deleting it; papers in 2026 (TOKI, TGMS) build operators and stores on the same two times. In Westwind: `at` and `event`, and the -1 row.
-- **Every fact traces to its source.** Graphiti calls the raw input an episode. Here the episode is the event, and `why` walks to it.
+- **Every fact traces to its source.** Graphiti calls the raw input an episode. Here the episode is the event, and `why` reads it from the fact's row.
 - **The graph as a layer over tables.** SQL:2023's property graph queries (SQL/PGQ; DuckPGQ in DuckDB) define vertices and edges over ordinary tables. rannoch-graph's blocks do the same over the tables an ontology crate names.
 - **Graphs built by models.** Extraction guided by the ontology, then resolving duplicate entities, kept in layers: source, mentions, resolved things. Here: the event is the source, a processor writes mentions, and a later step links them to the thing they name by its natural key.
 

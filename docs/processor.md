@@ -20,6 +20,7 @@ A processor does one thing to one event. It implements rannoch-processor's root 
 The root trait knows nothing about what processors do. It gives every processor the same things:
 
 - `Processor::process(&Event, &mut Ctx) -> Result<(), String>`
+- `Event`: its id, ty, data and source. The source is the id of the event whose step put this one out, or none for an event from outside (rannoch-core's `Event::source`). It is the event's own data, so a step may write it into the app's rows; `why` reads it there ([reading.md](reading.md)). The toy's `Event` lacks it until round 8.
 - `Processor::outlets`, the named outlets it may put events on
 - `Ctx::store`, `Ctx::out`, `Ctx::out_after` and `Ctx::now`
 - `Ctx::answer`, a query's result for its caller ([query.md](query.md)); round 7 added it, since a query needs one and an event has no caller

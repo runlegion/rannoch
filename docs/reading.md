@@ -52,11 +52,11 @@ Westwind, the team's sample database, as a graph ([ontology.md](ontology.md)): t
 |---|---|---|
 | 81 | `as_of` | `{"table": "price", "key": "product", "time": "at"}` |
 | 82 | `walk` | `{"via": {"placed": L, "contains": L, "supplied_by": L}, "hops": 3, "cap": 10000}`, where L is `{"from": "src", "to": "dst", "time": "at", "weight": "weight"}` |
-| 83 | `why` | `{"table": "price", "key": "product", "event": "event"}` |
+| 83 | `why` | `{"table": "price", "key": "product", "event": "event", "source": "source"}` (proposed) |
 
 - **81, a price as of a date:** for the product raised from 6 to 12 on 2025-09-01, `{"node": product, "at": 2025-08-15}` gives the `price` row holding 6, and `{"at": 2025-09-15}` the row holding 12.
 - **82, who supplied what a customer bought:** a product moved to a new supplier on 2025-09-01, by a -1 row on the old `supplied_by` link and a +1 on the new. As of 2025-08-31 the walk reaches the old supplier and not the new; as of 2025-09-02 the new and not the old.
-- **83, why a price is what it is:** the `price.set` event that wrote the row, then its source, the `price.raised` event.
+- **83, why a price is what it is:** the `price.set` event that wrote the row, then its source, the `price.raised` event. The chain ends there: `price.raised` writes no row, so nothing in the app's tables says where it came from.
 
 The rules that example follows:
 
@@ -76,7 +76,7 @@ Every block takes `node`, a string: the key of the row it starts from. Each tabl
 | `walk` | `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m}`; `time` and `weight` optional; reads `at` when the data holds one | `walk`: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, the nodes reached from `node` over each T's rows from F to D within n hops, each once at its fewest hops, nearest first and then by id, `node` left out, at most m, and whether the cap cut the walk |
 | `as_of` | `{"table": T, "key": K, "time": W}`; takes `at` | `row`: the row of T whose K is `node` with the greatest W at or before `at`, as an object of its columns, or null. A W of numbers is valid time; a W of text is recorded time, the writing event's v7 id |
 | `edges` | `{"table": T, "from": F, "time": W}`; takes `at` | `edges`: `{"rows": [..]}`, the rows of T whose F is `node` and whose W is at or before `at`, oldest first |
-| `why` | `{"table": T, "key": K, "event": E}` | `why`: the greatest E among T's rows whose K is `node`, then that event's chain of sources through `_events`. Open: this reads `_events`, which no app's step may ([queue.md](queue.md)); settled with FR-RANNOCH-125 |
+| `why` (proposed) | `{"table": T, "key": K, "event": E, "source": S}` | `why`: from T's row whose K is `node` with the greatest E, that row's E and then its S. It reads only T. See "`why` reads the app's rows" below |
 | `katz` | `{"via": .., "hops": n, "beta": b, "cap": m}` | `scores`: each node's Katz score from `node`, the sum over walks of 1 to n rows of b to the walk's length |
 | `pagerank` | `{"via": .., "hops": n, "restart": a, "cap": m}` | `scores`: personalized page rank from `node`, restarting at `node` with chance a, run n hops |
 | `shared` | `{"via": .., "rare": r, "cap": m}` | `scores`: shared neighbours with `node`; with r true each counts 1 over the log of its degree (Adamic-Adar) |
@@ -85,6 +85,16 @@ Every block takes `node`, a string: the key of the row it starts from. Each tabl
 To walk a table the other way, swap its `from` and `to`. The scoring tools read each table both ways, count a row by its X (1 when the table names no `weight`, 0 when X is NULL), and give `{"nodes": [{"id", "score"}, ..], "cut": bool}`, highest first, then by id. They read graph structure alone: no vectors.
 
 rannoch-graph's crate documentation (`cargo doc -p rannoch-graph --open`) is the full reference for each block.
+
+## `why` reads the app's rows
+
+`why` as built (rannoch-graph today) walks an event's chain of sources through `_events`. No app's step may read `_events` ([queue.md](queue.md)), and a lane with trim on deletes the events the chain runs through. So `why` reads only the app's own tables, as every block does: a row that should answer `why` records the event that wrote it and that event's source, in columns the ontology crate names. Which rows carry them is the app's choice ([ontology.md](ontology.md)).
+
+A step has both values from its own event: `Event` carries `source`, the id of the event whose step put it out, or none for an event from outside ([processor.md](processor.md)).
+
+A chain links only through events whose step wrote a row. Past an event that wrote none, `why` has that event's id and nothing more: example 83 ends at `price.raised` for this reason. A longer chain is the ontology crate's to read, from the rows the source's step wrote.
+
+This form is unbuilt and no toy has run it. The rannoch-graph change goes into rannoch#263's plan; toy round 8 tests it, predictions first.
 
 ## Why the second read is fast
 
