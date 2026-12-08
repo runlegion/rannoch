@@ -19,3 +19,12 @@ WAL, synchronous=FULL (rannoch-store sets no synchronous, so FULL is what it run
   kessel two steps: 351 events/s, 176 objects/s (726k: 68.9 min)
 
 rannoch main measured 46,442 to 47,450 events/s for a step writing one row per event, with events committed in lane batches.
+
+Why 357 (synchronous=FULL), by drive, same laptop, same ext4 options, both on LUKS:
+  fsync probe (4 KB writes)        /home: Samsung 970 EVO Plus, PCIe 3 x4    /: WD SN7100, PCIe 4 x4
+  append + fsync                   2.82 ms (354/s)                           0.29 ms (3,446/s)
+  append + fdatasync               2.78 ms (359/s)                           0.27 ms (3,772/s)
+  overwrite in place + fdatasync   0.72 ms (1,390/s)                         0.11 ms (8,742/s)
+  bench like-main, FULL            357 events/s                              2,715 events/s
+  bench like-main, NORMAL          43,430 events/s                           41,943 events/s
+FULL costs one durable commit per event, so it runs at the drive's flush rate. An append that grows the file also commits ext4's journal, which costs several flushes; the WAL here never checkpoints, so it always grows. The 970 EVO Plus is fast at throughput but slow to flush: about 0.7 ms a flush against the SN7100's 0.1 ms. NORMAL makes no flush per commit, so both drives run the same.
