@@ -76,7 +76,7 @@ Every block takes `node`, a string: the key of the row it starts from. Each tabl
 | `walk` | `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m}`; `time` and `weight` optional; reads `at` when the data holds one | `walk`: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, the nodes reached from `node` over each T's rows from F to D within n hops, each once at its fewest hops, nearest first and then by id, `node` left out, at most m, and whether the cap cut the walk |
 | `as_of` | `{"table": T, "key": K, "time": W}`; takes `at` | `row`: the row of T whose K is `node` with the greatest W at or before `at`, as an object of its columns, or null. A W of numbers is valid time; a W of text is recorded time, the writing event's v7 id |
 | `edges` | `{"table": T, "from": F, "time": W}`; takes `at` | `edges`: `{"rows": [..]}`, the rows of T whose F is `node` and whose W is at or before `at`, oldest first |
-| `why` | `{"table": T, "key": K, "event": E}` | `why`: the greatest E among T's rows whose K is `node`, then that event's chain of sources through `_events` |
+| `why` | `{"table": T, "key": K, "event": E}` | `why`: the greatest E among T's rows whose K is `node`, then that event's chain of sources through `_events`. Open: this reads `_events`, which no app's step may ([queue.md](queue.md)); settled with FR-RANNOCH-125 |
 | `katz` | `{"via": .., "hops": n, "beta": b, "cap": m}` | `scores`: each node's Katz score from `node`, the sum over walks of 1 to n rows of b to the walk's length |
 | `pagerank` | `{"via": .., "hops": n, "restart": a, "cap": m}` | `scores`: personalized page rank from `node`, restarting at `node` with chance a, run n hops |
 | `shared` | `{"via": .., "rare": r, "cap": m}` | `scores`: shared neighbours with `node`; with r true each counts 1 over the log of its degree (Adamic-Adar) |
@@ -94,7 +94,7 @@ Warm walks do not wait on each other. A walk that no hood answers does: it reads
 
 A hood stays current from the rows each transaction commits (point 3 above). After an event's rows commit, each row into a table a hood walks, from a node inside the hood's last hop, has that node's edges read again and folded in. A row that ends a link the hood holds has the hood read again whole. Rows that reach the store any other way, such as another process, reach no hood: a hood that holds them is stale until it is released.
 
-An event's rows are readable once they commit with its 2. To read what an event wrote, wait for its 2 in `_events` ([queue.md](queue.md) lists what an app may read there).
+An event's rows are readable once they commit with its 2. To learn what an event wrote, ask the app with a query, or have the flow's last step record its outcome in the app's own tables. Nobody polls the queue ([queue.md](queue.md)).
 
 A hood nobody reads for `hood_decay_ms` (in `[graph]`, 30,000 by default) is released, at the next walk or append.
 

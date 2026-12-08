@@ -38,7 +38,7 @@ Each pattern is a processor's emit plus a read of the store, in the event's tran
 | Gather | Each arrival records itself; the one that finds the count complete emits once. The count is data, sent by whoever knows it. | round 2, F3; round 3, W1: emitted exactly once in 20 runs on 4 workers |
 | Join | Two facts arrive in either order; whichever finds the other already stored acts. | round 2, F4; round 3, W2: 500 joins, each released once |
 | Guard | A step that acts on the world (ships, charges, sends) first reads the store for what has happened since. | round 2, F5; round 3, W6: without the read, a cancel between `paid` and `ship` still shipped |
-| Latest per key | A step reads `_events` ([queue.md](queue.md), what an app may read) for a newer event on its key still waiting; if one exists, it ends. | round 5, L1: 50 events, 5 runs, each with the newest value |
+| Latest per key | Each change writes a row in the app's own table for its key; the step ends if that table holds a newer change for its key than its payload's. | round 5, T1, the same read on one key; the keyed form is round 8, not yet run |
 | Settle, debounce | Each change emits a check with a later `run_at`; the check that finds a newer change ends. | round 5, T1: 12 changes, 1 deploy, 10 minutes after the last |
 | Deadline, timeout | The step emits a check with a later `run_at`; when it fires, it reads whether the thing happened. | round 1, P2 and P4; round 5, D1: the delivered dispatch ended, the other expired at 12 h |
 | Schedule | The processor emits itself for the next run time, computed from now, so it never drifts and runs once after downtime. | round 2, F11 |
@@ -129,7 +129,7 @@ Each of these asks the queue to be something else. The right form is on the righ
 | Instead of | Write |
 |---|---|
 | A flow run with state, joined to its reply by a correlation id | The reply as an event carrying the key it answers; a gather or join reads the store by that key. |
-| Asking the queue to coalesce, skip or replace events it holds | Events stay events. The processor reads `_events` or the store and ends when it is stale. |
+| Asking the queue to coalesce, skip or replace events it holds | Events stay events. The processor reads the store and ends when it is stale. |
 | Emits that are cheap because they are not kept | Every event is kept; that is what makes the chain prove a flow ran. Make a step coarser if there are too many. |
 | An outside system as the queue, with rannoch holding nothing | The outside system is a producer; its reports arrive as events. |
 | Running to empty and stopping | A queue runs for the life of the app. Waiting events cost nothing. |
