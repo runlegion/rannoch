@@ -1,6 +1,6 @@
 # Writing a processor crate
 
-A `processor-*` crate holds an app's processors: each takes one event, does one thing, and emits events. rannoch runs them on a few thin rules; everything else an app needs, it builds as processors from those rules, a read of the store, and `run_at`. This page shows how, with each pattern's proof, from rannoch branch `toys/processor-root` (rounds 1 to 3, 5 and 6), named beside it.
+A `processor-*` crate holds an app's processors: each takes one event, does one thing, and emits events. rannoch runs them on a few thin rules; everything else an app needs, it builds as processors from those rules, a read of the store, and `run_at`. This page shows how, with each pattern's proof, from rannoch branch `toys/processor-root` (rounds 1 to 3 and 5 to 7), named beside it.
 
 ## The rules rannoch keeps
 
@@ -44,7 +44,7 @@ Each pattern is a processor's emit plus a read of the store, in the event's tran
 | Schedule | The processor emits itself for the next run time, computed from now, so it never drifts and runs once after downtime. | round 2, F11 |
 | Wait on a person | The line ends. The person's answer arrives later as its own event, carrying the key it answers. | none needed |
 | Again | An outlet back to the step's own event type: a new event, not a retry. | none needed |
-| A cascade in one commit | One step walks what depends on the change, in order, and writes every result in its transaction. | not yet proven |
+| A cascade in one commit | One step walks what depends on the change, in order, and writes every result in its transaction. | round 7, C1: 78 dependents, each written once after its inputs; C2: a failure at the 10th write kept none |
 
 The guard, from Westwind's order flow (round 1; round 3, W6). A cancel can land between `paid` and `ship`; the payload cannot know, so `ship` reads the store first:
 
@@ -135,4 +135,4 @@ Each of these asks the queue to be something else. The right form is on the righ
 | Running to empty and stopping | A queue runs for the life of the app. Waiting events cost nothing. |
 | Several steps sharing values inside one event | One step, as large as the work, or two steps with the value in the payload. |
 
-Proof: rannoch branch `toys/processor-root`, rounds 1 to 3, 5 and 6. Rounds 1 to 5 emit by event type, and round 6 by outlet; the patterns are the same either way. Requirements: FR-RANNOCH-119, FR-RANNOCH-124. Design: RESEARCH 01a248a0-425c (the flow walk).
+Proof: rannoch branch `toys/processor-root`, rounds 1 to 3 and 5 to 7. Rounds 1 to 5 emit by event type, and round 6 by outlet; the patterns are the same either way. Requirements: FR-RANNOCH-119, FR-RANNOCH-124. Design: RESEARCH 01a248a0-425c (the flow walk).

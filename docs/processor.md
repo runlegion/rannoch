@@ -22,6 +22,7 @@ The root trait knows nothing about what processors do. It gives every processor 
 - `Processor::process(&Event, &mut Ctx) -> Result<(), String>`
 - `Processor::outlets`, the named outlets it may put events on
 - `Ctx::store`, `Ctx::out`, `Ctx::out_after` and `Ctx::now`
+- `Ctx::answer`, a query's result for its caller ([query.md](query.md)); round 7 added it, since a query needs one and an event has no caller
 - `FlowState`, to read a payload's state and give the payload at another state
 
 The root imports no processor crate.

@@ -16,7 +16,7 @@ Each query has its own run, so a slow one holds up no other (but see "Why the se
 
 **2. A step for each read, in the wiring.** A read's type is wired to one of the app's own steps like any other ([flow.md](flow.md)). The step reads through its crate's `queries.rs` or calls the app's ontology crate, which builds graph reads from rannoch-graph's building blocks ([ontology.md](ontology.md)). Its result goes back to the caller. A read's step rarely puts anything on an outlet; an event it does put on one is an ordinary event, kept and processed like any other ([query.md](query.md)).
 
-**3. One set of hoods, shared by the reads and the writes.** rannoch-graph keeps warm reads in its `Hoods`. FR-RANNOCH-127 folds into them every row that an event's transaction or a query's commits. Under the root no append wraps those writes: a step writes through `ctx.store()`. How its committed rows reach the hoods, without the root importing rannoch-graph, is not settled; rannoch branch `toys/processor-root` round 7 proves a way. A block reads through the connection its caller hands it, so a step's read sees the event's own transaction.
+**3. One set of hoods, shared by the reads and the writes.** rannoch-graph keeps warm reads in its `Hoods`. FR-RANNOCH-127 folds into them every row that an event's transaction or a query's commits. Under the root no append wraps those writes: a step writes through `ctx.store()`. Round 7 on rannoch branch `toys/processor-root` proves one way: a pre-update hook on the store's connection copies each row written into a table a hood walks, and when the transaction commits the queue hands the rows to rannoch-graph's fold; a rollback drops them. Over 2,000 events and a query, the warm walk equalled a fresh one at every check, and the root and the queue imported nothing of rannoch-graph. For rannoch#263, rannoch-graph needs a public way to say which tables a warm hood walks and to take committed rows. Round 7 also measured the copy: whole rows as JSON tripled a 44,754-row write, so the hook should copy only the columns a hood walks from, which is not yet measured. A block reads through the connection its caller hands it, so a step's read sees the event's own transaction; today the blocks read through `Store::connection`, and round 7 (H5) showed a step's walk then misses the step's own rows.
 
 **4. The queries' runner.** rannoch runs queries through the same steps as events. An app that sends queries gives rannoch that runner when it opens it; without it, every query fails with `Error::Config`.
 
@@ -46,7 +46,7 @@ Outside async code, `answer.blocking_recv()` waits for the same result.
 
 ## A worked example: Westwind
 
-Westwind, the team's sample database, as a graph ([ontology.md](ontology.md)): things, a `price` fact table, and link tables of `src`, `dst`, `at`, `weight` and `event`. Three reads, each one of Westwind's steps wired on the reads lane, calling its ontology crate. The results are from rannoch branch `toys/processor-root`, round 5, which called rannoch-graph's own code directly over the toy's file. No reads lane, wiring or root ran in round 5, so the path below, from `Sender::query` to the step, is a design no toy has run.
+Westwind, the team's sample database, as a graph ([ontology.md](ontology.md)): things, a `price` fact table, and link tables of `src`, `dst`, `at`, `weight` and `event`. Three reads, each one of Westwind's steps wired on the reads lane, calling its ontology crate. The results are from rannoch branch `toys/processor-root`, round 5, which called rannoch-graph's own code directly over the toy's file. No reads lane, wiring or root ran in round 5. Round 7 ran a query through the root (a step in a transaction of its own, no `_events` row, its answer returned, its writes folded), but not these three reads, and not through `Sender::query`, lanes or threads.
 
 | ty | Block | What the ontology crate names |
 |---|---|---|
@@ -92,7 +92,7 @@ Every walk is warm. The first walk of a node reads the store and is kept in memo
 
 Warm walks do not wait on each other. A walk that no hood answers does: it reads the store while it holds every hood, so other walks wait until it has its hood. A query whose walk is cold therefore holds up other queries' walks for as long as its store read takes.
 
-A hood stays current from the rows each transaction commits (see point 3 above for what is not settled). After an event's rows commit, each row into a table a hood walks, from a node inside the hood's last hop, has that node's edges read again and folded in. A row that ends a link the hood holds has the hood read again whole. Rows that reach the store any other way, such as another process, reach no hood: a hood that holds them is stale until it is released.
+A hood stays current from the rows each transaction commits (point 3 above). After an event's rows commit, each row into a table a hood walks, from a node inside the hood's last hop, has that node's edges read again and folded in. A row that ends a link the hood holds has the hood read again whole. Rows that reach the store any other way, such as another process, reach no hood: a hood that holds them is stale until it is released.
 
 An event's rows are readable once they commit with its 2. To read what an event wrote, wait for its 2 in `_events`.
 
