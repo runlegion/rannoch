@@ -1,0 +1,21 @@
+Quick benchmark (src/bench.rs), 2026-12-08, i7-11800H, one worker, one commit per event. Each kessel object: 2 KB payload, 15 rows; two steps = decode then catalog.
+
+WAL, synchronous=NORMAL, SQLite's autocheckpoint (1000 pages), 50,000 objects:
+  like-main (1 row, no bytes, 1 step): 16,451 events/s
+  kessel one step: 6,691 objects/s (726k: 1.8 min)
+  kessel two steps: 5,611 events/s, 2,805 objects/s (726k: 4.3 min)
+
+WAL, synchronous=OFF, autocheckpoint, 50,000 objects:
+  like-main: 56,148 events/s
+
+WAL, synchronous=NORMAL, wal_autocheckpoint=0 (rannoch-store's setting; it checkpoints on a timer), 50,000 objects:
+  like-main: 43,430 events/s
+  kessel one step: 17,154 objects/s (726k: 0.7 min)
+  kessel two steps: 23,360 events/s, 11,680 objects/s (726k: 1.0 min)
+
+WAL, synchronous=FULL (rannoch-store sets no synchronous, so FULL is what it runs), wal_autocheckpoint=0, 5,000 objects:
+  like-main: 357 events/s
+  kessel one step: 350 objects/s (726k: 34.6 min)
+  kessel two steps: 351 events/s, 176 objects/s (726k: 68.9 min)
+
+rannoch main measured 46,442 to 47,450 events/s for a step writing one row per event, with events committed in lane batches.
