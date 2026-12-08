@@ -117,7 +117,8 @@ Some steps every app needs, or rannoch should enforce. rannoch ships them:
 | An API call | rannoch-processor-retrieve | any call outside the process: an HTTP service, another runtime, a desktop webview |
 | An agent | rannoch-processor-agent | a model run, checked against what the agent takes and gives |
 | A local model | rannoch-processor-onnx | `Infer`, `Embed`, `Classify` |
-| Graph reads | rannoch-graph | `as_of`, `why`, `walk`, `edges`, the scoring tools; see [ontology.md](ontology.md) |
+
+Graph reads are not a stock step. rannoch-graph's building blocks go into the app's ontology crate, and the app's own steps call it ([ontology.md](ontology.md)).
 
 ## The queue is an event queue
 

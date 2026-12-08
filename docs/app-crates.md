@@ -1,6 +1,6 @@
 # Your app's own crates
 
-An app on rannoch keeps its work in two kinds of crate of its own: `processor-*` crates, which hold its steps, and an ontology crate, which holds its tables. Each is an ordinary crate. At load, rannoch checks the app's wiring against its steps' outlets, each step's options against its typed struct, and every query in every `queries.rs` against the migrated schema, and fails listing every error. The app's build gathers every crate's migrations, rannoch's and its own, into the one schema its store opens.
+An app on rannoch keeps its work in two kinds of crate of its own: `processor-*` crates, which hold its steps, and one ontology crate, which holds its tables and its reads over them. Every app supplies an ontology crate. Each is an ordinary crate. At load, rannoch checks the app's wiring against its steps' outlets, each step's options against its typed struct, and every query in every `queries.rs` against the migrated schema, and fails listing every error. The app's build gathers every crate's migrations, rannoch's and its own, into the one schema its store opens.
 
 This page says where each piece lives. [processor-crates.md](processor-crates.md) says how to write the steps, and [ontology.md](ontology.md) how to design the tables.
 
@@ -34,16 +34,18 @@ A step that reads the time or makes an id does it through `rannoch_core::clock`:
 
 ### rannoch's stock steps
 
-`rannoch-processor-retrieve` (an API call), `rannoch-processor-agent` (an agent), `rannoch-processor-onnx` (a local model) and `rannoch-graph` (graph reads) are steps rannoch ships, because every app needs them. Where a stock step reaches something of the app's, such as retrieve's `Source`, the app supplies it. Each crate's docs give its example.
+`rannoch-processor-retrieve` (an API call), `rannoch-processor-agent` (an agent) and `rannoch-processor-onnx` (a local model) are steps rannoch ships, because every app needs them. Graph reads are not a step: they live in the app's ontology crate. Where a stock step reaches something of the app's, such as retrieve's `Source`, the app supplies it. Each crate's docs give its example.
 
 ## An ontology crate
 
-An app's ontology is what it knows, kept as a graph in its own tables: a table per kind of thing, a table per fact that changes, and a table per kind of link, every row carrying its valid time and the event that wrote it ([ontology.md](ontology.md)). The ontology crate keeps those tables in its own migratr migrations directory and says where it is, as rannoch-events does:
+An app's ontology is what it knows. Its tables, what a row carries and how it is keyed are the app's choices; [ontology.md](ontology.md) shows Westwind's. The ontology crate keeps those tables in its own migratr migrations directory and says where it is, as rannoch-events does:
 
 ```rust
 /// Where this crate's migratr migrations directory is, for the app's `build.rs`.
 pub const MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
 ```
+
+One of Westwind's link tables:
 
 ```json
 {"up": [{"op": "create_table", "table": "supplied_by", "columns": [
@@ -77,10 +79,10 @@ fn migrator() -> migratr::Migrator {
 
 ### Writing its rows
 
-A step writes the ontology's rows through its crate's `queries.rs`, in the event's own transaction: its rows, its next events and the event's 2 commit together, or none of them does. Every insert is `ON CONFLICT DO NOTHING` on a key of the thing and its time, so an event run again adds nothing. The row's `event` column is the id of the event that wrote it, and its `at` is the valid time the payload carries.
+A step writes the ontology's rows in the event's own transaction: its rows, its next events and the event's 2 commit together, or none of them does. What a row carries and its key are the ontology crate's. A key that makes a repeat add nothing, such as an insert `ON CONFLICT DO NOTHING`, lets an event run again without changing what is stored.
 
 ### What the ontology crate owns
 
-What its tables mean, and the reads its app needs over them. rannoch-graph has no tables: its steps, `as_of`, `why`, `walk`, `edges` and the scoring tools, read the ontology crate's tables, each table and column named in the step's options ([reading.md](reading.md)).
+What its tables mean, and the reads its app needs over them. It builds those reads from rannoch-graph's building blocks, `as_of`, `why`, `walk`, `edges`, the scoring tools and the warm reads, naming for each the tables and columns it reads. rannoch-graph has no tables and runs no step; the app's own steps call the ontology crate ([reading.md](reading.md)).
 
 Requirements: FR-RANNOCH-119, FR-RANNOCH-124. Design: RESEARCH 01a248a0-425c (the flow walk).

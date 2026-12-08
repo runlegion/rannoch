@@ -14,9 +14,9 @@ events = false
 
 Each query has its own run, so a slow one holds up no other (but see "Why the second read is fast" for walks that read the store). The default lane and the scheduled lane always carry events; giving either `events = false` fails the load.
 
-**2. A step for each read, in the wiring.** A read's type is wired to a step like any other ([flow.md](flow.md)). For a graph read, that step is one of rannoch-graph's stock steps, its options naming the tables and columns it reads. For any other read, it is one of the app's own steps, reading through its crate's `queries.rs`. Its result goes back to the caller. A read's step rarely puts anything on an outlet; an event it does put on one is an ordinary event, kept and processed like any other ([query.md](query.md)).
+**2. A step for each read, in the wiring.** A read's type is wired to one of the app's own steps like any other ([flow.md](flow.md)). The step reads through its crate's `queries.rs` or calls the app's ontology crate, which builds graph reads from rannoch-graph's building blocks ([ontology.md](ontology.md)). Its result goes back to the caller. A read's step rarely puts anything on an outlet; an event it does put on one is an ordinary event, kept and processed like any other ([query.md](query.md)).
 
-**3. One set of hoods, shared by the reads and the writes.** rannoch-graph keeps warm reads in its `Hoods`, and the app's append is wrapped in a `Warm` with the same hoods, so the rows each event commits keep every warm read current. rannoch-graph's steps read through `rannoch_store::Store::connection`, the process's one store, which `Store::new` sets.
+**3. One set of hoods, shared by the reads and the writes.** rannoch-graph keeps warm reads in its `Hoods`, and the app's append is wrapped in a `Warm` with the same hoods, so the rows each event commits keep every warm read current. rannoch-graph's blocks read through `rannoch_store::Store::connection`, the process's one store, which `Store::new` sets.
 
 **4. The queries' runner.** rannoch runs queries through the same steps as events. An app that sends queries gives rannoch that runner when it opens it; without it, every query fails with `Error::Config`.
 
@@ -46,9 +46,9 @@ Outside async code, `answer.blocking_recv()` waits for the same result.
 
 ## A worked example: Westwind
 
-Westwind, the team's sample database, as a graph ([ontology.md](ontology.md)): things, a `price` fact table, and link tables of `src`, `dst`, `at`, `weight` and `event`. Three reads, each a stock step wired on the reads lane. The results are from rannoch branch `toys/processor-root`, round 5, which called rannoch-graph's own steps over the toy's file.
+Westwind, the team's sample database, as a graph ([ontology.md](ontology.md)): things, a `price` fact table, and link tables of `src`, `dst`, `at`, `weight` and `event`. Three reads, each one of Westwind's steps wired on the reads lane, calling its ontology crate. The results are from rannoch branch `toys/processor-root`, round 5, which called rannoch-graph's own code over the toy's file.
 
-| ty | Step | Options |
+| ty | Block | What the ontology crate names |
 |---|---|---|
 | 81 | `as_of` | `{"table": "price", "key": "product", "time": "at"}` |
 | 82 | `walk` | `{"via": {"placed": L, "contains": L, "supplied_by": L}, "hops": 3, "cap": 10000}`, where L is `{"from": "src", "to": "dst", "time": "at", "weight": "weight"}` |
@@ -67,11 +67,11 @@ The rules that example follows:
 - **`at` reads as of a time,** a number. A walk with `at` reads a table that names a `time` only up to rows whose time is at or before `at`, and a table with no `time` whole. For `walk` and `edges`, keep the time column numeric, such as a valid time in milliseconds; only `as_of` reads a text time column as recorded time, the writing event's v7 id.
 - **`edges` gives rows, not links,** and is not affected by weights.
 
-## The steps
+## The building blocks
 
-Every step takes `node`, a string: the key of the row it starts from. Each table and column it reads is one the app names in its options; rannoch-graph has no tables of its own.
+Every block takes `node`, a string: the key of the row it starts from. Each table and column it reads is one the ontology crate names; rannoch-graph has no tables of its own. The notation below is the one rannoch-graph takes today; its Rust form follows rannoch#263.
 
-| Step | Options | Gives |
+| Block | Given | Gives |
 |---|---|---|
 | `walk` | `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m}`; `time` and `weight` optional; reads `at` when the data holds one | `walk`: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, the nodes reached from `node` over each T's rows from F to D within n hops, each once at its fewest hops, nearest first and then by id, `node` left out, at most m, and whether the cap cut the walk |
 | `as_of` | `{"table": T, "key": K, "time": W}`; takes `at` | `row`: the row of T whose K is `node` with the greatest W at or before `at`, as an object of its columns, or null. A W of numbers is valid time; a W of text is recorded time, the writing event's v7 id |
@@ -84,7 +84,7 @@ Every step takes `node`, a string: the key of the row it starts from. Each table
 
 To walk a table the other way, swap its `from` and `to`. The scoring tools read each table both ways, count a row by its X (1 when the table names no `weight`, 0 when X is NULL), and give `{"nodes": [{"id", "score"}, ..], "cut": bool}`, highest first, then by id. They read graph structure alone: no vectors.
 
-rannoch-graph's crate documentation (`cargo doc -p rannoch-graph --open`) is the full reference for each step.
+rannoch-graph's crate documentation (`cargo doc -p rannoch-graph --open`) is the full reference for each block.
 
 ## Why the second read is fast
 
@@ -107,7 +107,7 @@ At `query`, at once:
 
 On the receiver, as `Ok(Err(reason))`:
 
-- **A step that fails** gives its reason. rannoch-graph's steps start it with their name: `walk: node is not a string`, or `walk: no such table: nope`.
+- **A step that fails** gives its reason. rannoch-graph's blocks start it with their name: `walk: node is not a string`, or `walk: no such table: nope`.
 - **A column the table lacks:** `walk` fails naming it, as `walk: no such column: s.wieght`. Today `as_of`, `edges`, `why` and the scoring tools answer nothing instead; rannoch#264 makes them fail the same way.
 - **Data that is not a JSON object:** `a query's data is not an object`.
 - **A write the table refuses:** a query's writes commit in its own transaction, before it returns ([query.md](query.md)), so a refused write fails the query and writes nothing.
@@ -118,6 +118,6 @@ On the receiver, as `Err(RecvError)`:
 
 ## An event's step can read too
 
-A step handling an event reads the store through its own `queries.rs`, in the event's transaction, to decide what to write or which outlet to use. To use a graph read inside a flow, wire a stock graph step on an event type; how it hands its result to the next step follows rannoch#263. When the app itself wants to know something, it asks a query.
+A step handling an event reads the store through its own `queries.rs` or its ontology crate, in the event's transaction, to decide what to write or which outlet to use. A graph read inside a flow is the step calling its ontology crate and using the answer itself; there is no graph step to wire. When the app itself wants to know something, it asks a query.
 
 Requirements: FR-RANNOCH-134, FR-RANNOCH-125. Design: RESEARCH 01a248a0-425c (the flow walk).

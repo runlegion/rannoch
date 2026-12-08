@@ -1,10 +1,12 @@
 # Crafting an ontology
 
-An app's ontology is what it knows, kept as a graph in its own tables: the things it knows about, the links between them, and when each was true. rannoch-graph's steps read it: `as_of`, `why`, `walk`, `edges` and the scoring tools. rannoch-graph owns no tables and imposes no shape; the app's ontology crate owns them, and every step names the tables and columns it reads.
+An app's ontology is what it knows: the things it knows about, the links between them, and when each was true. Every app on rannoch supplies one, in its own ontology crate. The crate owns the app's tables and the reads its app needs over them.
 
-This page shows how to design those tables. Its examples are proven on rannoch branch `toys/processor-root`, round 5 (`predictions-round5.md`), over Westwind, the team's sample database (RESEARCH 01a1b37a).
+rannoch-graph gives the crate its building blocks: `as_of`, `why`, `walk`, `edges`, the scoring tools and the warm reads. They are functions over whatever tables and columns the crate names; rannoch-graph owns no tables, imposes no shape and runs no step. The app's own steps call the ontology crate, and the crate builds each read from the blocks.
 
-## The shape
+What the tables are, what a row carries and how it is keyed are the app's choices. This page shows one app's choices, Westwind's, and what each cost or bought. The examples are proven on rannoch branch `toys/processor-root`, round 5 (`predictions-round5.md`), over Westwind, the team's sample database (RESEARCH 01a1b37a).
+
+## Westwind's shape
 
 ```
   thing tables           one per kind:    customer, product, ord, ...
@@ -20,9 +22,9 @@ This page shows how to design those tables. Its examples are proven on rannoch b
 - **A thing** is a row of its kind's table, keyed by its id and the time it is true from.
 - **A fact that changes** gets its own table, so its history is rows. A product's name stays on `product`; its price, which changes, is `price`.
 - **A link** is the rows of one link table with one `src` and one `dst`. Facts that belong to the link go on its rows: an order line is `contains`, from an order to a product, with its quantity, unit price and discount.
-- **Every row carries two things the app does not choose:** `at`, the time it is true from (valid time, in ms), and `event`, the id of the event that wrote it (its recorded time, since ids are UUIDv7).
+- **Every row carries** `at`, the time it is true from (valid time, in ms), and `event`, the id of the event that wrote it (its recorded time, since ids are UUIDv7). Westwind carries both because its reads use `as_of` and `why`; an app that asks neither question carries neither.
 
-## The rules
+## Westwind's choices
 
 1. **Rows are only added.** A changed fact is a new row at its own time. `as_of` reads the newest row at or before a time.
 2. **A link ends with a row, not a delete.** Write a row with weight -1 against the +1 that started it; a walk follows a link only while its weights do not sum to zero. Use whole numbers, 1 and -1, so the sum is exactly zero.
@@ -30,7 +32,7 @@ This page shows how to design those tables. Its examples are proven on rannoch b
 4. **Every row names its event,** so `why` can walk from any fact back to the event that wrote it, and on through each event's source.
 5. **Times come from the event, never the clock.** The valid time is in the payload; the recorded time is the event's id. A replay then writes the same rows.
 
-What round 5 showed for rules 3 and 4:
+What round 5 showed for choices 3 and 4:
 
 | Run | Tables | `why` on a product |
 |---|---|---|
@@ -42,7 +44,7 @@ A trimmed lane (rannoch-events-trim) removes events the same way, so its facts l
 
 ## Westwind, from tables to a graph
 
-Westwind is Northwind's shape: customers, orders, order details, products, categories, suppliers, employees, shippers. Neo4j's GraphAcademy publishes the same mapping for Northwind; here it is in rannoch's terms.
+Westwind is Northwind's shape: customers, orders, order details, products, categories, suppliers, employees, shippers. Neo4j's GraphAcademy publishes the same mapping for Northwind; here it is as Westwind's ontology crate holds it.
 
 | Westwind table or column | In the ontology |
 |---|---|
@@ -98,7 +100,7 @@ Then the world changes, as two events:
 - `price.raised` raises a product from 6 to 12 on 2025-09-01. Its processor emits `price.set`, which adds a `price` row at that date.
 - `supplier.set` moves another product to a new supplier on 2025-09-01: a -1 row on the old `supplied_by` link and a +1 row on the new one.
 
-Three questions the relational tables could not answer, each one step. Each step is shown with the options it takes today; how a flow calls a stock step follows rannoch#263.
+Three questions the relational tables could not answer, each one read in Westwind's ontology crate, built from rannoch-graph's blocks. Each block is shown with what the crate names for it, in the notation rannoch-graph takes today; its Rust form follows rannoch#263.
 
 **Why does an order line hold its price?**
 
@@ -150,14 +152,14 @@ When the app needs to say who said a fact and how sure they were, make the claim
 
 Recent work on knowledge graphs, much of it for agent memory, has arrived where rannoch-graph already is:
 
-- **Two times on every fact.** Zep's Graphiti keeps when an edge was true and when it was recorded, and invalidates an edge rather than deleting it; papers in 2026 (TOKI, TGMS) build operators and stores on the same two times. Here: `at` and `event`, and the -1 row.
+- **Two times on every fact.** Zep's Graphiti keeps when an edge was true and when it was recorded, and invalidates an edge rather than deleting it; papers in 2026 (TOKI, TGMS) build operators and stores on the same two times. In Westwind: `at` and `event`, and the -1 row.
 - **Every fact traces to its source.** Graphiti calls the raw input an episode. Here the episode is the event, and `why` walks to it.
-- **The graph as a layer over tables.** SQL:2023's property graph queries (SQL/PGQ; DuckPGQ in DuckDB) define vertices and edges over ordinary tables. rannoch-graph does the same over the app's own tables.
+- **The graph as a layer over tables.** SQL:2023's property graph queries (SQL/PGQ; DuckPGQ in DuckDB) define vertices and edges over ordinary tables. rannoch-graph's blocks do the same over the tables an ontology crate names.
 - **Graphs built by models.** Extraction guided by the ontology, then resolving duplicate entities, kept in layers: source, mentions, resolved things. Here: the event is the source, a processor writes mentions, and a later step links them to the thing they name by its natural key.
 
 ## Naming columns
 
-Every step reads the columns its options name. A walk whose option names a column the table lacks fails, naming the column. `as_of`, `edges`, `why` and the scoring tools answer nothing instead, today: rannoch#264 makes them fail the same way. Until it lands, check each option's column names against the ontology crate's migrations.
+Every block reads the columns the ontology crate names for it. A walk given a column the table lacks fails, naming the column. `as_of`, `edges`, `why` and the scoring tools answer nothing instead, today: rannoch#264 makes them fail the same way. Until it lands, check each column name against the ontology crate's migrations.
 
 ## Sources
 
