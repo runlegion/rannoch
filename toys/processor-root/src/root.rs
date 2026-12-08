@@ -28,11 +28,12 @@ pub struct Ctx<'a> {
     now: i64,
     emits: Vec<(u16, Value, i64)>,
     outs: Vec<(String, Value, i64)>,
+    answer: Option<Value>,
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(tx: &'a Transaction<'a>, now: i64) -> Self {
-        Self { tx, now, emits: Vec::new(), outs: Vec::new() }
+        Self { tx, now, emits: Vec::new(), outs: Vec::new(), answer: None }
     }
 
     /// The queue's clock, in milliseconds, when this event runs.
@@ -64,6 +65,16 @@ impl<'a> Ctx<'a> {
     /// As `out`, due `delay_ms` later.
     pub fn out_after(&mut self, outlet: &str, data: Value, delay_ms: i64) {
         self.outs.push((outlet.to_owned(), data, delay_ms));
+    }
+
+    /// A query's answer: what its caller gets back (round 7). An event's step has no caller.
+    pub fn answer(&mut self, value: Value) {
+        self.answer = Some(value);
+    }
+
+    /// The events put on outlets, and the answer: what a query's run needs (round 7).
+    pub fn finish(self) -> (Vec<(String, Value, i64)>, Option<Value>) {
+        (self.outs, self.answer)
     }
 
     pub fn into_emits(self) -> Vec<(u16, Value, i64)> {

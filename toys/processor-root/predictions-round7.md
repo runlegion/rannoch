@@ -28,3 +28,28 @@ The query path: `Queue::query(ty, data)` runs the step wired to `ty` in a transa
 | K1 | Cost at kessel's load: one event inserting 44,754 rows into a table the hoods do not want. With the hook on, the run takes no more than 1.15 times the run with no hook (median of 5). With the hook copying every row (the table wanted), no more than 1.5 times. | 0.6 |
 
 Rounds 5 and 6, rerun on the changed root and queue, give the same results as before.
+
+## Results (results-round7.txt)
+
+Run on puck (macOS, release build, `--no-default-features`: kessel's crates for F2 are on rzr only).
+
+| # | Held? | What happened |
+|---|---|---|
+| H1 | yes | The warm walk of n0 started at 21 nodes and ended at 110. It equalled a fresh walk at all 20 checkpoints, and differed from the start at all 20. |
+| H2 | yes | The link written on another connection is in the fresh walk and not in the warm one. Only rows committed through the queue fold. |
+| H3 | yes | Status -1 after 3 attempts. The warm walk equals the fresh one, and neither holds `ghost`. |
+| H4 | yes | The query answered `{"added": "queried"}`, `_events` stayed at 2,002 rows, and the warm walk holds `queried` and equals the fresh one. |
+| H5 | yes | The step's walk did not see its own link (it read through `Store::connection`, outside the event's transaction). The event ended 2, and after the commit the warm walk holds the link and equals the fresh one. |
+| C1 | yes | t3 has 78 dependents. There were 78 writes, each token once and each after its inputs. The values equal a full recompute, and the status is 2. |
+| C2 | yes | Status -1 after 3 attempts, no writes kept, every token unchanged. |
+| K1 | half | No hook: 13.4 ms. Hook with the table not wanted: 14.1 ms (1.06x), which held. Hook copying every row of all 44,754 as JSON: 42.2 ms (3.15x), which failed the 1.5x prediction. |
+
+Rounds 5 and 6, rerun on the changed root and queue, give the same results (timings aside). root.rs is 106 lines, with no `use crate::` line.
+
+## What round 7 settles, and what it leaves open
+
+- **The fold under the root.** A pre-update hook on the store's connection, handing a transaction's rows to the hoods when it commits and dropping them when it rolls back, keeps every hood equal to a fresh read, for an event's step and for a query alike. The root and the queue import nothing of rannoch-graph; the queue holds a listener. For rannoch#263, rannoch-graph needs a public way in: say which tables a warm hood walks, and take committed rows. Today `Warm::rows` serves for the second, and `Hoods`' watched tables are private.
+- **The copy's cost.** Copying whole rows as JSON tripled a 44,754-row write. The fold needs only each walked table's walk-from columns (what `Hoods::look` keeps), and nothing while no hood is warm. A hook that asks the hoods first, and copies only those columns, was not measured.
+- **A step's graph read.** rannoch-graph's blocks read through `Store::connection`, so a step cannot read its own event's uncommitted rows through them. reading.md now says a block reads through the connection its caller hands it; under #263 the blocks take the step's transaction.
+- **The query's answer.** The root had no way for a step to answer a query. `Ctx::answer` was added for this round. The root's `Event` also carries an id, which a query does not have; the toy runs a query as id 0.
+- **A cascade in one commit** is a step like any other: a walk of what depends on the change, in dependency order, each written once, all in the event's transaction, and a failure rolls back all of it.

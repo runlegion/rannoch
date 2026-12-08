@@ -71,6 +71,8 @@ pub fn run() {
     report("F1 accept order (as P1)", &q);
     replay("F1", &mut q, &[(ACCEPT_ORDER, order("stark"))]);
 
+    #[cfg(feature = "kessel")]
+    {
     // F2: the real reader on the live unit.
     let bytes = "/home/sean/projects/huttspawn/kessel-wt438/data/bytes";
     match crate::kessel_unit::KesselUnit::new(bytes) {
@@ -88,6 +90,7 @@ pub fn run() {
         None => println!("F2 kessel unit: read_facefx not found"),
     }
 
+    }
     // F3: fan-out to 5,000 units, then one check.
     let mut q = fresh("f3", procs(vec![(f::ARCHIVE, Box::new(f::Archive)), (f::UNIT, Box::new(f::Unit)), (f::CHECK, Box::new(f::Check))]));
     q.send(f::ARCHIVE, &json!({"archive": "swtor_main_art_fx_1.tor", "units": 5000}), 0).unwrap();

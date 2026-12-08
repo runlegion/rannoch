@@ -1,0 +1,9 @@
+H1 warm walk of n0: 21 nodes at the start
+H1 2,000 events through ctx.store(): warm equals fresh at 20 of 20 checkpoints; 20 of 20 differ from the start; warm now 110 nodes
+H3 a step that writes then fails: status -1 after 3 attempts; warm equals fresh: true; warm holds ghost: false; fresh holds ghost: false
+H4 a query: answer Ok(Object {"added": String("queried")}); _events 2002 -> 2002; warm holds queried: true; warm equals fresh: true
+H5 a step that writes, then walks through rannoch-graph: did not see its own link; event status 2; after commit warm holds self-seen: true, equals fresh: true
+H2 a link written on another connection: warm holds outsider: false; fresh holds outsider: true
+C1 cascade from t3: 78 dependents, 78 writes; each once: true; each after its inputs: true; the written set is the dependents: true; values equal a full recompute: true; status 2
+C2 cascade failing at its 10th write: status -1 after 3 attempts; writes kept 0; every token unchanged: true
+K1 44,754 rows in one event, median of 5: no hook 13.4 ms; hook, table not wanted 14.1 ms (1.06x); hook copying every row 42.2 ms (3.15x)

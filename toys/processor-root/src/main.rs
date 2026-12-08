@@ -6,9 +6,11 @@ mod pool;
 mod round3;
 mod round5;
 mod round6;
+mod round7;
 mod bench;
 mod facefx;
 mod flows;
+#[cfg(feature = "kessel")]
 mod kessel_unit;
 mod queue;
 mod root;
@@ -133,6 +135,10 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("bench") {
         bench::run();
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("round7") {
+        round7::run();
         return;
     }
     if args.get(1).map(String::as_str) == Some("round6") {

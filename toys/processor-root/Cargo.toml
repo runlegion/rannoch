@@ -8,14 +8,19 @@ publish = false
 [workspace]
 
 [dependencies]
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "preupdate_hook"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # F2 only: kessel's real facefx reader, called once as a black box for its rows.
-kessel-proc = { path = "/home/sean/projects/huttspawn/kessel/crates/kessel-proc" }
-kessel-spice = { path = "/home/sean/projects/huttspawn/kessel/crates/kessel-spice" }
+kessel-proc = { path = "/home/sean/projects/huttspawn/kessel/crates/kessel-proc", optional = true }
+kessel-spice = { path = "/home/sean/projects/huttspawn/kessel/crates/kessel-spice", optional = true }
 rannoch-processor = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
 # Round 5 only: rannoch-graph's steps over the toy's file.
 rannoch-graph = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
 rannoch-store = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
 rannoch-core = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+
+[features]
+# F2 reads kessel's real facefx unit; build with --no-default-features where kessel's crates are not on disk.
+default = ["kessel"]
+kessel = ["dep:kessel-proc", "dep:kessel-spice"]
