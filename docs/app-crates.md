@@ -26,7 +26,7 @@ A step is a type that implements rannoch-processor's root trait ([processor.md](
 
 ### Its options and settings
 
-Each step's options are a typed struct, parsed at load from the app's wiring; a bad option fails the load, naming the step and the field. A crate that needs settings reads its own section of the app's settings file with `rannoch_settings::section::<T>("<name>")`: `T` is the crate's own type, and a missing section, or one that does not read as `T`, gives `T`'s defaults. Secrets belong in that section, never in an event.
+Each step's options are a typed struct, parsed at load; a bad option fails the load, naming the step and the field. Where the options are written is not settled: round 6's wiring carries none. A crate that needs settings reads its own section of the app's settings file with `rannoch_settings::section::<T>("<name>")`: `T` is the crate's own type, and a missing section, or one that does not read as `T`, gives `T`'s defaults. Secrets belong in that section, never in an event.
 
 ### Its clock
 
@@ -34,7 +34,7 @@ A step that reads the time or makes an id does it through `rannoch_core::clock`:
 
 ### rannoch's stock steps
 
-`rannoch-processor-retrieve` (an API call), `rannoch-processor-agent` (an agent) and `rannoch-processor-onnx` (a local model) are steps rannoch ships, because every app needs them. Graph reads are not a step: they live in the app's ontology crate. Where a stock step reaches something of the app's, such as retrieve's `Source`, the app supplies it. Each crate's docs give its example.
+`rannoch-processor-retrieve` (an API call), `rannoch-processor-agent` (an agent) and `rannoch-processor-onnx` (a local model) are steps rannoch ships; an app wires the ones it uses. Graph reads are not a step: they live in the app's ontology crate. Where a stock step reaches something of the app's, such as retrieve's `Source`, the app supplies it. Each crate's docs give its example.
 
 ## An ontology crate
 

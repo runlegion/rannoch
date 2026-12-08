@@ -1,6 +1,6 @@
 # Writing a processor crate
 
-A `processor-*` crate holds an app's processors: each takes one event, does one thing, and emits events. rannoch runs them on a few thin rules; everything else an app needs, it builds as processors from those rules, a read of the store, and `run_at`. This page shows how, with every pattern proven on rannoch branch `toys/processor-root` (rounds 1 to 3 and 5).
+A `processor-*` crate holds an app's processors: each takes one event, does one thing, and emits events. rannoch runs them on a few thin rules; everything else an app needs, it builds as processors from those rules, a read of the store, and `run_at`. This page shows how, with each pattern's proof, from rannoch branch `toys/processor-root` (rounds 1 to 3, 5 and 6), named beside it.
 
 ## The rules rannoch keeps
 
@@ -39,12 +39,12 @@ Each pattern is a processor's emit plus a read of the store, in the event's tran
 | Join | Two facts arrive in either order; whichever finds the other already stored acts. | round 2, F4; round 3, W2: 500 joins, each released once |
 | Guard | A step that acts on the world (ships, charges, sends) first reads the store for what has happened since. | round 2, F5; round 3, W6: without the read, a cancel between `paid` and `ship` still shipped |
 | Latest per key | A step reads `_events` for a newer event on its key still waiting; if one exists, it ends. | round 5, L1: 50 events, 5 runs, each with the newest value |
-| Settle, debounce | Each change emits a check with a later `run_at`; the check that finds a newer change ends. | T1: 12 changes, 1 deploy, 10 minutes after the last |
+| Settle, debounce | Each change emits a check with a later `run_at`; the check that finds a newer change ends. | round 5, T1: 12 changes, 1 deploy, 10 minutes after the last |
 | Deadline, timeout | The step emits a check with a later `run_at`; when it fires, it reads whether the thing happened. | round 1, P2 and P4; round 5, D1: the delivered dispatch ended, the other expired at 12 h |
 | Schedule | The processor emits itself for the next run time, computed from now, so it never drifts and runs once after downtime. | round 2, F11 |
 | Wait on a person | The line ends. The person's answer arrives later as its own event, carrying the key it answers. | none needed |
 | Again | An outlet back to the step's own event type: a new event, not a retry. | none needed |
-| A cascade in one commit | One step walks what depends on the change, in order, and writes every result in its transaction. | none needed |
+| A cascade in one commit | One step walks what depends on the change, in order, and writes every result in its transaction. | not yet proven |
 
 The guard, from Westwind's order flow (round 1; round 3, W6). A cancel can land between `paid` and `ship`; the payload cannot know, so `ship` reads the store first:
 
@@ -78,13 +78,16 @@ impl Processor for Sync {
 }
 ```
 
-A timer that finds itself stale, from round 5:
+A timer that finds itself stale, from round 5. Round 5 emitted by event type; here the check goes on an outlet, `check`, which the wiring sends to the deploy check's type, as round 6 proved:
 
 ```rust
 impl Processor for Changed {
+    fn outlets(&self) -> &'static [&'static str] {
+        &["check"]
+    }
     fn process(&self, _ev: &Event, ctx: &mut Ctx<'_>) -> Result<(), String> {
         ctx.store().execute(q::RECORD_CHANGE, [ctx.now()]).map_err(e)?;
-        ctx.emit_after(DEPLOY_CHECK, json!({"since": ctx.now()}), 10 * MIN);
+        ctx.out_after("check", json!({"since": ctx.now()}), 10 * MIN);
         Ok(())
     }
 }
@@ -104,13 +107,12 @@ impl Processor for DeployCheck {
 
 ## Failing
 
-- **A failure worth retrying** (a busy store, a network error) returns `Err`: a -1, which the dead letter queue retries.
-- **A failure that would fail again** (a deterministic reader on the same bytes, a model given the same input) ends as a 2 with its error. It is not retried.
-- **A refusal** (signed out, a merge conflict, a schema mismatch) is an outlet the wiring sends to whoever acts on it.
+- **A failure** returns `Err` with its message: a -1, which the dead letter queue retries by the system's settings. When the retries run out, the event ends as a 2 whose data is the error message.
+- **A refusal** (signed out, a merge conflict, a schema mismatch, input that would fail the same way again) is an outlet the wiring sends to whoever acts on it. Which outcomes an app treats as refusals is its choice.
 
 ## Stock steps
 
-Some steps every app needs, or rannoch should enforce. rannoch ships them:
+rannoch ships these steps, and an app wires the ones it uses:
 
 | Step | Crate | Use it for |
 |---|---|---|

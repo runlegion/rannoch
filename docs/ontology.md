@@ -40,7 +40,9 @@ What round 5 showed for choices 3 and 4:
 | Replay every event | no count changes | the same event |
 | Rebuild `_events` and replay | no count changes | nothing: the row names an event the new log does not hold |
 
-A trimmed lane (rannoch-events-trim) removes events the same way, so its facts lose their `why`. Trim only lanes whose provenance no one asks for.
+Round 5's event ids were integers, and `why` and `as_of` by recorded time ran on a copy of its file with the ids as zero-padded text. A UUIDv7 id as the recorded time is the design; no toy has run it.
+
+A lane with trim on (rannoch-events-trim) removes events the same way, so `why` on a row its events wrote answers nothing.
 
 ## Westwind, from tables to a graph
 
@@ -93,7 +95,9 @@ Ending a link, from the `supplier.set` step: read which supplier the link is wit
 ```sql
 CURRENT_SUPPLIER: SELECT dst FROM supplied_by WHERE src = ?1 AND at <= ?2
                   GROUP BY dst HAVING sum(weight) != 0
-``` Westwind's 1,196 rows became 40 customers, 9 employees, 3 shippers, 8 suppliers, 8 categories, 20 products, 20 prices and 320 orders, with 1,796 link rows.
+```
+
+Westwind's 1,196 rows became 40 customers, 9 employees, 3 shippers, 8 suppliers, 8 categories, 20 products, 20 prices and 320 orders, with 1,796 link rows.
 
 Then the world changes, as two events:
 
@@ -131,26 +135,13 @@ As of 2025-08-31 the walk reaches the old supplier and not the new one; as of 20
 
 Their manager at 1 hop, and their manager's manager at 2.
 
-## A table that should be a graph
-
-When an app reaches for a table, ask what the rows are facts about. Each of these was asked for as a table:
-
-| Asked for | As a graph |
-|---|---|
-| A `uses` table keyed by character, time and ability, holding the event's fields (warden) | The use is already an event. Its fact is a link, character to the place or placeable it touched, at the event's time. |
-| A `news_cache` upserted by source URL (huttspawn) | An entry is a thing keyed by its URL; each fetch that finds it changed adds a row at its time. |
-| The runtime keeping the last hash of a form (kelex) | A form is a thing; its contract hash is a fact that changes, one row per version. The step reads the newest. |
-| A string table as one table of rows (kessel) | Each string is a fact about the node its id names, one row per locale and build. |
-
-The signs of a table where a graph belongs: an update, a delete, an upsert, a "last value", or a key that includes the event.
-
 ## Statements about statements
 
-When the app needs to say who said a fact and how sure they were, make the claim itself a thing: a `claim` row with its speaker, its sureness and its time, and links from the claim to what it is about. RDF 1.2's triple terms (a W3C Working Draft in 2026) do the same, giving each statement a reifier that further statements can describe. When nothing needs to be said about the fact, it stays a link with a weight.
+The blocks read a table that records who said a fact and how sure they were like any other table the ontology crate names. RDF 1.2's triple terms (a W3C Working Draft in 2026) give each statement a reifier that further statements can describe; an app that wants the same can keep its claims as things with links to what they are about.
 
-## Current practice
+## Related work
 
-Recent work on knowledge graphs, much of it for agent memory, has arrived where rannoch-graph already is:
+Recent work on knowledge graphs, much of it for agent memory, uses the same shapes Westwind uses:
 
 - **Two times on every fact.** Zep's Graphiti keeps when an edge was true and when it was recorded, and invalidates an edge rather than deleting it; papers in 2026 (TOKI, TGMS) build operators and stores on the same two times. In Westwind: `at` and `event`, and the -1 row.
 - **Every fact traces to its source.** Graphiti calls the raw input an episode. Here the episode is the event, and `why` walks to it.
