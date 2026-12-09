@@ -1,28 +1,17 @@
 # Queue
 
-The queue is a cursor that is always on. It reads each event as it is added to `_events` and hands it, by its ty, to the processor the app wires to that ty.
+The queue is a cursor that is always on. It reads each event as it is added to `_events` and hands it, by its type, to the step the app wires to that type.
 
-```
-  _events --> cursor (last id read) --> ty --> processor
-                                                              |
-                                  2  <------------------------+------------> -1
-                                  |                                            |
-                                  v                                            v
-                     done: writes, nexts and 2              the dead letter queue: a retry,
-                     committed together                     a new event with a later run_at,
-                                                            by the system's settings
-                                                                               |
-                                                                  ends with an error: a 2 whose
-                                                                  data is the error message. Done.
-```
+## The wall
+
+The queue and the system are rannoch's side. The store is the app's: every table in it is one the app's ontology crate designs and supplies. rannoch supplies no table on the store side, and no step reads or writes `_events`. A step sees its own event and the app's tables.
 
 ## Rules
 
-- `_events` is append-only: the queue adds an event as a row and changes it only to end it. It sets the event's status, 2 when it is done and -1 when it fails, and an event that ends in error is a 2 whose data is the error message. The one exception to append-only: a lane with trim on deletes its events once their rows are durable (FR-RANNOCH-132).
+- `_events` is append-only. A lane with trim on deletes its events once they are done (FR-RANNOCH-132).
 - The cursor is the id of the last event read. Ids are UUIDv7, so the cursor is a time.
-- A -1 goes to the dead letter queue. A retry is a new event, each with a later run_at than the one before, by the system's settings. A flow never names a retry. rannoch as built (rannoch-events, `queries.rs`) retries in place instead, rewriting the event's `attempts` and `run_at`; rannoch#263 changes that.
+- A -1 must have a reason, and goes to the dead letter queue. A retry is a new event with a growing `run_at`, by the system's settings.
 - An event that ends with an error is a 2 whose data is the error message, and it is done.
 - Every event's source is the event that added it, including each event the queue adds itself.
-- Only rannoch reads and writes `_events`. Flows and an app's steps never do: a step sees its own event's payload and the app's own tables. An outside caller that wants an event's outcome asks the app with a query ([query.md](query.md)); nobody polls the queue.
 
-Requirements: FR-RANNOCH-129. Design: RESEARCH 01a248a0-425c (the flow walk).
+Requirements: FR-RANNOCH-129.
