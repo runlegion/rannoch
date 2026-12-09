@@ -7,9 +7,10 @@ A processor is a step: it does one thing to one event and finishes it. The event
      1. read the payload       where the flow is
      2. read the store         what has happened since
      3. do its one thing
-     4. ctx.store()            write the app's rows
-        ctx.out(outlet, next)  put next events on its outlets
-        ctx.out_after(outlet, next, ms)
+     4. ctx.store()                      write the app's rows
+        ctx.out(outlet, data)            put what it made on an outlet;
+        ctx.out_after(outlet, data, ms)  the flow sends it on by that
+                                         outlet's next (flow.md)
      -> Ok:  its writes, its nexts and the event's 2
      -> Err: a -1, to the dead letter queue
 ```
