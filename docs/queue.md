@@ -1,6 +1,6 @@
 # Queue
 
-The queue is a cursor that is always on. It reads each event as it is added to `_events` and hands it, by its type, to the step the app wires to that type.
+The queue is a cursor that is always on. It reads each event as it is added to `_events` and hands it, by its type, to the step the app wires to that type. [event.md](event.md) draws an event's life.
 
 ## The wall
 

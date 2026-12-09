@@ -1,6 +1,6 @@
 # Processor
 
-A processor is a step: it does one thing to one event and emits. Like an app, a step is a producer: its events enter through the inbox ([inbox.md](inbox.md)). It implements rannoch-processor's root trait, and the queue calls it for every event of the type it is wired to.
+A processor is a step: it does one thing to one event and finishes it. The event's 2, its -1 and its nexts are events, so a step is a producer too ([event.md](event.md)). It implements rannoch-processor's root trait, and the queue calls it for every event of the type it is wired to.
 
 ```
   process(event, ctx)
