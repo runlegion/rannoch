@@ -1,6 +1,6 @@
 # Flow
 
-A flow is how an app's events move through its steps. Its document is wiring: each event type goes to one step, and each of that step's named outlets goes to an event type. Reading the wiring shows the whole flow.
+A flow is a complete command structure, as a workflow is: every event type it takes, the step that runs for each, and where each of that step's outcomes goes next. Its document is wiring: each event type goes to one step, and each of that step's named outlets goes to an event type. Reading the wiring shows the whole flow, from the events that enter it to every way it ends.
 
 | On event type | Step | Outlet | To event type |
 |---|---|---|---|
@@ -8,6 +8,23 @@ A flow is how an app's events move through its steps. Its document is wiring: ea
 | | | refused | order refused |
 | payment due | take_payment | paid | order paid |
 | | | late | payment check, later |
+
+## In workflow terms
+
+| Workflow | In a rannoch flow |
+|---|---|
+| The definition | The wiring |
+| A state and its task | An event type and the one step wired to it |
+| A transition | An outlet, wired to an event type |
+| A choice | The step picks the outlet |
+| Parallel, map | A step puts out many events on an outlet |
+| A join | A step that reads the store and goes on once everything it waits for has arrived |
+| A wait, a timer | A next with a `run_at` |
+| A run and its state | The events of one run, and the payload each carries |
+| The run's history | Its events in `_events`, each linked by its source to the one that caused it |
+| Retry | A -1, which the dead letter queue retries |
+| Fail | A step that finishes its event in error |
+| End | A step that finishes its event and puts out no next |
 
 ## The rules
 
