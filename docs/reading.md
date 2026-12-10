@@ -1,20 +1,22 @@
 # Reading your app's knowledge
 
-An app writes its knowledge with events and reads it with queries ([query.md](query.md)).
+An app writes its knowledge with events and reads it with queries. A query runs one step with no event, and the caller gets the step's result.
 
-## What an app sets up
+```
+  caller --> query (type, data) --> reads lane --> the step for its type
+  caller <-------------------- ctx.answer(result) <--------+
+```
 
-1. **A lane for reads,** in the settings file: a lane with `events = false`, listing each read's type.
+- A query is not an event: it has no id and no status, and it is never a row in `_events`.
+- It runs on a lane with `events = false`, which lists each read's type in the settings file. Each query has its own run, so a slow one holds up no other.
+- Its step is wired like any other. It reads through its crate's `queries.rs` or the ontology crate, and gives its result with `Ctx::answer`.
+- Its writes commit before it returns, and an event it emits is an ordinary event.
 
 ```toml
 [lane.reads]
 tys = [81, 82, 83]
 events = false
 ```
-
-2. **A step for each read,** wired like any other. It reads through its crate's `queries.rs` or calls the ontology crate, and gives its result with `Ctx::answer`.
-
-## Asking
 
 ```rust
 let answer = rannoch.sender().query(82, json!({ "node": customer, "at": at }))?;
@@ -25,12 +27,6 @@ match answer.await {
 }
 ```
 
-## Reading inside a flow
-
-A step handling an event reads its store the same way, through `queries.rs` or the ontology crate, and uses the answer itself to decide what to write and which outlet to use.
-
-## Warm reads
-
-rannoch-graph keeps warm walks in memory and folds in the rows each commit writes, so a repeated walk does not read the store (FR-RANNOCH-127). Each block's options and output are in rannoch-graph's crate documentation.
+A step handling an event reads the store the same way, and uses what it reads to decide what to write and which outlet to emit on. rannoch-graph keeps warm walks in memory and folds in the rows each commit writes, so a repeated walk does not read the store.
 
 Requirements: FR-RANNOCH-134, FR-RANNOCH-125, FR-RANNOCH-127.

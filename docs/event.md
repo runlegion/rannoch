@@ -1,41 +1,43 @@
 # The event
 
-What arrives in rannoch is an event, and the one step it is wired to finishes it.
+An event is what arrives in rannoch: an id, a type, its data, and its source, the event that emitted it when one did. rannoch keeps every event in `_events` and runs the one step wired to its type, which finishes it.
 
 ```
-  the app sends it, or a step puts it out as a next
+  emitted by the app, or by a step
      |
      v
-  inbox ............ stamps its id, a UUIDv7
+  inbox ............ stamps its id, a UUIDv7, and puts it in the lane for its
+     |               type; one with a run_at goes to the scheduled lane
+     v
+  lane ............. writes it to _events with its 0, in a batch, in id order
      |
      v
-  broker ........... puts it in its lane by its ty; one with a run_at waits
-     |               in the scheduled lane until then
-     v
-  _events .......... the event: id, ty, data, source; status 0
+  lane's cursor .... reads it when it is due, and sends its 1
      |
      v
-  lane's cursor .... reads it and sends its 1
+  its step ......... reads the event and the store, does its one thing,
+     |               and finishes the event:
      |
-     v
-  the step wired to its ty, one step of the app's flow
-     sees its own event and the app's store, does its one thing,
-     and finishes the event:
+     +--> its 2 ...... done: its writes and its nexts commit with it
      |
-     +--> done ............ its 2, with its writes and its nexts, committed together
+     +--> its 2 ...... done in error: its data is the error message
      |
-     +--> done in error ... its 2, whose data is the error message
-     |
-     +--> failed .......... its -1, with the reason; nothing it wrote is kept
-                              |
-                              v
-                            the dead letter queue retries it: a new event whose
-                            source is this one, with a later run_at, by the
-                            system's settings
+     +--> its -1 ..... failed, with the reason, and nothing it wrote is kept;
+                       the dead letter queue retries it as a new event, its
+                       source this one, with a growing run_at
 ```
 
-Each next goes on through the flow: the wiring sends it to the step for its type ([flow.md](flow.md)). The 1, the 2, the -1 and every next are events too: rows in `_events` whose source is this event. So a step is a producer: it finishes its event, whether or not it puts out a next. A step with nothing more to do finishes its event with its 2.
+An event's 0, 1, 2 and -1 are events too, each with the event as its source, and so are the nexts a step emits. So a step is a producer: finishing its event emits its 2, whether or not it emits a next.
 
-Everything above the step is rannoch's side of the wall ([queue.md](queue.md)). The step sees only its own event and the app's store.
+## The wall
 
-Requirements: FR-RANNOCH-119, FR-RANNOCH-129, FR-RANNOCH-132.
+The inbox, the lanes, `_events`, the cursors and the dead letter queue are rannoch's side. The store is the app's: every table in it is one the app's ontology crate designs and supplies, and rannoch supplies none. A step sees its own event and the store; no step reads or writes `_events`.
+
+## Lanes
+
+- Lanes, and the types each holds, come only from the settings file, never from a step. A type no lane lists goes to the default lane, which runs its events one at a time.
+- A lane writes its batch when the batch reaches the lane's memory limit or its heartbeat expires.
+- Ids from one rannoch strictly increase. A lane's cursor is the id of the last event it read, so it is a time.
+- `_events` is append-only, except that a lane with trim on deletes its events once they are done.
+
+Requirements: FR-RANNOCH-129, FR-RANNOCH-132.
