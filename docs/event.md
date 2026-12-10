@@ -34,7 +34,7 @@ What arrives in rannoch is an event, and the one step it is wired to finishes it
                             system's settings
 ```
 
-What it puts on an outlet goes on by that outlet's next in the flow: a `to`, a `branch` or a `wait` ([flow.md](flow.md)). The 1, the 2, the -1 and every next are events too: rows in `_events` whose source is this event. So a step is a producer: it finishes its event, whether or not it puts out a next. A step with nothing more to do finishes its event with its 2.
+Each next goes on through the flow: the wiring sends it to the step for its type ([flow.md](flow.md)). The 1, the 2, the -1 and every next are events too: rows in `_events` whose source is this event. So a step is a producer: it finishes its event, whether or not it puts out a next. A step with nothing more to do finishes its event with its 2.
 
 Everything above the step is rannoch's side of the wall ([queue.md](queue.md)). The step sees only its own event and the app's store.
 

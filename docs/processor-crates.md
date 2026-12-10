@@ -1,16 +1,19 @@
 # Writing a processor crate
 
-A `processor-*` crate holds an app's steps. rannoch keeps the six rules and the flow's control structures in [flow.md](flow.md): a `to`, a `branch` and a `wait` send on what a step puts out, so a branch, a fan-out, a timer and a deadline are wiring. Everything else a flow needs, the app builds as steps from those rules, a read of its store, and `run_at`.
+A `processor-*` crate holds an app's steps. rannoch keeps the six rules in [flow.md](flow.md); everything else a flow needs, the app builds as steps from those rules, a read of its store, and `run_at`.
 
 ## Patterns
 
 | Pattern | How | Proven by |
 |---|---|---|
+| Branch | The step chooses an outlet. | round 1, P8 |
+| Fan-out | One event emits many: an archive's 5,000 units. | round 2, F3 |
 | Gather | Each arrival records itself; the one that finds the count complete emits once. | round 2, F3; round 3, W1 |
 | Join | Two facts arrive in either order; whichever finds the other already stored acts. | round 2, F4; round 3, W2 |
 | Guard | A step that acts on the world first reads the store for what has happened since. | round 2, F5; round 3, W6 |
 | Latest per key | Each change writes a row for its key; the step finishes its event when a newer change for its key is stored. | round 5, T1 |
 | Settle | Each change emits a check with a later `run_at`; the check that finds a newer change finishes its event. | round 5, T1 |
+| Deadline | The step emits a check with a later `run_at`; when it fires, it reads whether the thing happened. | round 1, P2, P4; round 5, D1 |
 | Schedule | The step emits itself for the next run time, computed from now. | round 2, F11 |
 
 The guard, from Westwind's order flow (round 1; round 3, W6). A cancel can land between `paid` and `ship`; the payload cannot know, so `ship` reads the store first:
@@ -61,7 +64,7 @@ Each of these asks the queue to be something else. The right form is on the righ
 
 | Instead of | Write |
 |---|---|
-| A flow run with state, joined to its reply by a correlation id | The reply as an event carrying the key it answers: a `wait` for it by that key, or a gather or join that reads the store by it. |
+| A flow run with state, joined to its reply by a correlation id | The reply as an event carrying the key it answers; a gather or join reads the store by that key. |
 | Asking the queue to coalesce, skip or replace events it holds | Events stay events. The step reads the store and, when it is stale, finishes its event. |
 | An outside system as the queue, with rannoch holding nothing | The outside system is a producer; its reports arrive as events. |
 | Running to empty and stopping | A queue runs for the life of the app. Waiting events cost nothing. |
