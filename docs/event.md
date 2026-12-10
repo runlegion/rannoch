@@ -1,6 +1,6 @@
 # The event
 
-An event is what arrives in rannoch: an id, a type, its data, and its source, the event that emitted it when one did. rannoch keeps every event in `_events` and runs the one step wired to its type, which finishes it.
+An event is what arrives in rannoch: an id, a type, its data, and its source, the event that emitted it when one did. rannoch keeps every event in `_events` and runs the one step that takes its type, which finishes it.
 
 ```
   emitted by the app, or by a step
