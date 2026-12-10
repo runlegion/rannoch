@@ -1,6 +1,6 @@
 # Your app's own crates
 
-An app on rannoch brings two kinds of crate: `processor-*` crates, which hold its steps, and one ontology crate, which holds every table in its store. At load, rannoch checks what each step takes and gives, each step's options, and every query against the store's schema, and fails listing every error.
+An app on rannoch brings two kinds of crate: `processor-*` crates, which hold its steps, and one ontology crate, which holds every table in its store. At load, rannoch checks the wiring against the steps' outlets, each step's options, and every query against the store's schema, and fails listing every error.
 
 ## A processor crate
 
@@ -41,6 +41,6 @@ Those are Westwind's choices. What an app's tables are and what its rows carry a
 
 ## Stock steps
 
-rannoch ships `rannoch-processor-retrieve` (an API call), `rannoch-processor-agent` (an agent) and `rannoch-processor-onnx` (a local model). An app registers the ones it uses, and supplies what they reach of its own, such as retrieve's `Source`.
+rannoch ships `rannoch-processor-retrieve` (an API call), `rannoch-processor-agent` (an agent) and `rannoch-processor-onnx` (a local model). An app wires the ones it uses, and supplies what they reach of its own, such as retrieve's `Source`.
 
 Proof: rannoch branch `toys/processor-root`, round 5. Requirements: FR-RANNOCH-119, FR-RANNOCH-124, FR-RANNOCH-125.
