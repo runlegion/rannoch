@@ -41,7 +41,7 @@ The root knows nothing about what steps do, and imports no step's crate.
 - **Loop:** a step gives a type taken earlier, or its own: take_payment gives payment due.
 - **Wait:** an event emitted with a `run_at`: when a payment is late, take_payment emits payment due a day later.
 - **Fan-out:** the step emits many events.
-- **Join:** each arrival records itself in the store, and the one that finds them all emits the next.
+- **Join:** each arrival records itself in the store, and the one that finds them all there emits the event that follows.
 - **End:** the step gives nothing: ship and notify.
 - **Error:** the step returns `Err`, and its -1 goes to the dead letter queue, which retries it by the system's settings. An event that ends with an error is a 2 whose data is the error message, and it is done.
 

@@ -18,7 +18,7 @@ An event is what arrives in rannoch: an id, a type, its data, and its source, th
   its step ......... reads the event and the store, does its one thing,
      |               and finishes the event:
      |
-     +--> its 2 ...... done: its writes and its nexts commit with it
+     +--> its 2 ...... done: its writes and its events commit with it
      |
      +--> its 2 ...... done in error: its data is the error message
      |
@@ -27,7 +27,7 @@ An event is what arrives in rannoch: an id, a type, its data, and its source, th
                        source this one, with a growing run_at
 ```
 
-An event's 0, 1, 2 and -1 are events too, each with the event as its source, and so are the nexts a step emits. So a step is a producer: finishing its event emits its 2, whether or not it emits a next.
+An event's 0, 1, 2 and -1 are events too, each with the event as its source, and so is every event a step emits. So a step is a producer: finishing its event emits its 2, whether or not it emits anything else.
 
 ## The wall
 
