@@ -1328,6 +1328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rannoch-flow"
+version = "0.3.1"
+dependencies = [
+ "chrono",
+ "rannoch-core",
+ "uuid",
+]
+
+[[package]]
 name = "rannoch-graph"
 version = "0.3.1"
 dependencies = [
