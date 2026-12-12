@@ -1,315 +1,366 @@
 #![warn(missing_docs)]
-//! A flow is an app's steps in order: the processor assigned to each, and what is next after
-//! each.
+//! A flow is a JSON document the app keeps in its flows directory: the steps an event of one
+//! type goes through, and what each step sends on.
 //!
-//! An event's type names its flow, and every event of a flow has that type. Where the flow is
-//! rides in the event's payload, as its `step`; the payload's format is documented on
-//! [`rannoch_processor`]. For each event the flow reads the payload, runs the processor
-//! assigned to that step on the data, and adds the result to the data. That data goes out as
-//! the next event, for the step the flow says is next, with this event as its source.
+//! An app adds a flow by adding a document, and changes one by editing it. [`Flows::load`]
+//! reads the directory when the app starts, so a restart is all a new or edited flow needs:
+//! nothing is compiled.
 //!
-//! A flow's first event has no step and runs the first one. The last step has no next, so
-//! nothing goes out and the flow ends there. The flow keeps nothing between events: no state
-//! outside the payload, no record of its own and no done. What its steps leave in `_events`,
-//! each event pointing at its source, is the flow's record.
+//! The directory is named in the app's settings file, which rannoch-settings loads:
 //!
-//! What is next after a step is one of three things, or nothing:
-//!
-//! - `next`: [`Next::to`] names the step that follows.
-//! - `if`: [`Next::if_else`] chooses between two nexts by a test of the data.
-//! - `when`: [`Next::when`] gives what follows its `run_at`, the one way to schedule.
-//!
-//! # Example
-//!
-//! Accept an order, next take payment, next ship. One processor is assigned to all three steps.
-//!
+//! ```toml
+//! [flow]
+//! dir = "flows"
 //! ```
-//! use rannoch_core::{Event, Status, clock};
-//! use rannoch_flow::{Flow, Next, Step};
-//! use rannoch_processor::{Data, Processor, state};
-//! use serde_json::json;
 //!
-//! #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-//! enum Ty {
-//!     Order,
-//! }
+//! `flows` is the default. A path that is not absolute is taken from the directory the app
+//! runs in.
 //!
-//! /// Marks the order with what was done to it.
-//! struct Mark(&'static str);
+//! # The document
 //!
-//! impl Processor for Mark {
-//!     fn run(&self, _: &Data) -> Result<Data, String> {
-//!         Ok([(self.0.to_owned(), json!(true))].into_iter().collect())
-//!     }
-//! }
-//!
-//! # fn main() -> Result<(), String> {
-//! let orders = Flow::new(
-//!     Ty::Order,
-//!     [
-//!         Step::new("accept", Mark("accepted"), Next::to("pay")),
-//!         Step::new("pay", Mark("paid"), Next::to("ship")),
-//!         Step::new("ship", Mark("shipped"), Next::End),
-//!     ],
-//! )?;
-//!
-//! let order = Event {
-//!     id: clock::new_id(),
-//!     source: None,
-//!     ty: Ty::Order,
-//!     data: r#"{ "data": { "order": 7 } }"#.to_owned(),
-//!     run_at: None,
-//!     status: Status::Added,
-//! };
-//! let pay = orders.run(&order)?.ok_or("accept has a next")?;
-//!
-//! assert_eq!(pay.ty, Ty::Order);
-//! assert_eq!(pay.source, Some(order.id));
-//! let payload = state(&pay.data)?;
-//! assert_eq!(payload.step.as_deref(), Some("pay"));
-//! assert_eq!(payload.data.get("accepted"), Some(&json!(true)));
-//! # Ok(())
-//! # }
+//! ```json
+//! {"name": "order", "ty": 1, "takes": {"order": "number"},
+//!  "steps": [
+//!    {"do": "accept"},
+//!    {"do": "pay", "next": {"branch": {"on": "paid",
+//!       "cases": [{"when": true, "next": {"ty": 2, "shape": {"order": "$order"}}}],
+//!       "else": {"ty": 3, "delay_ms": 60000}}}}]}
 //! ```
+//!
+//! - `name`: what the app calls the flow.
+//! - `ty`: the type of the events it is for. One type has one flow.
+//! - `takes`: the fields its first event's data holds, each with its type. Kept, not yet checked.
+//! - `steps`: in order. A step's `do` names the processor that runs it, one of those the app
+//!   hands [`Flows::load`]. A flow with no steps keeps its events and does nothing more.
+//! - `next`: an event the step sends on to another flow, by that flow's `ty`. Its data is the
+//!   `shape`, where `"$field"` reads that field of the step's data, or all of the data when
+//!   there is no `shape`. A `delay_ms` makes it due that long after.
+//! - `branch`: a `next` chosen by the value of the field `on`: the `next` of the first case
+//!   whose `when` equals it, or else the branch's `else`, when it has one.
+//!
+//! # One event, one step
+//!
+//! Every event of a flow has the flow's type, and where the flow is rides in the event's
+//! payload as its `step`: the step's number, counting from 1. A flow's first event has none
+//! and runs the first step. The payload's format is documented on [`rannoch_processor`].
+//!
+//! For each event the flow runs that one step's processor on the data and adds the result to
+//! the data. It then gives the events to send, each with this event as its source: the event
+//! for the step that follows, when there is one, and the step's `next`, when it has one. The
+//! flow keeps nothing between events; what its steps leave in `_events` is its record.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-use rannoch_core::{Event, Status};
+use chrono::Duration;
+use rannoch_core::{Event, Status, clock};
 use rannoch_processor::{Data, Failure, Payload, Processor, emit, state};
+use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
-/// An `if`'s test of the data, with the step's result added.
-pub type Test = Box<dyn Fn(&Data) -> bool + Send + Sync>;
+/// The app's processors, each under the name a step's `do` calls it by.
+pub type Processors = HashMap<String, Arc<dyn Processor>>;
 
-/// A `when`'s time, read from the data, with the step's result added.
-pub type Due = Box<dyn Fn(&Data) -> DateTime<Utc> + Send + Sync>;
-
-/// What is next after a step.
-pub enum Next {
-    /// Nothing: the flow ends with this step.
-    End,
-    /// `next`: the step of this flow that follows, by its name.
-    To(String),
-    /// `if`: the first follows when the test holds for the data, otherwise the second.
-    If(Test, Box<Next>, Box<Next>),
-    /// `when`: what follows comes due at the time read from the data.
-    When(Due, Box<Next>),
+/// The `[flow]` section of the app's settings file.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct Settings {
+    /// The app's flows directory.
+    dir: PathBuf,
 }
 
-impl Next {
-    /// `next`: the step named `step` follows.
-    #[must_use]
-    pub fn to(step: &str) -> Self {
-        Self::To(step.to_owned())
-    }
-
-    /// `if`: `then` follows when `test` holds for the data, otherwise `otherwise`.
-    #[must_use]
-    pub fn if_else(
-        test: impl Fn(&Data) -> bool + Send + Sync + 'static,
-        then: Self,
-        otherwise: Self,
-    ) -> Self {
-        Self::If(Box::new(test), Box::new(then), Box::new(otherwise))
-    }
-
-    /// `when`: `next` follows, due at the time `due` reads from the data.
-    #[must_use]
-    pub fn when(due: impl Fn(&Data) -> DateTime<Utc> + Send + Sync + 'static, next: Self) -> Self {
-        Self::When(Box::new(due), Box::new(next))
-    }
-
-    /// The step that follows for this data and when it is due, or `None` at the flow's end.
-    fn of(&self, data: &Data) -> Option<(&str, Option<DateTime<Utc>>)> {
-        match self {
-            Self::End => None,
-            Self::To(step) => Some((step, None)),
-            Self::If(test, then, otherwise) => {
-                if test(data) {
-                    then.of(data)
-                } else {
-                    otherwise.of(data)
-                }
-            }
-            Self::When(due, next) => next.of(data).map(|(step, _)| (step, Some(due(data)))),
-        }
-    }
-
-    /// Every step this can lead to.
-    fn steps(&self) -> Vec<&str> {
-        match self {
-            Self::End => Vec::new(),
-            Self::To(step) => vec![step],
-            Self::If(_, then, otherwise) => [then.steps(), otherwise.steps()].concat(),
-            Self::When(_, next) => next.steps(),
-        }
-    }
-}
-
-impl fmt::Debug for Next {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::End => f.write_str("End"),
-            Self::To(step) => f.debug_tuple("To").field(step).finish(),
-            Self::If(_, then, otherwise) => {
-                f.debug_tuple("If").field(then).field(otherwise).finish()
-            }
-            Self::When(_, next) => f.debug_tuple("When").field(next).finish(),
-        }
-    }
-}
-
-/// One step of a flow: its name, the processor the flow assigns it, and what is next.
-pub struct Step {
-    name: String,
-    processor: Box<dyn Processor>,
-    next: Next,
-}
-
-impl Step {
-    /// The step `name`: `processor` does its one thing, and `next` says what follows.
-    #[must_use]
-    pub fn new(name: &str, processor: impl Processor + 'static, next: Next) -> Self {
+impl Default for Settings {
+    fn default() -> Self {
         Self {
-            name: name.to_owned(),
-            processor: Box::new(processor),
-            next,
+            dir: PathBuf::from("flows"),
         }
     }
 }
 
-impl fmt::Debug for Step {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Step")
-            .field("name", &self.name)
-            .field("next", &self.next)
-            .finish_non_exhaustive()
+/// A flow document.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Doc {
+    name: String,
+    ty: u16,
+    #[serde(default)]
+    #[allow(dead_code)] // kept for the check of a first event's data, which is not written
+    takes: Data,
+    steps: Vec<StepDoc>,
+}
+
+/// A step of a flow document.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepDoc {
+    r#do: String,
+    next: Option<NextDoc>,
+}
+
+/// What a step sends on.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum NextDoc {
+    /// A next chosen by a field's value.
+    Branch { branch: BranchDoc },
+    /// An event to another flow.
+    To(ToDoc),
+}
+
+/// An event to the flow of one `ty`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToDoc {
+    ty: u16,
+    shape: Option<Data>,
+    delay_ms: Option<i64>,
+}
+
+/// A branch on the value of one field.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchDoc {
+    on: String,
+    cases: Vec<CaseDoc>,
+    r#else: Option<Box<NextDoc>>,
+}
+
+/// One case of a branch.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseDoc {
+    when: Value,
+    next: NextDoc,
+}
+
+impl NextDoc {
+    /// Every `ty` this next can send to.
+    fn tys(&self) -> Vec<u16> {
+        match self {
+            Self::To(to) => vec![to.ty],
+            Self::Branch { branch } => branch
+                .cases
+                .iter()
+                .map(|case| &case.next)
+                .chain(branch.r#else.as_deref())
+                .flat_map(Self::tys)
+                .collect(),
+        }
+    }
+
+    /// The event to send for this data, or none when no case of a branch matches.
+    fn of(&self, data: &Data) -> Option<&ToDoc> {
+        match self {
+            Self::To(to) => Some(to),
+            Self::Branch { branch } => {
+                let value = data.get(&branch.on).unwrap_or(&Value::Null);
+                branch
+                    .cases
+                    .iter()
+                    .find(|case| case.when == *value)
+                    .map(|case| &case.next)
+                    .or(branch.r#else.as_deref())
+                    .and_then(|next| next.of(data))
+            }
+        }
     }
 }
 
-/// One of an app's flows: the type of its events, and its steps in order.
-#[derive(Debug)]
-pub struct Flow<T> {
-    ty: T,
+/// A step, with the processor its `do` names.
+struct Step {
+    processor: Arc<dyn Processor>,
+    next: Option<NextDoc>,
+}
+
+/// One flow, as its document says.
+struct Flow {
+    name: String,
     steps: Vec<Step>,
 }
 
-impl<T: Copy> Flow<T> {
-    /// The flow for events of type `ty`, with these steps. The first is where the flow starts.
+/// An app's flows, read from its flows directory, each found by the type of its events.
+pub struct Flows<T> {
+    flows: HashMap<T, Flow>,
+}
+
+impl<T> fmt::Debug for Flows<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<&str> = self.flows.values().map(|flow| flow.name.as_str()).collect();
+        names.sort_unstable();
+        f.debug_struct("Flows").field("flows", &names).finish()
+    }
+}
+
+impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
+    /// Reads the app's flows directory, the `dir` of the settings file's `[flow]` section, with
+    /// `processors` for the steps.
+    ///
+    /// The app calls this when it starts, after its settings are loaded. A document added or
+    /// edited since the last start is read here like any other.
     ///
     /// # Errors
     ///
-    /// What is wrong with the steps: there are none, two have one name, or a next names a step
-    /// the flow does not have.
-    pub fn new(ty: T, steps: impl IntoIterator<Item = Step>) -> Result<Self, String> {
-        let steps: Vec<Step> = steps.into_iter().collect();
-        if steps.is_empty() {
-            return Err("a flow has at least one step".to_owned());
-        }
-        for (at, step) in steps.iter().enumerate() {
-            if steps.iter().take(at).any(|before| before.name == step.name) {
-                return Err(format!("two steps are named {}", step.name));
+    /// As [`Flows::read`].
+    pub fn load(processors: &Processors) -> Result<Self, String> {
+        let settings: Settings = rannoch_settings::section("flow");
+        Self::read(&settings.dir, processors)
+    }
+
+    /// Reads every `.json` document in `dir` as a flow, with `processors` for its steps.
+    ///
+    /// # Errors
+    ///
+    /// Everything wrong with the directory, one line each, naming the document: it cannot be
+    /// read, it is not a flow document, its `ty` or a next's `ty` is not one of the app's, two
+    /// documents are for one `ty`, or a step's `do` names no processor.
+    pub fn read(dir: &Path, processors: &Processors) -> Result<Self, String> {
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|error| format!("{}: {error}", dir.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        paths.sort();
+
+        let mut flows = HashMap::new();
+        let mut wrong = Vec::new();
+        for path in paths {
+            let file = path.display();
+            let doc = std::fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| {
+                    serde_json::from_str::<Doc>(&text).map_err(|error| error.to_string())
+                });
+            let doc = match doc {
+                Ok(doc) => doc,
+                Err(error) => {
+                    wrong.push(format!("{file}: {error}"));
+                    continue;
+                }
+            };
+            let Ok(ty) = T::try_from(doc.ty) else {
+                wrong.push(format!("{file}: ty {} is not the app's", doc.ty));
+                continue;
+            };
+            let mut steps = Vec::new();
+            for step in doc.steps {
+                for next in step.next.iter().flat_map(NextDoc::tys) {
+                    if T::try_from(next).is_err() {
+                        wrong.push(format!("{file}: a next's ty {next} is not the app's"));
+                    }
+                }
+                match processors.get(&step.r#do) {
+                    Some(processor) => steps.push(Step {
+                        processor: Arc::clone(processor),
+                        next: step.next,
+                    }),
+                    None => wrong.push(format!("{file}: no processor is named {}", step.r#do)),
+                }
             }
-            let has = |name: &str| steps.iter().any(|step| step.name == name);
-            if let Some(missing) = step.next.steps().into_iter().find(|next| !has(next)) {
-                return Err(format!(
-                    "the next of {} names {missing}, which is not a step of the flow",
-                    step.name
+            let flow = Flow {
+                name: doc.name,
+                steps,
+            };
+            if flows.insert(ty, flow).is_some() {
+                wrong.push(format!(
+                    "{file}: another document is for ty {}: one type, one flow",
+                    doc.ty
                 ));
             }
         }
-        Ok(Self { ty, steps })
+        if wrong.is_empty() {
+            Ok(Self { flows })
+        } else {
+            Err(wrong.join("\n"))
+        }
     }
 
-    /// The type of this flow's events.
-    #[must_use]
-    pub fn ty(&self) -> T {
-        self.ty
-    }
-
-    /// Runs the step this event is for and gives the event that follows, ready to send, or
-    /// `None` when the flow ends with this step.
+    /// Runs the step this event is for, in the flow its type names, and gives the events to
+    /// send, each with this event as its source.
     ///
-    /// The event that follows has this event as its source and the flow's type. Its payload
-    /// names the next step and holds the data with this step's result added, and a `when` sets
-    /// its `run_at`. Nothing of the run is kept.
+    /// The events are, in order: the one for the step that follows in this flow, its payload
+    /// holding that step's number and the data with this step's result added; and the step's
+    /// `next`, the first event of another flow. A flow's last step with no `next` gives none,
+    /// and the flow ends there.
     ///
     /// # Errors
     ///
-    /// The [`Failure`] for the event's -1: the payload is out of format, the flow has no step
-    /// of the name the payload gives, or the step's processor failed.
-    pub fn run(&self, event: &Event<T, String>) -> Result<Option<Event<T, String>>, Failure> {
-        let Payload { step: at, data } =
-            state(&event.data).map_err(|reason| Failure { step: None, reason })?;
-        let step = match &at {
-            None => self.steps.first(),
-            Some(name) => self.steps.iter().find(|step| step.name == *name),
-        };
-        let Some(step) = step else {
-            return Err(Failure {
-                step: at,
-                reason: "the flow has no step of that name".to_owned(),
-            });
-        };
-        let result = step.processor.run(&data).map_err(|reason| Failure {
-            step: Some(step.name.clone()),
+    /// The [`Failure`] for the event's -1: no flow is for the event's type, the payload is out
+    /// of format or names a step the flow does not have, the step's processor failed, or a
+    /// `shape` reads a field the data does not hold.
+    pub fn run(&self, event: &Event<T, String>) -> Result<Vec<Event<T, String>>, Failure> {
+        let fail = |step: &Option<String>, reason: String| Failure {
+            step: step.clone(),
             reason,
-        })?;
+        };
+        let Payload { step: at, data } =
+            state(&event.data).map_err(|reason| fail(&None, reason))?;
+        let Some(flow) = self.flows.get(&event.ty) else {
+            return Err(fail(&at, "no flow is for this event's type".to_owned()));
+        };
+        let number = match &at {
+            None => 1,
+            Some(text) => text
+                .parse::<usize>()
+                .ok()
+                .filter(|number| (1..=flow.steps.len()).contains(number))
+                .ok_or_else(|| fail(&at, format!("{} has no step {text}", flow.name)))?,
+        };
+        let Some(step) = flow.steps.get(number - 1) else {
+            return Ok(Vec::new()); // a flow with no steps keeps its events and does no more
+        };
+        let at = Some(number.to_string());
+        let result = step
+            .processor
+            .run(&data)
+            .map_err(|reason| fail(&at, reason))?;
         let data = emit(data, result);
-        Ok(step.next.of(&data).map(|(next, run_at)| Event {
+
+        let send = |ty, step, data, run_at| Event {
             id: Uuid::nil(), // rannoch sets the id at accept
             source: Some(event.id),
-            ty: self.ty,
-            data: Payload {
-                step: Some(next.to_owned()),
-                data,
-            }
-            .json(),
+            ty,
+            data: Payload { step, data }.json(),
             run_at,
             status: Status::Added,
-        }))
+        };
+        let mut events = Vec::new();
+        if number < flow.steps.len() {
+            let following = Some((number + 1).to_string());
+            events.push(send(event.ty, following, data.clone(), None));
+        }
+        if let Some(to) = step.next.as_ref().and_then(|next| next.of(&data)) {
+            let ty = T::try_from(to.ty)
+                .map_err(|_| fail(&at, format!("ty {} is not the app's", to.ty)))?;
+            let shaped = match &to.shape {
+                None => data,
+                Some(shape) => shaped(shape, &data).map_err(|reason| fail(&at, reason))?,
+            };
+            let run_at = to
+                .delay_ms
+                .map(|ms| clock::now() + Duration::milliseconds(ms));
+            events.push(send(ty, None, shaped, run_at));
+        }
+        Ok(events)
     }
 }
 
-/// An app's flows, each found by the type of its events.
-#[derive(Debug)]
-pub struct Flows<T> {
-    flows: HashMap<T, Flow<T>>,
-}
-
-impl<T: Copy + Eq + Hash + fmt::Debug> Flows<T> {
-    /// These flows.
-    ///
-    /// # Errors
-    ///
-    /// Names the type that two of the flows are for: one type, one flow.
-    pub fn new(flows: impl IntoIterator<Item = Flow<T>>) -> Result<Self, String> {
-        let mut by_type = HashMap::new();
-        for flow in flows {
-            let ty = flow.ty;
-            if by_type.insert(ty, flow).is_some() {
-                return Err(format!("two flows are for {ty:?}: one type, one flow"));
-            }
-        }
-        Ok(Self { flows: by_type })
-    }
-
-    /// Runs the event's step in the flow its type names, as [`Flow::run`] does.
-    ///
-    /// # Errors
-    ///
-    /// The [`Failure`] for the event's -1: the flow's own, or that no flow is for this event's
-    /// type.
-    pub fn run(&self, event: &Event<T, String>) -> Result<Option<Event<T, String>>, Failure> {
-        match self.flows.get(&event.ty) {
-            Some(flow) => flow.run(event),
-            None => Err(Failure {
-                step: None,
-                reason: format!("no flow is for {:?}", event.ty),
-            }),
-        }
-    }
+/// The data a `shape` gives: each `"$field"` replaced by that field of `data`.
+fn shaped(shape: &Data, data: &Data) -> Result<Data, String> {
+    shape
+        .iter()
+        .map(|(key, value)| {
+            let value = match value.as_str().and_then(|text| text.strip_prefix('$')) {
+                None => value.clone(),
+                Some(field) => data.get(field).cloned().ok_or_else(|| {
+                    format!("the shape reads {field}, which the data does not hold")
+                })?,
+            };
+            Ok((key.clone(), value))
+        })
+        .collect()
 }

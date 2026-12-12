@@ -1,0 +1,6 @@
+{"name": "order", "ty": 1, "takes": {"order": "number"},
+ "steps": [
+   {"do": "accept"},
+   {"do": "pay", "next": {"branch": {"on": "paid",
+      "cases": [{"when": true, "next": {"ty": 2, "shape": {"order": "$order", "by": "post"}}}],
+      "else": {"ty": 3, "delay_ms": 60000}}}}]}

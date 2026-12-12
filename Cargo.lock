@@ -1337,7 +1337,10 @@ dependencies = [
  "chrono",
  "rannoch-core",
  "rannoch-processor",
+ "rannoch-settings",
+ "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 
