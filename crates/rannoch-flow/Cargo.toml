@@ -6,7 +6,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-chrono = { version = "0.4", default-features = false }
 rannoch-core = { path = "../rannoch-core" }
 rannoch-processor = { path = "../rannoch-processor" }
 rannoch-settings = { path = "../rannoch-settings" }

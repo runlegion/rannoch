@@ -108,7 +108,7 @@ async fn a_branch_sends_the_next_of_the_case_its_field_equals_shaped_from_the_da
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_branch_with_no_matching_case_sends_its_else_due_after_its_delay() -> Result<()> {
+async fn a_branch_with_no_matching_case_sends_its_else() -> Result<()> {
     let pay = event(
         1,
         &json!({"step": "2", "data": {"order": 7, "card": "declined"}}),
@@ -117,10 +117,7 @@ async fn a_branch_with_no_matching_case_sends_its_else_due_after_its_delay() -> 
 
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].ty, 3);
-    assert_eq!(
-        sent[0].run_at,
-        Some(clock::now() + chrono::Duration::milliseconds(60_000))
-    );
+    assert_eq!(sent[0].run_at, None);
     let payload = state(&sent[0].data)?;
     assert_eq!(
         payload.data.get("paid"),

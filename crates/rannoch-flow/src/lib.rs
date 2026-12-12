@@ -24,7 +24,7 @@
 //!    {"do": "accept"},
 //!    {"do": "pay", "next": {"branch": {"on": "paid",
 //!       "cases": [{"when": true, "next": {"ty": 2, "shape": {"order": "$order"}}}],
-//!       "else": {"ty": 3, "delay_ms": 60000}}}}]}
+//!       "else": {"ty": 3}}}}]}
 //! ```
 //!
 //! - `name`: what the app calls the flow.
@@ -34,7 +34,7 @@
 //!   hands [`Flows::load`]. A flow with no steps keeps its events and does nothing more.
 //! - `next`: an event the step sends on to another flow, by that flow's `ty`. Its data is the
 //!   `shape`, where `"$field"` reads that field of the step's data, or all of the data when
-//!   there is no `shape`. A `delay_ms` makes it due that long after.
+//!   there is no `shape`.
 //! - `branch`: a `next` chosen by the value of the field `on`: the `next` of the first case
 //!   whose `when` equals it, or else the branch's `else`, when it has one.
 //!
@@ -55,8 +55,7 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::Duration;
-use rannoch_core::{Event, Status, clock};
+use rannoch_core::{Event, Status};
 use rannoch_processor::{Data, Failure, Payload, Processor, emit, state};
 use serde::Deserialize;
 use serde_json::Value;
@@ -117,7 +116,6 @@ enum NextDoc {
 struct ToDoc {
     ty: u16,
     shape: Option<Data>,
-    delay_ms: Option<i64>,
 }
 
 /// A branch on the value of one field.
@@ -320,18 +318,18 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
             .map_err(|reason| fail(&at, reason))?;
         let data = emit(data, result);
 
-        let send = |ty, step, data, run_at| Event {
+        let send = |ty, step, data| Event {
             id: Uuid::nil(), // rannoch sets the id at accept
             source: Some(event.id),
             ty,
             data: Payload { step, data }.json(),
-            run_at,
+            run_at: None,
             status: Status::Added,
         };
         let mut events = Vec::new();
         if number < flow.steps.len() {
             let following = Some((number + 1).to_string());
-            events.push(send(event.ty, following, data.clone(), None));
+            events.push(send(event.ty, following, data.clone()));
         }
         if let Some(to) = step.next.as_ref().and_then(|next| next.of(&data)) {
             let ty = T::try_from(to.ty)
@@ -340,10 +338,7 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
                 None => data,
                 Some(shape) => shaped(shape, &data).map_err(|reason| fail(&at, reason))?,
             };
-            let run_at = to
-                .delay_ms
-                .map(|ms| clock::now() + Duration::milliseconds(ms));
-            events.push(send(ty, None, shaped, run_at));
+            events.push(send(ty, None, shaped));
         }
         Ok(events)
     }

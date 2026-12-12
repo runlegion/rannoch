@@ -1334,7 +1334,6 @@ dependencies = [
 name = "rannoch-flow"
 version = "0.3.1"
 dependencies = [
- "chrono",
  "rannoch-core",
  "rannoch-processor",
  "rannoch-settings",
