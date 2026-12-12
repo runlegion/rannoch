@@ -38,6 +38,22 @@
 //! - `branch`: a `next` chosen by the value of the field `on`: the `next` of the first case
 //!   whose `when` equals it, or else the branch's `else`, when it has one.
 //!
+//! # A bypass lane
+//!
+//! A lane with `bypass = true` in the settings file lists the `ty`s that are answered at once:
+//!
+//! ```toml
+//! [lane.reads]
+//! tys = [9]
+//! bypass = true
+//! ```
+//!
+//! The app asks with [`Flows::query`]. The flow for that `ty` runs right then, its steps one
+//! after another, and its data goes back to the caller. Nothing of it is an event: no id, no
+//! status and no retry. Every step of such a flow is a query processor, one whose
+//! [`Processor::query`] says so, and none has a `next`; the load refuses a flow that breaks
+//! either rule.
+//!
 //! # One event, one step
 //!
 //! Every event of a flow has the flow's type, and where the flow is rides in the event's
@@ -78,6 +94,16 @@ impl Default for Settings {
             dir: PathBuf::from("flows"),
         }
     }
+}
+
+/// One `[lane.<name>]` section of the app's settings file, as far as a flow needs it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Lane {
+    /// The `ty`s whose events go to the lane.
+    tys: Vec<u16>,
+    /// Whether the lane's `ty`s are answered at once, with no event.
+    bypass: bool,
 }
 
 /// A flow document.
@@ -178,6 +204,8 @@ struct Step {
 struct Flow {
     name: String,
     steps: Vec<Step>,
+    /// Whether the flow's `ty` is in a bypass lane.
+    bypass: bool,
 }
 
 /// An app's flows, read from its flows directory, each found by the type of its events.
@@ -214,7 +242,8 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
     ///
     /// Everything wrong with the directory, one line each, naming the document: it cannot be
     /// read, it is not a flow document, its `ty` or a next's `ty` is not one of the app's, two
-    /// documents are for one `ty`, or a step's `do` names no processor.
+    /// documents are for one `ty`, a step's `do` names no processor, or a flow whose `ty` is in
+    /// a bypass lane has a step that is not a query or that has a `next`.
     pub fn read(dir: &Path, processors: &Processors) -> Result<Self, String> {
         let mut paths: Vec<_> = std::fs::read_dir(dir)
             .map_err(|error| format!("{}: {error}", dir.display()))?
@@ -223,6 +252,12 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
             .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
             .collect();
         paths.sort();
+        let lanes: HashMap<String, Lane> = rannoch_settings::section("lane");
+        let bypassed = |ty: u16| {
+            lanes
+                .values()
+                .any(|lane| lane.bypass && lane.tys.contains(&ty))
+        };
 
         let mut flows = HashMap::new();
         let mut wrong = Vec::new();
@@ -244,24 +279,40 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
                 wrong.push(format!("{file}: ty {} is not the app's", doc.ty));
                 continue;
             };
+            let bypass = bypassed(doc.ty);
             let mut steps = Vec::new();
             for step in doc.steps {
+                if bypass && step.next.is_some() {
+                    wrong.push(format!(
+                        "{file}: ty {} is in a bypass lane, and {} has a next",
+                        doc.ty, step.r#do
+                    ));
+                }
                 for next in step.next.iter().flat_map(NextDoc::tys) {
                     if T::try_from(next).is_err() {
                         wrong.push(format!("{file}: a next's ty {next} is not the app's"));
                     }
                 }
                 match processors.get(&step.r#do) {
-                    Some(processor) => steps.push(Step {
-                        processor: Arc::clone(processor),
-                        next: step.next,
-                    }),
+                    Some(processor) => {
+                        if bypass && !processor.query() {
+                            wrong.push(format!(
+                                "{file}: ty {} is in a bypass lane, and {} is not a query",
+                                doc.ty, step.r#do
+                            ));
+                        }
+                        steps.push(Step {
+                            processor: Arc::clone(processor),
+                            next: step.next,
+                        });
+                    }
                     None => wrong.push(format!("{file}: no processor is named {}", step.r#do)),
                 }
             }
             let flow = Flow {
                 name: doc.name,
                 steps,
+                bypass,
             };
             if flows.insert(ty, flow).is_some() {
                 wrong.push(format!(
@@ -300,6 +351,10 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
         let Some(flow) = self.flows.get(&event.ty) else {
             return Err(fail(&at, "no flow is for this event's type".to_owned()));
         };
+        if flow.bypass {
+            let reason = format!("{} is in a bypass lane: it is asked, not sent", flow.name);
+            return Err(fail(&at, reason));
+        }
         let number = match &at {
             None => 1,
             Some(text) => text
@@ -341,6 +396,42 @@ impl<T: Copy + Eq + Hash + TryFrom<u16>> Flows<T> {
             events.push(send(ty, None, shaped));
         }
         Ok(events)
+    }
+}
+
+impl<T: Eq + Hash> Flows<T> {
+    /// Answers a query at once: runs every step of the flow for `ty` on `data`, one after
+    /// another, each step's result added to the data, and gives the data back.
+    ///
+    /// Nothing is sent and nothing is kept: a query is not an event.
+    ///
+    /// # Errors
+    ///
+    /// The [`Failure`], for the caller: no flow is for `ty`, its `ty` is not in a bypass lane,
+    /// or a step failed.
+    pub fn query(&self, ty: &T, mut data: Data) -> Result<Data, Failure> {
+        let fail = |step: Option<usize>, reason: String| Failure {
+            step: step.map(|number| number.to_string()),
+            reason,
+        };
+        let Some(flow) = self.flows.get(ty) else {
+            return Err(fail(None, "no flow is for this type".to_owned()));
+        };
+        if !flow.bypass {
+            let reason = format!(
+                "{} is not in a bypass lane: it is sent, not asked",
+                flow.name
+            );
+            return Err(fail(None, reason));
+        }
+        for (at, step) in flow.steps.iter().enumerate() {
+            let result = step
+                .processor
+                .run(&data)
+                .map_err(|reason| fail(Some(at + 1), reason))?;
+            data = emit(data, result);
+        }
+        Ok(data)
     }
 }
 

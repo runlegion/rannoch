@@ -35,11 +35,31 @@ impl Processor for Charge {
     }
 }
 
+/// A query: says what is near a place, from what is already known.
+struct Near;
+
+impl Processor for Near {
+    fn run(&self, data: &Data) -> std::result::Result<Data, String> {
+        let place = data
+            .get("place")
+            .and_then(Value::as_str)
+            .ok_or("no place was asked about")?;
+        Ok([("near".to_owned(), json!([format!("{place} depot")]))]
+            .into_iter()
+            .collect())
+    }
+
+    fn query(&self) -> bool {
+        true
+    }
+}
+
 fn processors() -> Processors {
     let mut processors = Processors::new();
     processors.insert("accept".to_owned(), Arc::new(Mark("accepted")));
     processors.insert("pay".to_owned(), Arc::new(Charge));
     processors.insert("ship".to_owned(), Arc::new(Mark("shipped")));
+    processors.insert("near".to_owned(), Arc::new(Near));
     processors
 }
 
@@ -49,7 +69,11 @@ fn flows() -> Result<Flows<u16>> {
     let loaded = SETTINGS.get_or_init(|| {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/flows");
         let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("order.toml");
-        std::fs::write(&file, format!("[flow]\ndir = \"{dir}\"\n")).is_ok()
+        std::fs::write(
+            &file,
+            format!("[flow]\ndir = \"{dir}\"\n\n[lane.reads]\ntys = [9]\nbypass = true\n"),
+        )
+        .is_ok()
             && rannoch_settings::load(&file).is_ok()
     });
     if !loaded {
@@ -163,5 +187,59 @@ async fn a_failed_step_gives_the_failure_for_the_events_minus_one() -> Result<()
     let unknown = event(40, &json!({"data": {}}));
     let failure = flows.run(&unknown).err().ok_or("ty 40 ran")?;
     assert_eq!(failure.reason, "no flow is for this event's type");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_query_is_answered_at_once_and_is_not_an_event() -> Result<()> {
+    let flows = flows()?;
+    let data = [("place".to_owned(), json!("north"))].into_iter().collect();
+    let answer = flows.query(&9, data).map_err(|failure| failure.reason)?;
+    assert_eq!(
+        Value::Object(answer),
+        json!({"place": "north", "near": ["north depot"]})
+    );
+
+    let sent = event(9, &json!({"data": {"place": "north"}}));
+    let failure = flows
+        .run(&sent)
+        .err()
+        .ok_or("a bypass ty ran as an event")?;
+    assert_eq!(
+        failure.reason,
+        "near is in a bypass lane: it is asked, not sent"
+    );
+
+    let failure = flows
+        .query(&1, Data::new())
+        .err()
+        .ok_or("an order was asked")?;
+    assert_eq!(
+        failure.reason,
+        "order is not in a bypass lane: it is sent, not asked"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bypass_lane_takes_only_queries_and_no_next() -> Result<()> {
+    flows()?; // the settings, with ty 9 in a bypass lane
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bypass");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("near.json"),
+        r#"{"name": "near", "ty": 9, "steps": [{"do": "accept"}, {"do": "near", "next": {"ty": 1}}]}"#,
+    )?;
+
+    let wrong = Flows::<u16>::read(&dir, &processors())
+        .err()
+        .ok_or("the flow was read")?;
+    let lines: Vec<&str> = wrong.lines().collect();
+    assert_eq!(lines.len(), 2, "{wrong}");
+    assert!(lines[0].ends_with("near.json: ty 9 is in a bypass lane, and accept is not a query"));
+    assert!(lines[1].ends_with("near.json: ty 9 is in a bypass lane, and near has a next"));
     Ok(())
 }

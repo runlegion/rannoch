@@ -87,6 +87,13 @@ pub trait Processor: Send + Sync {
     ///
     /// The reason it failed, which the event's -1 carries.
     fn run(&self, data: &Data) -> Result<Data, String>;
+
+    /// Whether this processor is a query: one that answers from what the graph already holds
+    /// and writes nothing. A bypass lane takes only queries. No processor is one unless it says
+    /// so.
+    fn query(&self) -> bool {
+        false
+    }
 }
 
 /// The payload: an event's data, in the one format every event uses.
