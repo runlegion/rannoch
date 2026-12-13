@@ -1,0 +1,26 @@
+[package]
+name = "rannoch-toy-proofs"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "A throwaway toy: flows, up and down, and bypass, on the real rannoch crates. Never reaches main."
+
+[dependencies]
+log = "0.4"
+rannoch-core = { path = "../../crates/rannoch-core" }
+rannoch-events = { path = "../../crates/rannoch-events" }
+rannoch-queue = { path = "../../crates/rannoch-queue" }
+rannoch-settings = { path = "../../crates/rannoch-settings" }
+rannoch-store = { path = "../../crates/rannoch-store" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+uuid = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

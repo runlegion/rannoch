@@ -1449,6 +1449,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rannoch-toy-proofs"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "rannoch-core",
+ "rannoch-events",
+ "rannoch-queue",
+ "rannoch-settings",
+ "rannoch-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "rawpointer"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
