@@ -49,11 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         append: Some(Arc::new(append)),
         ..Config::default()
     })?;
-    // The queue answers the app's report events, of ty 99.
-    let settings = Settings {
-        report: Some(99),
-        ..Settings::new(Duration::from_millis(100))
-    };
+    let settings = Settings::new(Duration::from_millis(100));
     let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), processor, settings);
 
     let payment = Event {
@@ -64,27 +60,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         run_at: None,
         status: Status::Added,
     };
-    rannoch.sender().send(payment.clone())?;
-    // The app sends report events until the answer, the 2 about the last one, says the default
-    // lane has finished the payment's run. The append writes the answer's JSON text as a JSON
-    // string.
-    let report = Event {
-        ty: 99,
-        data: Value::Null,
-        ..payment
-    };
-    let answers = "SELECT data FROM _events WHERE ty = 99 AND status = 2 ORDER BY id DESC";
+    rannoch.sender().send(payment)?;
+    // The app waits until the payment's 2 is in `_events`.
+    let twos = "SELECT count(*) FROM _events WHERE ty = 1 AND status = 2";
     let (reads, start) = (ready(&path)?, clock::elapsed());
-    loop {
-        rannoch.sender().send(report.clone())?;
+    while reads.query_row(twos, [], |r| r.get::<_, i64>(0))? == 0 {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut select = reads.prepare(answers)?;
-        if let Some(text) = select.query_map([], |r| r.get::<_, String>(0))?.next() {
-            let answer: Value = serde_json::from_str(&serde_json::from_str::<String>(&text?)?)?;
-            if answer["lanes"][0]["counts"]["finished"] == 1 {
-                break;
-            }
-        }
         if start.elapsed() > Duration::from_secs(10) {
             return Err("the payment has no 2".into());
         }

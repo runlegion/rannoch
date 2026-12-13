@@ -1,8 +1,7 @@
 //! FR-RANNOCH-019's scenarios, from `tests/features/lib.feature`: "The queue runs what is due"
 //! (`@criterion-FR-RANNOCH-019-c1` to `-c4` and `-c8`) and "A failing flow is retried, then
-//! binned" (`-c5` and `-c9`), and "The app reads the queue's report" (`-c6`). The store is the
-//! app's database opened through the real store, its rows from the app's forgr factory; the
-//! flows are fakes.
+//! binned" (`-c5` and `-c9`). The store is the app's database opened through the real store, its
+//! rows from the app's forgr factory; the flows are fakes.
 //! Every test runs with the clock frozen.
 //!
 //! And `tests/features/clock.feature`, one scenario for each of #163's criteria: rannoch-queue
@@ -557,67 +556,6 @@ async fn a_failing_flow_is_retried_then_binned() {
     stop(rannoch, queue).await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_app_reads_the_queues_report() {
-    // Given a store
-    let path = database("the_app_reads_the_queues_report").unwrap();
-    let store = migrated(&path).await.unwrap();
-    let conn = ready(&path).unwrap();
-
-    // When the app asks the queue for its report: a report event, of ty 8
-    let settings = Settings {
-        report: Some(8),
-        ..Settings::new(Duration::from_millis(100))
-    };
-    let (signal, wake) = mpsc::unbounded_channel();
-    let rannoch = Rannoch::open(Config {
-        store: Some(store),
-        append: Some(Arc::new(Events::new(ready(&path).unwrap(), signal.clone()))
-            as Arc<dyn Append<Ty, String>>),
-        ..Config::default()
-    })
-    .unwrap();
-    let flows = Arc::new(Fake {
-        flows: HashMap::new(),
-    });
-    let queue = Queue::start(
-        ready(&path).unwrap(),
-        wake,
-        rannoch.sender(),
-        flows,
-        settings,
-    );
-    let report = Event {
-        id: Uuid::nil(),
-        source: None,
-        ty: Ty(8),
-        data: String::new(),
-        run_at: None,
-        status: Status::Added,
-    };
-    rannoch.sender().send(report).unwrap();
-
-    // Then its answer, the 2 about it, gives each lane's counts, from the lanes' state
-    let answer = || -> Option<serde_json::Value> {
-        let text: String = conn
-            .query_row(
-                "SELECT data FROM _events WHERE ty = 8 AND status = 2",
-                [],
-                |r| r.get(0),
-            )
-            .ok()?;
-        serde_json::from_str(&serde_json::from_str::<String>(&text).ok()?).ok()
-    };
-    assert!(until(Duration::from_secs(5), || answer().is_some()).await);
-    let answer = answer().unwrap();
-    let lanes = answer["lanes"].as_array().unwrap();
-    assert!(lanes.iter().any(|lane| lane["lane"] == "default"));
-    assert!(lanes.iter().all(|lane| lane["counts"].is_object()));
-
-    drop(signal);
-    stop(rannoch, queue).await.unwrap();
-}
-
 /// Every `.rs` file of rannoch-queue's code and tests, with its path.
 fn sources() -> std::io::Result<Vec<(PathBuf, String)>> {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -688,7 +626,7 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 7 in the library, its doc example's main, 6 here, 2 in failures.rs, 2 in
-    // queue_settings.rs and 19 in fr_rannoch_132.rs
-    assert_eq!(runs, 37);
+    // 8 in the library, its doc example's main, 5 here, 2 in failures.rs, 2 in
+    // queue_settings.rs and 6 in fr_rannoch_153.rs
+    assert_eq!(runs, 24);
 }

@@ -24,9 +24,3 @@ Feature: The queue runs the events that are due, in two buckets, and retries wha
     Then the processor sends a -1 for it, and the queue sends a second retry whose source is the first retry, not the original event
     When the second retry comes due and fails
     Then the processor sends a -1 for it, and the queue sends nothing more, because its chain has reached 3 attempts
-
-  @module-rannoch-queue @criterion-FR-RANNOCH-019-c6
-  Scenario: The app reads the queue's report
-    Given a store with rows from the app's forgr factory at each of the four statuses
-    When the app asks the queue for its report
-    Then it gives the number of _events rows at each status

@@ -1,33 +1,35 @@
-//! A lane's dispatcher: its cursor reads the lane's own events from `_events` after the last id it
-//! read, one `ty` at a time (the scheduled lane also by `run_at`), holding at most the lane's
-//! memory limit of read events, and it runs them with the lane's workers.
+//! A lane's loop: with a worker free, it reads its next event at status 0 after its cursor, sends
+//! its 1, runs it on a blocking thread and reads the next; with nothing to read it waits for the
+//! append's signal. At start its cursor is its newest 1. The scheduled lane reads its events in id
+//! order after its cursor and keeps each one's id and `run_at` until it is due.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rannoch_core::{LaneSettings, Sender, Status};
-use rusqlite::{Connection, OptionalExtension, Rows, params};
+use rannoch_core::{LaneSettings, Sender, Status, clock};
+use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::report::Board;
-use crate::{Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, root, row_of, send};
+use crate::{
+    Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, read, root, row_of, send,
+};
 
 /// Which of `_events`' rows a lane reads, by the rule the broker puts each event in its lane:
 /// an event with a `run_at` is the scheduled lane's; any other is the lane its `ty` is listed
 /// in, or the default lane's when no lane lists it. A lane reads each of its `ty`s as one range
 /// of `_events_ty`, merged by id: its listed `ty`s, and for the default lane also each `ty` of
 /// the store that no lane lists. The scheduled lane also reads its events with a `run_at` as a
-/// range of `_events_scheduled`, merged with its `ty`s by id.
+/// range of `_events_scheduled`.
 #[derive(Debug)]
 pub(crate) struct Lane {
     pub(crate) name: String,
-    /// The scheduled lane: it runs each event once its `run_at` comes, when no other lane has
-    /// read an event it has not started.
+    /// The scheduled lane: it runs each event once its `run_at` comes.
     scheduled: bool,
     /// The `ty`s the lane's settings list.
     tys: Vec<u16>,
@@ -35,14 +37,12 @@ pub(crate) struct Lane {
     default: bool,
     /// Every lane's `tys`.
     listed: Vec<u16>,
-    /// The most the lane holds of the events it has read and not finished, in bytes.
-    limit: usize,
     /// How many of its events the lane runs at once.
     workers: usize,
 }
 
-/// The dispatchers' lanes, from the lanes the settings give: the default lane, the scheduled
-/// lane, then the others.
+/// The lanes' loops, from the lanes the settings give: the default lane, the scheduled lane, then
+/// the others.
 pub(crate) fn lanes(settings: Vec<LaneSettings>) -> Vec<Lane> {
     let listed: Vec<u16> = settings
         .iter()
@@ -50,42 +50,23 @@ pub(crate) fn lanes(settings: Vec<LaneSettings>) -> Vec<Lane> {
         .collect();
     settings
         .into_iter()
-        .map(|lane| {
-            let scheduled = lane.name == "scheduled";
-            Lane {
-                scheduled,
-                default: lane.name == "default",
-                listed: listed.clone(),
-                tys: lane.tys,
-                limit: lane.memory_limit_bytes,
-                workers: lane.workers.max(1),
-                name: lane.name,
-            }
+        .map(|lane| Lane {
+            scheduled: lane.name == "scheduled",
+            default: lane.name == "default",
+            listed: listed.clone(),
+            tys: lane.tys,
+            workers: lane.workers.max(1),
+            name: lane.name,
         })
         .collect()
 }
 
-/// The most held events a lane other than the scheduled lane runs in one task.
-const GROUP: usize = 256;
-
-/// What a run, or a group of runs, came to: the id and size of each event done with, and the
-/// events it did not start, to be held again, each with its size.
-#[derive(Default)]
-struct Finished {
-    done: Vec<(Uuid, usize)>,
-    again: Vec<(Row, usize)>,
-}
-
-/// What every lane's dispatcher shares.
+/// What every lane's loop shares.
 pub(crate) struct Context<T, D> {
     pub(crate) conn: Arc<Mutex<Connection>>,
     pub(crate) sender: Sender<T, D>,
     pub(crate) flows: Arc<dyn Flows<T, D>>,
     pub(crate) settings: Settings,
-    /// The events the lanes other than the scheduled lane have read and not yet started.
-    pub(crate) waiting: Arc<watch::Sender<usize>>,
-    /// Every lane's state, which the report is answered from.
-    pub(crate) board: Arc<Board>,
 }
 
 impl<T, D> Clone for Context<T, D> {
@@ -95,8 +76,6 @@ impl<T, D> Clone for Context<T, D> {
             sender: self.sender.clone(),
             flows: Arc::clone(&self.flows),
             settings: self.settings,
-            waiting: Arc::clone(&self.waiting),
-            board: Arc::clone(&self.board),
         }
     }
 }
@@ -112,19 +91,20 @@ struct Ready<T, D> {
     ty: T,
 }
 
-/// What preparing a read event came to.
+/// What preparing an event came to.
 enum Prepared<T, D> {
     /// Its 1 is sent and it has a flow: it runs.
     Ready(Ready<T, D>),
-    /// It is done with: binned, passed over, or its 1 refused.
+    /// It is done with: binned or passed over.
     Done,
-    /// The store could not read its chain: it is prepared again after `first_wait`.
-    Again(Row),
+    /// The store failed a read: the lane reads again after `first_wait`.
+    Failed,
+    /// Rannoch refused its 1: rannoch is shut down, and the lane stops.
+    Refused,
 }
 
 /// Prepares `row` to run: the -1 when its `ty` is not the app's, its chain back to its root, its
-/// 1, and the -1 when its `ty` has no flow. A report event, whose `ty` is the settings' `report`,
-/// gets its 1 and then its 2, whose data is the report, answered from the lanes' state alone.
+/// 1, and the -1 when its `ty` has no flow.
 fn prepare<T, D>(ctx: &Context<T, D>, row: Row) -> Prepared<T, D>
 where
     T: TryFrom<u16> + Copy + PartialEq,
@@ -134,31 +114,17 @@ where
         not_the_apps(&lock(&ctx.conn), row.id, row.ty);
         return Prepared::Done;
     };
-    if ctx.settings.report == Some(row.ty) {
-        ctx.board.done(row.id, false);
-        if send(&ctx.sender, row.id, ty, "taken", Status::InProgress) {
-            send(
-                &ctx.sender,
-                row.id,
-                ty,
-                &ctx.board.answer(),
-                Status::Processed,
-            );
-        }
-        return Prepared::Done;
-    }
     let chain = root(&lock(&ctx.conn), row.clone());
     let (root, before) = match chain {
         Ok(Some(found)) => found,
         Ok(None) => return Prepared::Done,
         Err(err) => {
             log::error!("the queue could not read the chain of {}: {err}", row.id);
-            return Prepared::Again(row);
+            return Prepared::Failed;
         }
     };
-    // An event whose 1 was not accepted stays at 0 and is not run.
     if !send(&ctx.sender, row.id, ty, "taken", Status::InProgress) {
-        return Prepared::Done;
+        return Prepared::Refused;
     }
     let Some(flow) = ctx.flows.flow(row.ty) else {
         send(&ctx.sender, row.id, ty, "no processor", Status::Binned);
@@ -196,28 +162,6 @@ fn tys_of(conn: &Connection, lane: &Lane) -> rusqlite::Result<Vec<u16>> {
     Ok(tys)
 }
 
-/// One range of a lane's read: its rows, and the row it is at, which is not yet taken, with its
-/// id and size.
-struct Range<'s> {
-    rows: Rows<'s>,
-    at: Option<(String, usize, Option<Row>)>,
-}
-
-impl Range<'_> {
-    /// Moves to the range's next row.
-    fn advance(&mut self) -> rusqlite::Result<()> {
-        self.at = match self.rows.next()? {
-            Some(r) => {
-                let data = usize::try_from(r.get::<_, i64>(6)?).unwrap_or(usize::MAX);
-                let size = size_of::<Row>().saturating_add(data);
-                Some((r.get(0)?, size, row_of(r)?))
-            }
-            None => None,
-        };
-        Ok(())
-    }
-}
-
 /// Runs `ready`: its flow, with a panic outside the flow's own handling logged, not unwound.
 fn run_ready<T, D>(ctx: &Context<T, D>, ready: Ready<T, D>)
 where
@@ -240,391 +184,300 @@ where
     }
 }
 
-/// Runs `group`, a lane's held events in id order: each is prepared, given its 1 as its run
-/// starts, and run, as the scheduled lane's one event is. An event whose chain the store could
-/// not read, and every event after it, are given back to be held again.
-fn run_group<T, D>(ctx: &Context<T, D>, name: &str, group: Vec<(Row, usize)>) -> Finished
-where
-    T: TryFrom<u16> + Copy + PartialEq,
-    D: From<String>,
-{
-    let mut finished = Finished::default();
-    let mut rest = group.into_iter();
-    while let Some((row, size)) = rest.next() {
-        let id = row.id;
-        // An event that starts is no longer one a lane has read and not started; one given back
-        // still is.
-        let started = |ctx: &Context<T, D>| ctx.waiting.send_modify(|n| *n -= 1);
-        match prepare(ctx, row) {
-            Prepared::Ready(ready) => {
-                started(ctx);
-                log::debug!("lane {name} started {id}");
-                ctx.board.start(id);
-                run_ready(ctx, ready);
-                ctx.board.done(id, true);
-            }
-            Prepared::Done => {
-                started(ctx);
-                ctx.board.done(id, false);
-            }
-            Prepared::Again(row) => {
-                finished.again.push((row, size));
-                finished.again.extend(rest);
-                return finished;
-            }
+/// A lane's start, for any lane but the scheduled lane: its cursor, the id of the event its
+/// newest 1 is about, or the nil id when it has none; and, among the events its newest 1s are
+/// about, as many 1s as it has workers, each that has no 2 and no -1, in id order, to run again.
+/// The 1s of events with a `run_at` are left out.
+fn start(conn: &Connection, lane: &Lane) -> rusqlite::Result<(String, VecDeque<Row>)> {
+    // Each 1's id, its event's id, and its event.
+    let mut ones: Vec<(String, String, Option<Row>)> = Vec::new();
+    for ty in tys_of(conn, lane)? {
+        let mut newest = conn.prepare_cached(&queries::newest(ty, lane.workers))?;
+        let mut rows = newest.query([])?;
+        while let Some(r) = rows.next()? {
+            ones.push((r.get(6)?, r.get(0)?, row_of(r)?));
         }
-        finished.done.push((id, size));
     }
-    finished
+    ones.sort_by(|a, b| b.0.cmp(&a.0));
+    ones.truncate(lane.workers);
+    let cursor = ones
+        .first()
+        .map_or_else(|| Uuid::nil().to_string(), |one| one.1.clone());
+    let mut again: Vec<Row> = Vec::new();
+    for row in ones.into_iter().filter_map(|one| one.2) {
+        let done: bool = conn
+            .prepare_cached(queries::DONE)?
+            .query_row([row.id.to_string()], |r| r.get(0))?;
+        if !done && !again.iter().any(|r| r.id == row.id) {
+            again.push(row);
+        }
+    }
+    again.sort_by_key(|row| row.id);
+    Ok((cursor, again.into()))
 }
 
-/// Reads the lane's events after `cursor`, in id order, while their size fits in `budget`
-/// bytes, or the one event after it when `alone` and it does not fit; moves `cursor` to the id of
-/// the last event read. Each `ty` of the lane is one range on the store, and the scheduled lane's
-/// `run_at` is one more; the ranges are merged by id. Each event comes with its size: the row and
-/// its data. A row rannoch never writes, one that does not parse, is passed over with a log line.
-/// Whether the store read all it was asked, `false` when a read failed after the events read
-/// before it, and whether the read stopped at `budget` with more events after it.
-fn read(
+/// The lane's next event at status 0 after `cursor`: the first of each of its `ty`s' ranges,
+/// merged by id. Its id, and the event, or `None` for a row rannoch never writes.
+fn next(
     conn: &Connection,
     lane: &Lane,
-    cursor: &mut String,
-    budget: usize,
-    alone: bool,
-) -> (Vec<(Row, usize)>, bool, bool) {
-    let (mut out, mut stopped) = (Vec::new(), false);
-    let mut next = || -> rusqlite::Result<()> {
-        // One statement for each range: the `run_at` range, and each `ty`'s.
-        let mut selects = Vec::new();
-        if lane.scheduled {
-            selects.push(conn.prepare_cached(queries::SCHEDULED)?);
-        }
-        for ty in tys_of(conn, lane)? {
-            selects.push(conn.prepare_cached(&queries::lane(ty))?);
-        }
-        let after = cursor.clone();
-        let mut ranges = Vec::new();
-        for select in &mut selects {
-            let mut range = Range {
-                rows: select.query(params![after])?,
-                at: None,
-            };
-            range.advance()?;
-            ranges.push(range);
-        }
-        let mut left = budget;
-        while let Some(range) =
-            ranges
-                .iter_mut()
-                .filter(|range| range.at.is_some())
-                .min_by(|a, b| {
-                    a.at.as_ref()
-                        .map(|r| &r.0)
-                        .cmp(&b.at.as_ref().map(|r| &r.0))
-                })
-        {
-            let Some((id, size, row)) = range.at.take() else {
-                break;
-            };
-            if size > left && !(alone && out.is_empty()) {
-                stopped = true;
-                break;
+    cursor: &str,
+) -> rusqlite::Result<Option<(String, Option<Row>)>> {
+    let mut first: Option<(String, Option<Row>)> = None;
+    for ty in tys_of(conn, lane)? {
+        let mut range = conn.prepare_cached(&queries::lane(ty))?;
+        let mut rows = range.query(params![cursor])?;
+        if let Some(r) = rows.next()? {
+            let id: String = r.get(0)?;
+            if first.as_ref().is_none_or(|(at, _)| id < *at) {
+                first = Some((id, row_of(r)?));
             }
-            left = left.saturating_sub(size);
-            match row {
-                Some(row) => out.push((row, size)),
-                None => log::error!(
-                    "lane {} passed over {id}: a row it could not read",
-                    lane.name
-                ),
-            }
-            cursor.clone_from(&id);
-            range.advance()?;
         }
-        Ok(())
-    };
-    let read_all = match next() {
-        Ok(()) => true,
-        Err(err) => {
-            log::error!("lane {} could not read its events: {err}", lane.name);
-            false
-        }
-    };
-    (out, read_all, stopped)
+    }
+    Ok(first)
 }
 
-/// A lane's dispatcher's state.
-struct Dispatcher<T, D> {
-    lane: Lane,
-    ctx: Context<T, D>,
-    /// The lane's place on the context's board.
-    place: usize,
-    /// The id of the last event the lane read.
-    cursor: String,
-    /// The events read and not yet started, in id order, each with its size.
-    held: std::collections::VecDeque<(Row, usize)>,
-    /// The size of the events held and running.
-    bytes: usize,
-    /// The runs going, each giving back what it finished: the scheduled lane's one event, any
-    /// other lane's group.
-    running: JoinSet<Finished>,
-    /// How many of `held` the lane has counted in the context's `waiting`.
-    counted: usize,
-    /// Whether the last read stopped at the lane's limit, so a finished run reads more.
-    more: bool,
+/// The scheduled lane's events after `cursor` that have no 2 and no -1: those with a `run_at`, and
+/// each of its `ty`s' with none, merged by id; each one's id and `run_at`.
+fn scheduled(
+    conn: &Connection,
+    lane: &Lane,
+    cursor: &str,
+) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+    let mut ranges = vec![queries::scheduled(None)];
+    ranges.extend(
+        tys_of(conn, lane)?
+            .into_iter()
+            .map(|ty| queries::scheduled(Some(ty))),
+    );
+    let mut found = Vec::new();
+    for sql in ranges {
+        let mut range = conn.prepare_cached(&sql)?;
+        let rows = range.query_map(params![cursor], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for row in rows {
+            found.push(row?);
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
-/// Lane `lane`'s dispatcher. It reads when it starts and each time `wake` signals; while its last
-/// read stopped at the lane's limit it reads more as runs finish, the scheduled lane after each
-/// run, any other lane once what it holds is at most half the limit. The scheduled lane runs each
-/// event once its `run_at` comes and no other lane holds an event it has not started, one at a
-/// time; every other lane runs its events in id order, in groups of up to `GROUP` to a worker. Each
-/// event's 1 is sent as its run is started.
-/// Once `wake` closes it reads nothing more: the scheduled lane starts nothing more, every other
-/// lane starts what it holds, and it returns once its runs have finished.
-pub(crate) async fn dispatch<T, D>(
+/// A lane's loop's state.
+struct Loop<T, D> {
     lane: Lane,
-    place: usize,
     ctx: Context<T, D>,
-    mut wake: UnboundedReceiver<()>,
-) where
+    /// The id of the last event the lane read; `None` until the lane has started.
+    cursor: Option<String>,
+    /// The events the lane runs again before it reads: at start, those of its newest 1s with no
+    /// result.
+    again: VecDeque<Row>,
+    /// The scheduled lane's events read and not yet run, each its `run_at` and id, in the order
+    /// they come due; an event with no `run_at` is due at once.
+    due: BTreeSet<(Option<DateTime<Utc>>, Uuid)>,
+    /// The runs going.
+    running: JoinSet<()>,
+}
+
+/// Lane `lane`'s loop. It starts its events while it has a worker free and an event to run, then
+/// waits for the next of: a signal on `wake`, a run finishing, the scheduled lane's next `run_at`,
+/// or, after a read the store failed, `first_wait`. A run is started with the event's 1. Once
+/// `wake` closes, or rannoch refuses a 1, it reads nothing more and returns once its runs have
+/// finished.
+pub(crate) async fn dispatch<T, D>(lane: Lane, ctx: Context<T, D>, mut wake: UnboundedReceiver<()>)
+where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
     D: From<String> + Send + 'static,
 {
-    let mut busy = ctx.waiting.subscribe();
-    let mut lane = Dispatcher {
+    let mut lane = Loop {
         lane,
         ctx,
-        place,
-        cursor: Uuid::nil().to_string(),
-        held: std::collections::VecDeque::new(),
-        bytes: 0,
+        cursor: None,
+        again: VecDeque::new(),
+        due: BTreeSet::new(),
         running: JoinSet::new(),
-        counted: 0,
-        more: false,
     };
-    // A dispatcher reads when it starts, on each signal, and, while its last read stopped at the
-    // limit, as its runs finish.
-    let (mut open, mut wanted) = (true, true);
-    // Whether a group gave back an event it could not prepare: the pass after it starts nothing,
-    // and waits `first_wait` or any other signal for the next.
-    let mut gave_back = false;
+    let mut open = true;
+    // After a read the store failed, the lane reads nothing until then.
+    let mut failed: Option<Instant> = None;
     loop {
-        let mut again = std::mem::take(&mut gave_back);
-        let hold = again;
-        if open && (wanted || (lane.more && lane.has_room())) {
-            again |= lane.fill();
+        let now = clock::elapsed();
+        if open && failed.is_none_or(|at| at <= now) {
+            failed = None;
+            match lane.fill() {
+                // A first wait past what an instant can hold waits as long as tokio's sleep would.
+                Some(Prepared::Failed) => {
+                    let first = lane.ctx.settings.first_wait;
+                    let far = now + Duration::from_hours(24 * 365 * 30);
+                    failed = Some(now.checked_add(first).unwrap_or(far));
+                }
+                Some(Prepared::Refused) => open = false,
+                _ => {}
+            }
         }
-        wanted = false;
-        let now = rannoch_core::clock::now();
-        // Once `wake` closes, the scheduled lane starts nothing more.
-        let (blocked, failed) = if (open || !lane.lane.scheduled) && !hold {
-            lane.start(now, &mut busy)
-        } else {
-            (false, false)
-        };
-        again |= failed;
-        lane.count();
-        if !open && lane.running.is_empty() && (lane.lane.scheduled || lane.held.is_empty()) {
-            break;
+        if !open && lane.running.is_empty() {
+            return;
         }
-        let wait = lane.wait(now, again);
+        let failed_wait = failed.map(|at| at.saturating_duration_since(now));
+        let wait = match (failed_wait, lane.until_due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+        .filter(|_| open);
         tokio::select! {
             woken = wake.recv(), if open => {
                 if woken.is_none() {
                     open = false;
                 }
                 while wake.try_recv().is_ok() {}
-                wanted = true;
             }
-            Some(finished) = lane.running.join_next() => {
-                gave_back = lane.finish(finished);
-            }
-            () = tokio::time::sleep(wait.unwrap_or(Duration::ZERO)), if wait.is_some() => {
-                wanted |= again;
-            }
-            _ = busy.changed(), if blocked => {}
+            Some(_) = lane.running.join_next() => {}
+            () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
         }
     }
-    lane.held.clear();
-    lane.count();
 }
 
-impl<T, D> Dispatcher<T, D>
+impl<T, D> Loop<T, D>
 where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
     D: From<String> + Send + 'static,
 {
-    /// Reads the lane's events after its cursor while what it holds is under its limit; whether
-    /// a read failed, to be tried again after `first_wait`.
-    fn fill(&mut self) -> bool {
-        let budget = self.lane.limit.saturating_sub(self.bytes);
-        let alone = self.bytes == 0;
-        let (read, read_all, stopped) = read(
-            &lock(&self.ctx.conn),
-            &self.lane,
-            &mut self.cursor,
-            budget,
-            alone,
-        );
-        if !read.is_empty() {
-            self.bytes += read.iter().map(|(_, size)| size).sum::<usize>();
-            log::debug!(
-                "lane {} read {} events up to {}, holding {} bytes",
-                self.lane.name,
-                read.len(),
-                self.cursor,
-                self.bytes
-            );
-        }
-        let rows = read.iter().map(|(row, _)| row);
-        self.ctx.board.read(self.place, &self.cursor, rows);
-        for (row, size) in read {
-            log::debug!("lane {} read {}", self.lane.name, row.id);
-            // A report is answered as it is read, so it never waits behind a run.
-            if !self.lane.scheduled && self.ctx.settings.report == Some(row.ty) {
-                prepare(&self.ctx, row);
-                self.bytes -= size;
-                continue;
+    /// Starts the lane when it has not started, reads the scheduled lane's new events, then
+    /// starts runs while a worker is free and an event is ready. `Failed` when the store failed a
+    /// read, `Refused` when rannoch refused a 1, else `None`.
+    fn fill(&mut self) -> Option<Prepared<T, D>> {
+        if self.cursor.is_none() && !self.lane.scheduled {
+            match start(&lock(&self.ctx.conn), &self.lane) {
+                Ok((cursor, again)) => (self.cursor, self.again) = (Some(cursor), again),
+                Err(err) => {
+                    log::error!("lane {} could not find its start: {err}", self.lane.name);
+                    return Some(Prepared::Failed);
+                }
             }
-            self.held.push_back((row, size));
         }
-        self.more = stopped;
-        !read_all
-    }
-
-    /// Starts what the lane's workers have room for, sending each event's 1 as it starts: the
-    /// scheduled lane's due events one at a time, while no other lane holds an event it has not
-    /// started, and any other lane's events in id order, a group to a worker.
-    /// Whether the scheduled lane waits on the other lanes, and whether an event's chain could
-    /// not be read, to be tried again after `first_wait`.
-    fn start(&mut self, now: DateTime<Utc>, busy: &mut watch::Receiver<usize>) -> (bool, bool) {
-        if !self.lane.scheduled {
-            return self.start_groups();
+        if self.lane.scheduled
+            && let Err(err) = self.read_scheduled()
+        {
+            log::error!("lane {} could not read its events: {err}", self.lane.name);
+            return Some(Prepared::Failed);
         }
-        // The scheduled lane starts one due event at a time.
         while self.running.len() < self.lane.workers {
-            let due = self
-                .held
-                .iter()
-                .position(|(row, _)| row.run_at.is_none_or(|at| at <= now));
-            // The scheduled lane runs at the lowest priority.
-            if due.is_some() && *busy.borrow_and_update() > 0 {
-                return (true, false);
+            match self.take()? {
+                Prepared::Ready(ready) => {
+                    log::debug!("lane {} started {}", self.lane.name, ready.row.id);
+                    let ctx = self.ctx.clone();
+                    self.running.spawn_blocking(move || run_ready(&ctx, ready));
+                }
+                Prepared::Done => {}
+                stop => return Some(stop),
             }
-            let Some(at) = due else { break };
-            let Some((row, size)) = self.held.remove(at) else {
-                break;
-            };
-            let ready = match (row.id, prepare(&self.ctx, row)) {
-                (_, Prepared::Ready(ready)) => ready,
-                (id, Prepared::Done) => {
-                    self.ctx.board.done(id, false);
-                    self.bytes -= size;
-                    continue;
-                }
-                (_, Prepared::Again(row)) => {
-                    self.held.insert(at, (row, size));
-                    return (false, true);
-                }
-            };
-            log::debug!("lane {} started {}", self.lane.name, ready.row.id);
-            let id = ready.row.id;
-            self.ctx.board.start(id);
-            let ctx = self.ctx.clone();
-            self.running.spawn_blocking(move || {
-                run_ready(&ctx, ready);
-                ctx.board.done(id, true);
-                Finished {
-                    done: vec![(id, size)],
-                    again: Vec::new(),
-                }
-            });
         }
-        (false, false)
+        None
     }
 
-    /// Starts groups for the lane's free workers, which share what the lane holds: each group
-    /// takes up to `GROUP` held events, and, while more than one worker is free, no more than its
-    /// share. A group's task prepares and runs its events in id order.
-    fn start_groups(&mut self) -> (bool, bool) {
-        self.count();
-        while self.running.len() < self.lane.workers && !self.held.is_empty() {
-            let free = self.lane.workers - self.running.len();
-            let take = GROUP.min(self.held.len().div_ceil(free));
-            let group: Vec<(Row, usize)> = self.held.drain(..take).collect();
-            // The group's events stay counted in `waiting` until each starts, so they are no
-            // longer counted as held.
-            self.counted -= group.len();
-            let (ctx, name) = (self.ctx.clone(), self.lane.name.clone());
-            self.running
-                .spawn_blocking(move || run_group(&ctx, &name, group));
+    /// The lane's next event, prepared, or `None` when it has none to run now: an event to run
+    /// again, else the scheduled lane's earliest due event, read from the store, else the next
+    /// event after the cursor. The cursor moves past an event unless the store failed a read.
+    fn take(&mut self) -> Option<Prepared<T, D>> {
+        if let Some(row) = self.again.front().cloned() {
+            let prepared = prepare(&self.ctx, row);
+            if !matches!(prepared, Prepared::Failed) {
+                self.again.pop_front();
+            }
+            return Some(prepared);
         }
-        (false, false)
-    }
-
-    /// Takes what a run or a group finished: its events' sizes are no longer held, and the
-    /// events it did not start are held again, each at its id place. Whether there were any, to be tried
-    /// again after `first_wait`.
-    fn finish(&mut self, finished: Result<Finished, tokio::task::JoinError>) -> bool {
-        let finished = match finished {
-            Ok(finished) => finished,
-            // A panic outside a run, in the app's `Flows::flow`, is the dispatcher's.
-            Err(err) if err.is_panic() => panic::resume_unwind(err.into_panic()),
-            Err(_) => Finished::default(),
-        };
-        self.bytes -= finished.done.iter().map(|(_, size)| size).sum::<usize>();
-        let again = !finished.again.is_empty();
-        self.counted += finished.again.len();
-        // Back at their id places: what is held stays in id order, whatever came back first.
-        for event in finished.again {
-            let at = self.held.partition_point(|(row, _)| row.id < event.0.id);
-            self.held.insert(at, event);
-        }
-        again
-    }
-
-    /// Whether the lane may read more because a run finished: the scheduled lane always may; any
-    /// other lane when what it holds is at most half its limit, or it holds no event to start.
-    fn has_room(&self) -> bool {
-        self.lane.scheduled || self.bytes * 2 <= self.lane.limit || self.held.is_empty()
-    }
-
-    /// Counts what a lane other than the scheduled lane holds in the context's `waiting`.
-    fn count(&mut self) {
-        if self.lane.scheduled || self.held.len() == self.counted {
-            return;
-        }
-        let (was, now) = (self.counted, self.held.len());
-        self.ctx.waiting.send_modify(|n| *n = *n + now - was);
-        self.counted = now;
-    }
-
-    /// How long until the earliest `run_at` still to come that the scheduled lane holds, or until
-    /// a read is tried again after `first_wait` when `again`; `None` when neither.
-    fn wait(&self, now: DateTime<Utc>, again: bool) -> Option<Duration> {
-        let mut wait = None;
         if self.lane.scheduled {
-            wait = self
-                .held
-                .iter()
-                .filter_map(|(row, _)| row.run_at.filter(|at| *at > now))
-                .min()
-                .map(|at| (at - now).to_std().unwrap_or(Duration::ZERO));
+            return self.take_due();
         }
-        if again {
-            let first = self.ctx.settings.first_wait;
-            wait = Some(wait.map_or(first, |w: Duration| w.min(first)));
+        let cursor = self.cursor.clone().unwrap_or_default();
+        let found = next(&lock(&self.ctx.conn), &self.lane, &cursor);
+        let (id, row) = match found {
+            Ok(found) => found?,
+            Err(err) => {
+                log::error!("lane {} could not read its events: {err}", self.lane.name);
+                return Some(Prepared::Failed);
+            }
+        };
+        let prepared = if let Some(row) = row {
+            prepare(&self.ctx, row)
+        } else {
+            log::error!(
+                "lane {} passed over {id}: a row it could not read",
+                self.lane.name
+            );
+            Prepared::Done
+        };
+        if !matches!(prepared, Prepared::Failed) {
+            self.cursor = Some(id);
         }
-        wait
+        Some(prepared)
+    }
+
+    /// The scheduled lane's earliest event when it is due, read from the store and prepared.
+    fn take_due(&mut self) -> Option<Prepared<T, D>> {
+        let &(at, id) = self.due.first()?;
+        if at.is_some_and(|at| at > clock::now()) {
+            return None;
+        }
+        let event = read(&lock(&self.ctx.conn), queries::EVENT, [id.to_string()]);
+        let prepared = match event {
+            Ok(mut rows) => rows
+                .pop()
+                .map_or(Prepared::Done, |row| prepare(&self.ctx, row)),
+            Err(err) => {
+                log::error!("lane {} could not read {id}: {err}", self.lane.name);
+                Prepared::Failed
+            }
+        };
+        if !matches!(prepared, Prepared::Failed) {
+            self.due.pop_first();
+        }
+        Some(prepared)
+    }
+
+    /// Reads the scheduled lane's events after its cursor, from the nil id at start, keeping
+    /// each one's id and `run_at`, and moves the cursor to the last. A row rannoch never writes is
+    /// passed over with a log line.
+    fn read_scheduled(&mut self) -> rusqlite::Result<()> {
+        let cursor = self
+            .cursor
+            .clone()
+            .unwrap_or_else(|| Uuid::nil().to_string());
+        let found = scheduled(&lock(&self.ctx.conn), &self.lane, &cursor)?;
+        self.cursor = Some(cursor);
+        for (id, run_at) in found {
+            let at = run_at.map(|t| t.parse::<DateTime<Utc>>()).transpose();
+            match (id.parse::<Uuid>(), at) {
+                (Ok(event), Ok(at)) => {
+                    self.due.insert((at, event));
+                }
+                _ => log::error!(
+                    "lane {} passed over {id}: a row it could not read",
+                    self.lane.name
+                ),
+            }
+            self.cursor = Some(id);
+        }
+        Ok(())
+    }
+
+    /// How long until the scheduled lane's earliest event that is not yet due comes due.
+    fn until_due(&self) -> Option<Duration> {
+        let at = self.due.first()?.0?;
+        let wait = (at - clock::now()).to_std().ok()?;
+        (!wait.is_zero()).then_some(wait)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Lane, read};
+    use super::{Lane, lanes, next, scheduled, start};
     use crate::queries;
+    use rannoch_core::LaneSettings;
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use rusqlite::{Connection, StatementStatus, params};
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
     use uuid::Uuid;
 
     /// A lane of `tys` that is neither the default nor the scheduled lane.
@@ -635,7 +488,6 @@ mod tests {
             default: false,
             listed: tys.clone(),
             tys,
-            limit: usize::MAX,
             workers: 1,
         }
     }
@@ -668,10 +520,22 @@ mod tests {
                 plan_of(&store, &queries::lane(1), params![nil]),
             ),
             (
-                queries::SCHEDULED.to_owned(),
+                queries::scheduled(None),
                 "_events_scheduled",
                 "id>?",
-                plan_of(&store, queries::SCHEDULED, params![nil]),
+                plan_of(&store, &queries::scheduled(None), params![nil]),
+            ),
+            (
+                queries::scheduled(Some(1)),
+                "_events_ty",
+                "id>?",
+                plan_of(&store, &queries::scheduled(Some(1)), params![nil]),
+            ),
+            (
+                queries::newest(1, 1),
+                "_events_ty",
+                "ty=?",
+                plan_of(&store, &queries::newest(1, 1), params![]),
             ),
             (
                 queries::NEXT_TY.to_owned(),
@@ -682,8 +546,8 @@ mod tests {
         ];
         for (sql, index, range, plan) in reads {
             println!("{sql}\n{}", plan.join("\n"));
-            // The lane's own rows are read by a range on the index from the cursor, in id order:
-            // no scan of the table and no sort of what it reads.
+            // The lane's own rows are read by a range on the index, in its order: no scan of the
+            // table and no sort of what it reads.
             assert!(
                 plan.first().is_some_and(|step| {
                     step.starts_with("SEARCH ")
@@ -777,13 +641,111 @@ mod tests {
             ..lane_of(vec![1])
         };
 
-        let mut cursor = Uuid::nil().to_string();
-        let (read, read_all, _) = read(&store, &lane, &mut cursor, usize::MAX, false);
+        let read = scheduled(&store, &lane, &Uuid::nil().to_string()).unwrap();
 
-        // The lane reads the scheduled event and its `ty` 1 events, in id order
-        let ids: Vec<String> = read.iter().map(|(row, _)| row.id.to_string()).collect();
-        assert!(read_all);
+        // The lane reads the scheduled event and its `ty` 1 events, in id order, each its id and
+        // `run_at`
+        let ids: Vec<&str> = read.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, [id(0x10), id(0x20), id(0x21)]);
-        assert_eq!(cursor, id(0x21));
+        assert!(read[0].1.is_some() && read[1].1.is_none());
+    }
+
+    /// A store of `finished` events on a file at `path`, alternating between `ty` 1, which no lane
+    /// lists, and `ty` 2, lane `items`'s, each with its 1 and its 2; then five waiting events of
+    /// each, the first of `ty` 1.
+    fn record(path: &Path, finished: i64) -> Connection {
+        let path = path.to_string_lossy();
+        let empty = rannoch_core::forgr::empty_store();
+        empty.execute("VACUUM INTO ?1", [&path]).unwrap();
+        let store = Connection::open(&*path).unwrap();
+        let rows =
+            "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < ?1 - 1),
+            k(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM k WHERE k < 2)
+            INSERT INTO _events (id, source, ty, data, run_at, status)
+            SELECT printf('00000000-0000-7000-8000-%012x', 3 * n + k),
+              CASE k WHEN 0 THEN NULL ELSE printf('00000000-0000-7000-8000-%012x', 3 * n) END,
+              1 + n % 2, CASE k WHEN 0 THEN '{}' WHEN 1 THEN '\"taken\"' ELSE 'null' END, NULL, k
+            FROM c CROSS JOIN k";
+        store.execute(rows, [finished]).unwrap();
+        let waiting = "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < 9)
+            INSERT INTO _events (id, source, ty, data, run_at, status)
+            SELECT printf('00000000-0000-7000-8000-%012x', ?1 + n), NULL, 1 + n % 2, '{}', NULL, 0
+            FROM c";
+        store.execute(waiting, [3 * finished]).unwrap();
+        store
+    }
+
+    /// The store's steps `f` takes on a new connection to `path`, counted from every statement
+    /// it runs as each finishes, and what `f` gave.
+    fn steps_of<R>(path: &Path, f: impl FnOnce(&Connection) -> R) -> (i64, R) {
+        let mut conn = Connection::open(path).unwrap();
+        // Each statement's steps since it was prepared, by its SQL: the connection caches each.
+        let seen: Arc<Mutex<HashMap<String, i32>>> = Arc::default();
+        let notes = Arc::clone(&seen);
+        let note = move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                let steps = stmt.get_status(StatementStatus::VmStep);
+                notes.lock().unwrap().insert(stmt.sql().into_owned(), steps);
+            }
+        };
+        conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(note))
+            .unwrap();
+        let gave = f(&conn);
+        let steps = seen.lock().unwrap().values().map(|n| i64::from(*n)).sum();
+        (steps, gave)
+    }
+
+    /// FR-RANNOCH-153's "The record's size does not slow a lane", in
+    /// `tests/features/fr_rannoch_153.feature`.
+    #[tokio::test(start_paused = true)]
+    async fn the_records_size_does_not_slow_a_lane() {
+        // Given a record of ten thousand finished events and one of a hundred thousand
+        let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = ["default", "scheduled", "items"].map(|name| LaneSettings {
+            name: name.to_owned(),
+            tys: if name == "items" { vec![2] } else { Vec::new() },
+            ..LaneSettings::default()
+        });
+        let all = lanes(settings.into());
+        let measured: Vec<&Lane> = all.iter().filter(|lane| !lane.scheduled).collect();
+        let mut costs = Vec::new();
+        for finished in [10_000_i64, 100_000] {
+            let path = dir.join(format!("{finished}.db"));
+            drop(record(&path, finished));
+
+            // When a lane starts and reads its next event on each
+            for (ty, lane) in (1_i64..).zip(&measured) {
+                let (start_steps, (cursor, again)) =
+                    steps_of(&path, |conn| start(conn, lane).unwrap());
+                let (read_steps, found) =
+                    steps_of(&path, |conn| next(conn, lane, &cursor).unwrap());
+                println!(
+                    "{finished} finished, lane {}: start {start_steps} steps, read {read_steps}",
+                    lane.name
+                );
+                // Each lane starts at its last finished event, with none to run again, and reads
+                // its first waiting one.
+                assert_eq!(cursor, id(3 * (finished - 3 + ty)));
+                assert!(again.is_empty());
+                assert_eq!(found.map(|(id, _)| id), Some(id(3 * finished + ty - 1)));
+                costs.push((finished, lane.name.clone(), start_steps, read_steps));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Then neither takes more than twice the store's steps on the larger record
+        for lane in &measured {
+            let of = |finished| {
+                costs
+                    .iter()
+                    .find(|c| c.0 == finished && c.1 == lane.name)
+                    .map(|c| (c.2, c.3))
+                    .unwrap()
+            };
+            let (small, large) = (of(10_000), of(100_000));
+            assert!(large.0 <= 2 * small.0, "{}: {small:?} {large:?}", lane.name);
+            assert!(large.1 <= 2 * small.1, "{}: {small:?} {large:?}", lane.name);
+        }
     }
 }

@@ -15,13 +15,39 @@ ORDER BY e.id"
     )
 }
 
-/// The scheduled lane's events: those at status 0 with a `run_at`, after the cursor `?1`, in id
-/// order, that no status event has as its source. Each row ends with its data's size in bytes.
-pub(crate) const SCHEDULED: &str = "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
-octet_length(e.data) FROM _events e INDEXED BY _events_scheduled
-WHERE e.status = 0 AND e.run_at IS NOT NULL AND e.id > ?1
-AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
-ORDER BY e.id";
+/// The scheduled lane's events at status 0 after the cursor `?1`, in id order, that have no 2
+/// and no -1: with `ty`, those of `ty` with no `run_at`; with none, those with a `run_at`. Each
+/// row is the event's id and `run_at`.
+pub(crate) fn scheduled(ty: Option<u16>) -> String {
+    let range = match ty {
+        Some(ty) => format!("_events e WHERE e.status = 0 AND e.ty = {ty} AND e.run_at IS NULL"),
+        None => "_events e INDEXED BY _events_scheduled
+WHERE e.status = 0 AND e.run_at IS NOT NULL"
+            .to_owned(),
+    };
+    format!(
+        "SELECT e.id, e.run_at FROM {range} AND e.id > ?1
+AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))
+ORDER BY e.id"
+    )
+}
+
+/// The events of `ty` with no `run_at` that the newest 1s of `ty` are about, newest 1 first, at
+/// most `limit` of them, each row ending with its 1's id. A 1 has no `run_at`, so the 1s of `ty`
+/// are one range of `_events_ty`, read back from its end. The limit is in the text: SQLite
+/// prepares a statement again when a value bound to its `LIMIT` changes.
+pub(crate) fn newest(ty: u16, limit: usize) -> String {
+    format!(
+        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status, s.id
+FROM _events s INDEXED BY _events_ty CROSS JOIN _events e ON e.id = s.source
+WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL
+ORDER BY s.id DESC LIMIT {limit}"
+    )
+}
+
+/// Whether the event `?1` has a 2 or a -1.
+pub(crate) const DONE: &str =
+    "SELECT EXISTS (SELECT 1 FROM _events WHERE source = ?1 AND status IN (2, -1))";
 
 /// The smallest `ty` above `?1` of an event at status 0 with no `run_at`: one step through the `ty`s the store
 /// holds, one seek for each.
