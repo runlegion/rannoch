@@ -278,8 +278,9 @@ struct Loop<T, D> {
     ctx: Context<T, D>,
     /// The id of the last event the lane read; `None` until the lane has started.
     cursor: Option<String>,
-    /// The events the lane runs again before it reads: at start, those of its newest 1s with no
-    /// result.
+    /// The events the lane runs again before it reads, found at start: with one worker, the event
+    /// its newest 1 is about when that has no 2 and no -1; with more, every event with a 1 and no
+    /// 2 and no -1, read once through its 1s.
     again: VecDeque<Row>,
     /// The scheduled lane's events read and not yet run, each its `run_at` and id, in the order
     /// they come due; an event with no `run_at` is due at once.
@@ -310,10 +311,11 @@ where
     // After a read the store failed, the lane reads nothing until then.
     let mut failed: Option<Instant> = None;
     loop {
-        let now = clock::elapsed();
+        // One reading of the clock for the pass: what is due now, and how long until the rest is.
+        let (now, time) = (clock::elapsed(), clock::now());
         if open && failed.is_none_or(|at| at <= now) {
             failed = None;
-            match lane.fill() {
+            match lane.fill(time) {
                 // A first wait past what an instant can hold waits as long as tokio's sleep would.
                 Some(Prepared::Failed) => {
                     let first = lane.ctx.settings.first_wait;
@@ -328,7 +330,7 @@ where
             return;
         }
         let failed_wait = failed.map(|at| at.saturating_duration_since(now));
-        let wait = match (failed_wait, lane.until_due()) {
+        let wait = match (failed_wait, lane.until_due(time)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -352,9 +354,10 @@ where
     D: From<String> + Send + 'static,
 {
     /// Starts the lane when it has not started, reads the scheduled lane's new events, then
-    /// starts runs while a worker is free and an event is ready. `Failed` when the store failed a
-    /// read, `Refused` when rannoch refused a 1, else `None`.
-    fn fill(&mut self) -> Option<Prepared<T, D>> {
+    /// starts runs while a worker is free and an event is ready, a scheduled event when it is due
+    /// at `time`. `Failed` when the store failed a read, `Refused` when rannoch refused a 1, else
+    /// `None`.
+    fn fill(&mut self, time: DateTime<Utc>) -> Option<Prepared<T, D>> {
         if self.cursor.is_none() && !self.lane.scheduled {
             match start(&lock(&self.ctx.conn), &self.lane) {
                 Ok((cursor, again)) => (self.cursor, self.again) = (Some(cursor), again),
@@ -371,7 +374,7 @@ where
             return Some(Prepared::Failed);
         }
         while self.running.len() < self.lane.workers {
-            match self.take()? {
+            match self.take(time)? {
                 Prepared::Ready(ready) => {
                     log::debug!("lane {} started {}", self.lane.name, ready.row.id);
                     let ctx = self.ctx.clone();
@@ -385,9 +388,10 @@ where
     }
 
     /// The lane's next event, prepared, or `None` when it has none to run now: an event to run
-    /// again, else the scheduled lane's earliest due event, read from the store, else the next
-    /// event after the cursor. The cursor moves past an event unless the store failed a read.
-    fn take(&mut self) -> Option<Prepared<T, D>> {
+    /// again, else the scheduled lane's earliest event due at `time`, read from the store, else
+    /// the next event after the cursor. The cursor moves past an event unless the store failed a
+    /// read.
+    fn take(&mut self, time: DateTime<Utc>) -> Option<Prepared<T, D>> {
         if let Some(row) = self.again.front().cloned() {
             let prepared = prepare(&self.ctx, row);
             if !matches!(prepared, Prepared::Failed) {
@@ -396,7 +400,7 @@ where
             return Some(prepared);
         }
         if self.lane.scheduled {
-            return self.take_due();
+            return self.take_due(time);
         }
         let cursor = self.cursor.clone().unwrap_or_default();
         let found = next(&lock(&self.ctx.conn), &self.lane, &cursor);
@@ -422,10 +426,11 @@ where
         Some(prepared)
     }
 
-    /// The scheduled lane's earliest event when it is due, read from the store and prepared.
-    fn take_due(&mut self) -> Option<Prepared<T, D>> {
+    /// The scheduled lane's earliest event when it is due at `time`, read from the store and
+    /// prepared.
+    fn take_due(&mut self, time: DateTime<Utc>) -> Option<Prepared<T, D>> {
         let &(at, id) = self.due.first()?;
-        if at.is_some_and(|at| at > clock::now()) {
+        if at.is_some_and(|at| at > time) {
             return None;
         }
         let event = read(&lock(&self.ctx.conn), queries::EVENT, [id.to_string()]);
@@ -470,10 +475,11 @@ where
         Ok(())
     }
 
-    /// How long until the scheduled lane's earliest event that is not yet due comes due.
-    fn until_due(&self) -> Option<Duration> {
+    /// How long from `time` until the scheduled lane's earliest event comes due, when it is not
+    /// yet due at `time`; `None` for one already due, which runs when a worker is free.
+    fn until_due(&self, time: DateTime<Utc>) -> Option<Duration> {
         let at = self.due.first()?.0?;
-        let wait = (at - clock::now()).to_std().ok()?;
+        let wait = (at - time).to_std().ok()?;
         (!wait.is_zero()).then_some(wait)
     }
 }

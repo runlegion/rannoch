@@ -25,9 +25,10 @@
 //! poll.
 //!
 //! The cursor is in the record: at start, a lane's cursor is the event its newest 1 is about,
-//! leaving out events with a `run_at`. The lane checks as many of its newest 1s as it has
-//! workers, and runs again, with a second 1, each event among them that has no 2 and no -1, as
-//! one whose run a stop cut short.
+//! leaving out events with a `run_at`. A lane with one worker runs again, with a second 1, the
+//! event its newest 1 is about when that has no 2 and no -1, as one whose run a stop cut short. A
+//! lane with more than one worker reads once through its 1s and runs again, with a second 1,
+//! every event with a 1 and no 2 and no -1.
 //!
 //! The scheduled lane reads its events with a `run_at` in id order after its cursor, whatever
 //! their `ty`, and each `ty` its settings list as any lane does; it keeps each one's id and
