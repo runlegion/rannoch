@@ -32,16 +32,27 @@ ORDER BY e.id"
     )
 }
 
-/// The events of `ty` with no `run_at` that the newest 1s of `ty` are about, newest 1 first, at
-/// most `limit` of them, each row ending with its 1's id. A 1 has no `run_at`, so the 1s of `ty`
-/// are one range of `_events_ty`, read back from its end. The limit is in the text: SQLite
-/// prepares a statement again when a value bound to its `LIMIT` changes.
-pub(crate) fn newest(ty: u16, limit: usize) -> String {
+/// The event of `ty` with no `run_at` that the newest 1 of `ty` is about, its row ending with its
+/// 1's id. A 1 has no `run_at`, so the 1s of `ty` are one range of `_events_ty`, read back from
+/// its end.
+pub(crate) fn newest(ty: u16) -> String {
     format!(
         "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status, s.id
 FROM _events s INDEXED BY _events_ty CROSS JOIN _events e ON e.id = s.source
 WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL
-ORDER BY s.id DESC LIMIT {limit}"
+ORDER BY s.id DESC LIMIT 1"
+    )
+}
+
+/// The events of `ty` with no `run_at` that have a 1 and no 2 and no -1, read through the 1s of
+/// `ty`, one range of `_events_ty`, in the order of their 1s.
+pub(crate) fn unfinished(ty: u16) -> String {
+    format!(
+        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status
+FROM _events s INDEXED BY _events_ty CROSS JOIN _events e ON e.id = s.source
+WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL
+AND NOT EXISTS (SELECT 1 FROM _events d WHERE d.source = e.id AND d.status IN (2, -1))
+ORDER BY s.id"
     )
 }
 

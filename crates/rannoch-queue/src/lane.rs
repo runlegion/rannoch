@@ -185,34 +185,44 @@ where
 }
 
 /// A lane's start, for any lane but the scheduled lane: its cursor, the id of the event its
-/// newest 1 is about, or the nil id when it has none; and, among the events its newest 1s are
-/// about, as many 1s as it has workers, each that has no 2 and no -1, in id order, to run again.
-/// The 1s of events with a `run_at` are left out.
+/// newest 1 is about, or the nil id when it has none; and the events to run again, in id order.
+/// With one worker, that is the event of its newest 1 when it has no 2 and no -1; with more, each
+/// event of its `ty`s that has a 1 and no 2 and no -1, read through its 1s. The 1s of events with
+/// a `run_at` are left out.
 fn start(conn: &Connection, lane: &Lane) -> rusqlite::Result<(String, VecDeque<Row>)> {
-    // Each 1's id, its event's id, and its event.
+    let tys = tys_of(conn, lane)?;
+    // Each `ty`'s newest 1: its id, its event's id, and its event.
     let mut ones: Vec<(String, String, Option<Row>)> = Vec::new();
-    for ty in tys_of(conn, lane)? {
-        let mut newest = conn.prepare_cached(&queries::newest(ty, lane.workers))?;
+    for &ty in &tys {
+        let mut newest = conn.prepare_cached(&queries::newest(ty))?;
         let mut rows = newest.query([])?;
         while let Some(r) = rows.next()? {
             ones.push((r.get(6)?, r.get(0)?, row_of(r)?));
         }
     }
-    ones.sort_by(|a, b| b.0.cmp(&a.0));
-    ones.truncate(lane.workers);
-    let cursor = ones
-        .first()
+    let newest = ones.into_iter().max_by(|a, b| a.0.cmp(&b.0));
+    let cursor = newest
+        .as_ref()
         .map_or_else(|| Uuid::nil().to_string(), |one| one.1.clone());
     let mut again: Vec<Row> = Vec::new();
-    for row in ones.into_iter().filter_map(|one| one.2) {
+    if lane.workers > 1 {
+        for &ty in &tys {
+            let mut unfinished = conn.prepare_cached(&queries::unfinished(ty))?;
+            let mut rows = unfinished.query([])?;
+            while let Some(r) = rows.next()? {
+                again.extend(row_of(r)?);
+            }
+        }
+        again.sort_by_key(|row| row.id);
+        again.dedup_by_key(|row| row.id);
+    } else if let Some(row) = newest.and_then(|one| one.2) {
         let done: bool = conn
             .prepare_cached(queries::DONE)?
             .query_row([row.id.to_string()], |r| r.get(0))?;
-        if !done && !again.iter().any(|r| r.id == row.id) {
+        if !done {
             again.push(row);
         }
     }
-    again.sort_by_key(|row| row.id);
     Ok((cursor, again.into()))
 }
 
@@ -532,10 +542,10 @@ mod tests {
                 plan_of(&store, &queries::scheduled(Some(1)), params![nil]),
             ),
             (
-                queries::newest(1, 1),
+                queries::newest(1),
                 "_events_ty",
                 "ty=?",
-                plan_of(&store, &queries::newest(1, 1), params![]),
+                plan_of(&store, &queries::newest(1), params![]),
             ),
             (
                 queries::NEXT_TY.to_owned(),
@@ -648,6 +658,39 @@ mod tests {
         let ids: Vec<&str> = read.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, [id(0x10), id(0x20), id(0x21)]);
         assert!(read[0].1.is_some() && read[1].1.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lane_with_two_workers_runs_again_an_event_older_than_its_newest_ones() {
+        // A lane of two workers: the event 0x10 has a 1 and no result, and four newer events
+        // each have a 1 and a 2
+        let store = rannoch_core::forgr::empty_store();
+        let row = "INSERT INTO _events (id, source, ty, data, run_at, status)
+            VALUES (?1, ?2, 1, ?3, NULL, ?4)";
+        let add = |n: i64, source: Option<i64>, data: &str, status: i64| {
+            let source = source.map(id);
+            store
+                .execute(row, params![id(n), source, data, status])
+                .unwrap();
+        };
+        add(0x10, None, "{}", 0);
+        add(0x11, Some(0x10), "\"taken\"", 1);
+        for n in (0x20..=0x50).step_by(0x10) {
+            add(n, None, "{}", 0);
+            add(n + 1, Some(n), "\"taken\"", 1);
+            add(n + 2, Some(n), "null", 2);
+        }
+        let lane = Lane {
+            workers: 2,
+            ..lane_of(vec![1])
+        };
+
+        let (cursor, again) = start(&store, &lane).unwrap();
+
+        // The cursor is the newest 1's event, and the older event runs again
+        assert_eq!(cursor, id(0x50));
+        let again: Vec<String> = again.iter().map(|row| row.id.to_string()).collect();
+        assert_eq!(again, [id(0x10)]);
     }
 
     /// A store of `finished` events on a file at `path`, alternating between `ty` 1, which no lane
