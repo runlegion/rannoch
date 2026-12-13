@@ -35,13 +35,17 @@ async fn c1_1_a_flow_file_in_the_settings_folder_is_read_at_start_and_three_step
 }
 
 #[tokio::test(start_paused = true)]
-async fn c1_2_each_payload_after_the_first_is_exactly_the_result_of_the_step_before() -> Result<()> {
+async fn c1_2_each_payload_after_the_first_is_exactly_the_result_of_the_step_before() -> Result<()>
+{
     let _one = one_at_a_time().await;
     let (rows, world) = pipe("c1_2", "hello").await?;
     let outputs = world.script.outputs();
     let events = events(&rows);
     println!("outputs: {outputs:?}");
-    println!("payloads: {:?}", events.iter().map(|e| &e.data).collect::<Vec<_>>());
+    println!(
+        "payloads: {:?}",
+        events.iter().map(|e| &e.data).collect::<Vec<_>>()
+    );
 
     assert_eq!(outputs.len(), 3);
     assert_eq!(outputs[0].0, "read");
@@ -65,7 +69,9 @@ async fn c1_3_the_2_of_a_step_with_a_next_carries_no_result_and_the_last_steps_2
         .map(|e| {
             let st = statuses(&rows, e.id);
             println!("{} statuses: {st:?}", e.ty);
-            st.into_iter().find(|(s, _)| *s == 2).map_or(json!("NO 2"), |(_, d)| d)
+            st.into_iter()
+                .find(|(s, _)| *s == 2)
+                .map_or(json!("NO 2"), |(_, d)| d)
         })
         .collect();
     let last = world.script.outputs().pop().map(|(_, v)| v);
@@ -141,7 +147,10 @@ async fn c1_5_after_the_flow_file_is_edited_and_the_app_restarted_the_run_follow
     println!("followed: {followed:?}");
     assert_eq!(
         followed,
-        [(json!("first"), vec![ACCEPT]), (json!("second"), vec![REJECT])]
+        [
+            (json!("first"), vec![ACCEPT]),
+            (json!("second"), vec![REJECT])
+        ]
     );
     Ok(())
 }
@@ -169,7 +178,9 @@ async fn c1_7_a_payload_that_does_not_fit_the_input_struct_gets_serdes_message_a
     let payload = json!({ "txt": 5 });
     send(&app, READ, payload.clone())?;
     settle(&world.db, |rows| {
-        events(rows).iter().any(|e| e.ty == READ && statuses(rows, e.id).iter().any(|(s, _)| *s == -1))
+        events(rows)
+            .iter()
+            .any(|e| e.ty == READ && statuses(rows, e.id).iter().any(|(s, _)| *s == -1))
     })
     .await?;
     app.stop().await?;
@@ -186,7 +197,7 @@ async fn c1_7_a_payload_that_does_not_fit_the_input_struct_gets_serdes_message_a
     println!("code entered: {:?}", world.script.entered());
 
     assert_eq!(first_statuses, [(1, json!("taken")), (-1, json!(serde))]);
-    assert!(world.script.entered().is_empty());
+    assert_eq!(world.script.entered(), [] as [(&str, &str); 0]);
     Ok(())
 }
 
@@ -209,7 +220,10 @@ async fn c1_8_an_event_whose_ty_has_no_processor_gets_no_processor_and_no_retry(
         statuses(&rows, event.id),
         [(1, json!("taken")), (-1, json!("no processor"))]
     );
-    assert!(sent_from(&rows, event.id).is_empty());
+    assert_eq!(
+        sent_from(&rows, event.id),
+        [] as [&rannoch_toy_proofs::Record; 0]
+    );
     assert_eq!(rows.len(), 3);
     Ok(())
 }

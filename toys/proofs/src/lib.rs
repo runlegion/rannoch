@@ -82,13 +82,15 @@ trait Step: Send + Sync {
 
 impl<P: Processor> Step for P {
     fn up(&self, payload: &Value) -> Result<Value, String> {
-        let input = serde_json::from_value::<P::Input>(payload.clone()).map_err(|e| e.to_string())?;
+        let input =
+            serde_json::from_value::<P::Input>(payload.clone()).map_err(|e| e.to_string())?;
         let output = Processor::up(self, input)?;
         serde_json::to_value(output).map_err(|e| e.to_string())
     }
 
     fn down(&self, payload: &Value) -> Result<(), String> {
-        let input = serde_json::from_value::<P::Input>(payload.clone()).map_err(|e| e.to_string())?;
+        let input =
+            serde_json::from_value::<P::Input>(payload.clone()).map_err(|e| e.to_string())?;
         Processor::down(self, input)
     }
 
@@ -132,7 +134,12 @@ impl Registry {
     /// # Errors
     ///
     /// A name or a number given before.
-    pub fn register<P: Processor>(&mut self, name: &str, ty: u16, processor: P) -> Result<(), Refused> {
+    pub fn register<P: Processor>(
+        &mut self,
+        name: &str,
+        ty: u16,
+        processor: P,
+    ) -> Result<(), Refused> {
         if self.list.iter().any(|r| r.name == name) {
             return Err(Refused::Name(name.to_owned()));
         }
@@ -251,10 +258,16 @@ fn read_flows(dir: &Path, registry: &Registry) -> Result<Wiring, Vec<String>> {
         for step in doc.steps {
             let flow = &doc.name;
             if registry.by_name(&step.processor).is_none() {
-                errors.push(format!("flow {flow}: no processor named {}", step.processor));
+                errors.push(format!(
+                    "flow {flow}: no processor named {}",
+                    step.processor
+                ));
             }
             if wiring.after.contains_key(&step.processor) {
-                errors.push(format!("flow {flow}: {} has a place already", step.processor));
+                errors.push(format!(
+                    "flow {flow}: {} has a place already",
+                    step.processor
+                ));
             }
             let names: Vec<&str> = match &step.next {
                 None => Vec::new(),
@@ -284,7 +297,11 @@ fn read_flows(dir: &Path, registry: &Registry) -> Result<Wiring, Vec<String>> {
             wiring.after.insert(step.processor, step.next);
         }
     }
-    if errors.is_empty() { Ok(wiring) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(wiring)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Every lane with `bypass = true` lists only `ty`s of query processors.
@@ -305,7 +322,11 @@ fn check_lanes(registry: &Registry, lanes: &[LaneSettings]) -> Result<(), Vec<St
             }
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 /// An `_events` row, as the record holds it.
@@ -446,7 +467,13 @@ fn added(source: Uuid, ty: u16, data: Value) -> Event<Ty, Value> {
 
 /// A status about `about`.
 fn status(sender: &Sender<Ty, Value>, about: Uuid, ty: u16, data: Value, status: Status) {
-    send(sender, Event { status, ..added(about, ty, data) });
+    send(
+        sender,
+        Event {
+            status,
+            ..added(about, ty, data)
+        },
+    );
 }
 
 /// What the base keeps for the queue's runs.
@@ -466,12 +493,24 @@ impl Inner {
 
     /// Sends the -1 about `event` with `why`, and gives `why` back for the queue.
     fn fail(sender: &Sender<Ty, Value>, event: &Row, why: String) -> Result<(), String> {
-        status(sender, event.id, event.ty, Value::from(why.clone()), Status::Binned);
+        status(
+            sender,
+            event.id,
+            event.ty,
+            Value::from(why.clone()),
+            Status::Binned,
+        );
         Err(why)
     }
 
     /// Runs the step for `event`, whose processor is `ty`'s.
-    fn run(&self, ty: u16, event: &Row, root: &Row, sender: &Sender<Ty, Value>) -> Result<(), String> {
+    fn run(
+        &self,
+        ty: u16,
+        event: &Row,
+        root: &Row,
+        sender: &Sender<Ty, Value>,
+    ) -> Result<(), String> {
         let Some(step) = self.registry.by_ty(ty) else {
             return Self::fail(sender, event, "no processor".to_owned());
         };
@@ -498,7 +537,11 @@ impl Inner {
             && let Err(why) = step.step.down(&payload)
         {
             log::error!("the down before the retry {} failed: {why}", event.id);
-            return Self::fail(sender, event, format!("the down before this retry failed: {why}"));
+            return Self::fail(
+                sender,
+                event,
+                format!("the down before this retry failed: {why}"),
+            );
         }
         let result = match step.step.up(&payload) {
             Ok(result) => result,
@@ -675,8 +718,13 @@ impl App {
         let section: FlowSection = rannoch_settings::section("flow");
         let wiring = read_flows(&section.dir, &registry).map_err(StartError::Flows)?;
         let store = Arc::new(Store::new(db.to_owned(), rannoch_core::migrator()));
-        if store.pending().map_err(|e| StartError::Store(e.to_string()))? {
-            store.apply().map_err(|e| StartError::Store(e.to_string()))?;
+        if store
+            .pending()
+            .map_err(|e| StartError::Store(e.to_string()))?
+        {
+            store
+                .apply()
+                .map_err(|e| StartError::Store(e.to_string()))?;
         }
         let inner = Arc::new(Inner {
             registry,

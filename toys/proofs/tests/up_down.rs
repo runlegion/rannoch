@@ -22,7 +22,11 @@ async fn read_fails_once(name: &str, options: Options) -> Result<(Vec<Record>, W
 }
 
 /// PIPE with `text`, `accept` failing every attempt, after `script` sets anything more.
-async fn dead_at_accept(name: &str, text: &str, more: impl Fn(&Script)) -> Result<(Vec<Record>, World)> {
+async fn dead_at_accept(
+    name: &str,
+    text: &str,
+    more: impl Fn(&Script),
+) -> Result<(Vec<Record>, World)> {
     let world = World::new(name, &[("pipe.json", PIPE)])?;
     world.script.fail_ups("accept", u32::MAX);
     more(&world.script);
@@ -30,7 +34,8 @@ async fn dead_at_accept(name: &str, text: &str, more: impl Fn(&Script)) -> Resul
     send(&app, READ, json!({ "text": text }))?;
     // Settled once the read step's down event has a status: the walk back has reached the first.
     settle(&world.db, |rows| {
-        rows.iter().any(|r| is_down(r) && r.ty == READ && !statuses(rows, r.id).is_empty())
+        rows.iter()
+            .any(|r| is_down(r) && r.ty == READ && !statuses(rows, r.id).is_empty())
     })
     .await?;
     // Long enough for any retry's wait to come: a retry would be in the rows.
@@ -54,7 +59,10 @@ async fn c2_1_before_a_retry_the_down_runs_on_the_first_payload_and_the_ontology
     println!("held: {:?}", held(&world));
 
     let hello = json!({ "text": "hello" });
-    assert_eq!(world.script.entered(), [("read", "up"), ("read", "down"), ("read", "up")]);
+    assert_eq!(
+        world.script.entered(),
+        [("read", "up"), ("read", "down"), ("read", "up")]
+    );
     assert_eq!(
         world.ontology.log(),
         [
@@ -84,7 +92,10 @@ async fn c2_2_control_without_the_down_before_the_retry_the_ontology_holds_the_p
     assert_eq!(world.script.entered(), [("read", "up"), ("read", "up")]);
     assert_eq!(
         held(&world),
-        [("read".to_owned(), hello.clone()), ("read".to_owned(), hello)]
+        [
+            ("read".to_owned(), hello.clone()),
+            ("read".to_owned(), hello)
+        ]
     );
     Ok(())
 }
@@ -104,20 +115,30 @@ async fn c2_3_a_failed_step_sends_nothing_on_and_its_retrys_2_sends_the_next() -
     let reads: Vec<&Record> = events(&rows).into_iter().filter(|e| e.ty == READ).collect();
     let (first, retry) = (reads[0], reads[1]);
     let first_statuses = statuses(&rows, first.id);
-    let from_first: Vec<(u16, Value)> =
-        sent_from(&rows, first.id).iter().map(|e| (e.ty, e.data.clone())).collect();
+    let from_first: Vec<(u16, Value)> = sent_from(&rows, first.id)
+        .iter()
+        .map(|e| (e.ty, e.data.clone()))
+        .collect();
     let retry_statuses = statuses(&rows, retry.id);
-    let from_retry: Vec<(u16, Value)> =
-        sent_from(&rows, retry.id).iter().map(|e| (e.ty, e.data.clone())).collect();
+    let from_retry: Vec<(u16, Value)> = sent_from(&rows, retry.id)
+        .iter()
+        .map(|e| (e.ty, e.data.clone()))
+        .collect();
     println!("first: {first_statuses:?}, sent from it: {from_first:?}");
     println!("retry: {retry_statuses:?}, sent from it: {from_retry:?}");
 
-    assert_eq!(first_statuses, [(1, json!("taken")), (-1, json!("read failed"))]);
+    assert_eq!(
+        first_statuses,
+        [(1, json!("taken")), (-1, json!("read failed"))]
+    );
     // Sent from the failed attempt: only its retry, of its own ty, holding the reason.
     assert_eq!(from_first, [(READ, json!("read failed"))]);
     assert_eq!(retry.id, sent_from(&rows, first.id)[0].id);
     assert_eq!(retry_statuses, [(1, json!("taken")), (2, Value::Null)]);
-    assert_eq!(from_retry, [(CHECK, json!({ "text": "hello", "length": 5 }))]);
+    assert_eq!(
+        from_retry,
+        [(CHECK, json!({ "text": "hello", "length": 5 }))]
+    );
     Ok(())
 }
 
@@ -136,10 +157,13 @@ async fn c2_4_walking_the_source_chain_from_the_last_minus_1_yields_every_step_a
         .collect();
     let last = rows
         .iter()
-        .filter(|r| r.status == -1 && attempts.iter().any(|a| Some(a.id) == r.source))
-        .next_back()
+        .rfind(|r| r.status == -1 && attempts.iter().any(|a| Some(a.id) == r.source))
         .ok_or("no -1 about accept")?;
-    println!("accept's attempts: {}, the last -1: {}", attempts.len(), last.id);
+    println!(
+        "accept's attempts: {}, the last -1: {}",
+        attempts.len(),
+        last.id
+    );
 
     // Nothing but the store is left: the flows folder is emptied and no registry is in reach.
     clear_flows()?;
@@ -155,9 +179,18 @@ async fn c2_4_walking_the_source_chain_from_the_last_minus_1_yields_every_step_a
     assert_eq!(
         ran,
         [
-            Ran { ty: ACCEPT, payload: json!({ "text": "hello", "ok": true }) },
-            Ran { ty: CHECK, payload: json!({ "text": "hello", "length": 5 }) },
-            Ran { ty: READ, payload: json!({ "text": "hello" }) },
+            Ran {
+                ty: ACCEPT,
+                payload: json!({ "text": "hello", "ok": true })
+            },
+            Ran {
+                ty: CHECK,
+                payload: json!({ "text": "hello", "length": 5 })
+            },
+            Ran {
+                ty: READ,
+                payload: json!({ "text": "hello" })
+            },
         ]
     );
     Ok(())
@@ -198,7 +231,10 @@ async fn c2_5_the_downs_run_from_the_dead_step_back_to_the_first_in_reverse_and_
     // And in the record, the down events in id order: accept, check, read.
     let downs: Vec<u16> = rows.iter().filter(|r| is_down(r)).map(|r| r.ty).collect();
     assert_eq!(downs, [ACCEPT, CHECK, READ]);
-    assert!(held(&world).is_empty());
+    assert_eq!(
+        held(&world),
+        [] as [(std::string::String, serde_json::Value); 0]
+    );
     Ok(())
 }
 
@@ -275,7 +311,8 @@ async fn c2_7_each_down_is_an_event_with_its_own_id_and_statuses_whose_payload_i
 }
 
 #[tokio::test(start_paused = true)]
-async fn c2_8_a_down_that_fails_gets_a_minus_1_is_logged_at_error_and_gets_no_retry() -> Result<()> {
+async fn c2_8_a_down_that_fails_gets_a_minus_1_is_logged_at_error_and_gets_no_retry() -> Result<()>
+{
     let _one = one_at_a_time().await;
     keep_errors();
     let (rows, _world) = dead_at_accept("c2_8", "hello", |s| s.fail_downs("check")).await?;
@@ -291,19 +328,28 @@ async fn c2_8_a_down_that_fails_gets_a_minus_1_is_logged_at_error_and_gets_no_re
         .into_iter()
         .filter(|line| line.contains(&down.id.to_string()))
         .collect();
-    println!("check's down {}: statuses {st:?}; sent from it {after:?}; logged {logged:?}", down.id);
+    println!(
+        "check's down {}: statuses {st:?}; sent from it {after:?}; logged {logged:?}",
+        down.id
+    );
     let read_down = rows.iter().find(|r| is_down(r) && r.ty == READ);
     println!(
         "read's down after it: {:?}",
         read_down.map(|r| (r.data.clone(), statuses(&rows, r.id)))
     );
 
-    assert_eq!(st, [(1, json!("taken")), (-1, json!("check's down failed"))]);
+    assert_eq!(
+        st,
+        [(1, json!("taken")), (-1, json!("check's down failed"))]
+    );
     assert_eq!(
         logged,
-        [format!("the down of check for {} failed: check's down failed", down.id)]
+        [format!(
+            "the down of check for {} failed: check's down failed",
+            down.id
+        )]
     );
-    assert!(after.is_empty());
+    assert_eq!(after, [] as [&rannoch_toy_proofs::Record; 0]);
     Ok(())
 }
 
@@ -345,7 +391,9 @@ async fn c2_9_a_down_whose_up_never_ran_and_a_down_run_twice_change_nothing_and_
         .map(|r| statuses(&rows, r.id).into_iter().map(|(s, _)| s).collect())
         .collect();
     println!("held: start {start:?}; after the down never upped {after_never:?}");
-    println!("after kept's up {after_up:?}; after its first down {after_first_down:?}; after its second {after_second_down:?}");
+    println!(
+        "after kept's up {after_up:?}; after its first down {after_first_down:?}; after its second {after_second_down:?}"
+    );
     println!("the downs' statuses: {down_statuses:?}");
 
     assert_eq!(after_never, start);

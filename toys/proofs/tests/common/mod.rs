@@ -283,11 +283,21 @@ pub fn registry(ontology: &Arc<Ontology>, script: &Arc<Script>) -> Result<Regist
     };
     let mut registry = Registry::default();
     let refused = |e| format!("{e:?}");
-    registry.register("read", READ, Read(hands("read"))).map_err(refused)?;
-    registry.register("check", CHECK, Check(hands("check"))).map_err(refused)?;
-    registry.register("accept", ACCEPT, Accept(hands("accept"))).map_err(refused)?;
-    registry.register("reject", REJECT, Reject(hands("reject"))).map_err(refused)?;
-    registry.register("near", NEAR, Nearby(hands("near"))).map_err(refused)?;
+    registry
+        .register("read", READ, Read(hands("read")))
+        .map_err(refused)?;
+    registry
+        .register("check", CHECK, Check(hands("check")))
+        .map_err(refused)?;
+    registry
+        .register("accept", ACCEPT, Accept(hands("accept")))
+        .map_err(refused)?;
+    registry
+        .register("reject", REJECT, Reject(hands("reject")))
+        .map_err(refused)?;
+    registry
+        .register("near", NEAR, Nearby(hands("near")))
+        .map_err(refused)?;
     Ok(registry)
 }
 
@@ -472,7 +482,10 @@ pub fn sent_from(rows: &[Record], id: Uuid) -> Vec<&Record> {
 
 /// Whether `r` is a down event: its data an object whose one field is `down`.
 pub fn is_down(r: &Record) -> bool {
-    r.status == 0 && r.data.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("down"))
+    r.status == 0
+        && r.data
+            .as_object()
+            .is_some_and(|o| o.len() == 1 && o.contains_key("down"))
 }
 
 /// The events at status 0 that no status names yet.
