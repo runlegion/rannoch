@@ -124,6 +124,9 @@ pub struct LaneSettings {
     /// queries, and its other settings do nothing; the default lane and the scheduled lane
     /// always carry events.
     pub events: bool,
+    /// TOY (toys/proofs): the design's key for a lane that answers its `ty`s at once: false by
+    /// default. `bypass = true` is read as `events = false`.
+    pub bypass: bool,
 }
 
 impl Default for LaneSettings {
@@ -135,6 +138,7 @@ impl Default for LaneSettings {
             heartbeat_ms: 20,
             workers: 1,
             events: true,
+            bypass: false,
         }
     }
 }
@@ -436,7 +440,7 @@ fn lanes<T: PartialEq + TryFrom<u16>, D>(
 ) -> Result<Vec<Lane<T, D>>, Error> {
     let lane = |settings: LaneSettings| -> Result<Lane<T, D>, Error> {
         let tys = settings.tys.into_iter().map(T::try_from);
-        let events = settings.events;
+        let events = settings.events && !settings.bypass;
         let mut lane = Lane::new(
             settings.name,
             tys.collect::<Result<_, _>>().map_err(|_| Error::Config)?,

@@ -233,7 +233,10 @@ where
     } = ready;
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {
         let root = root.as_ref().unwrap_or(&row);
-        attempt(&flow, &row, root, before, ty, &ctx.sender, ctx.settings);
+        // TOY (toys/proofs): a chain with no attempts left is handed to the app's flows.
+        if attempt(&flow, &row, root, before, ty, &ctx.sender, ctx.settings) {
+            ctx.flows.spent(&row, &ctx.sender);
+        }
     }));
     if ran.is_err() {
         log::error!("the run of {} panicked outside its flow", row.id);

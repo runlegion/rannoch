@@ -346,6 +346,12 @@ impl<T, D> std::fmt::Debug for Flow<T, D> {
 pub trait Flows<T, D>: Send + Sync {
     /// The flow that runs events of `ty`, or `None` when there is none.
     fn flow(&self, ty: u16) -> Option<Arc<Flow<T, D>>>;
+
+    /// TOY (toys/proofs): called once a run of `event` has failed and its chain has no attempts
+    /// left, after the run's own -1; nothing by default.
+    fn spent(&self, event: &Row, sender: &Sender<T, D>) {
+        let _ = (event, sender);
+    }
 }
 
 /// The running queue; [`Queue::join`] waits for it to stop, which it does when the events
@@ -478,6 +484,7 @@ fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
 /// failed attempt as its source, the failure's result as its data, and a `run_at` after the
 /// backoff, which doubles the first wait for each attempt before. A run that panics, and a retry
 /// whose `run_at` the backoff puts past what a time can hold, get a -1 saying so, and no retry.
+/// TOY (toys/proofs): whether the run failed with no attempts left in its chain.
 fn attempt<T, D>(
     flow: &Flow<T, D>,
     event: &Row,
@@ -486,23 +493,24 @@ fn attempt<T, D>(
     ty: T,
     sender: &Sender<T, D>,
     settings: Settings,
-) where
+) -> bool
+where
     T: PartialEq,
     D: From<String>,
 {
     let failure = match panic::catch_unwind(AssertUnwindSafe(|| (flow.run)(event, root, sender))) {
-        Ok(Ok(())) => return,
+        Ok(Ok(())) => return false,
         Ok(Err(failure)) => failure,
         Err(panicked) => {
             let what = panicked.downcast_ref::<String>().map(String::as_str);
             let what = what.or_else(|| panicked.downcast_ref::<&str>().copied());
             let why = format!("the run panicked: {}", what.unwrap_or_default());
             send(sender, event.id, ty, &why, Status::Binned);
-            return;
+            return false;
         }
     };
     let Some(wait) = backoff(settings, before) else {
-        return;
+        return true;
     };
     let run_at = chrono::TimeDelta::from_std(wait)
         .ok()
@@ -510,7 +518,7 @@ fn attempt<T, D>(
     let Some(run_at) = run_at else {
         let why = "its retry's wait overflows";
         send(sender, event.id, ty, why, Status::Binned);
-        return;
+        return false;
     };
     let retry = Event {
         id: Uuid::nil(),
@@ -526,6 +534,7 @@ fn attempt<T, D>(
             event.id
         );
     }
+    false
 }
 
 /// The wait before retrying a run that failed with `before` failed attempts behind it: the first
