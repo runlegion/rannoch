@@ -1,6 +1,6 @@
 //! What every test binary of the toy shares: the app's processors and its stand-in ontology, the
 //! settings file (loaded once a process), flow files on disk, and reads of `_events`.
-#![allow(dead_code)]
+#![allow(dead_code, unreachable_pub)]
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
