@@ -10,6 +10,10 @@
 //! - Once a chain has used all its attempts, the queue hands it to [`Flows::spent`]: the downs run
 //!   back to the first step, one event each, found from `_events` alone.
 //! - A lane with `bypass = true` is answered through [`Ask`]: no event, no row.
+//! - [`App::start_loop`] runs the same base under [`queue::Loop`], a queue that is only its loop,
+//!   in place of rannoch-queue.
+
+pub mod queue;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -577,7 +581,7 @@ impl Inner {
         let before = step_before(&self.conn(), source);
         match before {
             Ok(Some((before, payload))) => {
-                send(sender, event_down(before.id, before.ty, payload));
+                send(sender, event_down(before.id, before.ty, &payload));
             }
             Ok(None) => {}
             Err(e) => log::error!("the walk back from {} failed: {e}", event.id),
@@ -589,14 +593,14 @@ impl Inner {
     fn spent(&self, event: &Row, sender: &Sender<Ty, Value>) {
         let first = first_attempt(&self.conn(), event.id);
         match first {
-            Ok(first) => send(sender, event_down(event.id, event.ty, first.data)),
+            Ok(first) => send(sender, event_down(event.id, event.ty, &first.data)),
             Err(e) => log::error!("the walk back from {} failed: {e}", event.id),
         }
     }
 }
 
 /// A down event for the step `source` ran, whose up was given `payload`.
-fn event_down(source: Uuid, ty: u16, payload: Value) -> Event<Ty, Value> {
+fn event_down(source: Uuid, ty: u16, payload: &Value) -> Event<Ty, Value> {
     added(source, ty, json!({ "down": payload }))
 }
 
@@ -698,11 +702,18 @@ fn ready(path: &Path) -> Result<Connection, StartError> {
     }
 }
 
+/// The queue the app runs: the built rannoch-queue, or the toy's loop.
+#[derive(Debug)]
+enum Running {
+    Built(Queue),
+    Loop(queue::Loop),
+}
+
 /// The app: rannoch over its store, the queue, and the base.
 #[derive(Debug)]
 pub struct App {
     rannoch: Rannoch<Ty, Value>,
-    queue: Queue,
+    queue: Running,
 }
 
 impl App {
@@ -714,6 +725,25 @@ impl App {
     ///
     /// The lanes, the flows, the store or the open.
     pub fn start(db: &Path, registry: Registry, options: Options) -> Result<Self, StartError> {
+        Self::open(db, registry, options, false)
+    }
+
+    /// As [`App::start`], with [`queue::Loop`] in place of rannoch-queue: the same base runs each
+    /// step.
+    ///
+    /// # Errors
+    ///
+    /// The lanes, the flows, the store or the open.
+    pub fn start_loop(db: &Path, registry: Registry, options: Options) -> Result<Self, StartError> {
+        Self::open(db, registry, options, true)
+    }
+
+    fn open(
+        db: &Path,
+        registry: Registry,
+        options: Options,
+        lean: bool,
+    ) -> Result<Self, StartError> {
         check_lanes(&registry, &rannoch_core::lane_settings()).map_err(StartError::Lanes)?;
         let section: FlowSection = rannoch_settings::section("flow");
         let wiring = read_flows(&section.dir, &registry).map_err(StartError::Flows)?;
@@ -742,8 +772,29 @@ impl App {
             settings: None,
         })
         .map_err(StartError::Open)?;
-        let queue = Queue::start(ready(db)?, wake, rannoch.sender(), base, options.queue);
+        let queue = if lean {
+            let flows: Arc<dyn Flows<Ty, Value>> = base;
+            let sender = rannoch.sender();
+            Running::Loop(queue::Loop::start(
+                db,
+                wake,
+                &sender,
+                &flows,
+                options.queue,
+            )?)
+        } else {
+            let sender = rannoch.sender();
+            Running::Built(Queue::start(ready(db)?, wake, sender, base, options.queue))
+        };
         Ok(Self { rannoch, queue })
+    }
+
+    /// The toy's loop reads nothing more: each lane finishes the event it holds. Nothing for
+    /// rannoch-queue.
+    pub fn close(&self) {
+        if let Running::Loop(lanes) = &self.queue {
+            lanes.close();
+        }
     }
 
     /// A sender for the app.
@@ -752,19 +803,47 @@ impl App {
         self.rannoch.sender()
     }
 
-    /// Shuts rannoch down and joins the queue: every event sent is then on disk.
+    /// Shuts rannoch down and joins the queue: every event sent is then on disk. The toy's loop
+    /// is closed and joined first, so each lane's last result is sent before rannoch shuts down.
     ///
     /// # Errors
     ///
     /// The join's.
     pub async fn stop(self) -> Result<(), String> {
         let Self { rannoch, queue } = self;
-        tokio::task::spawn_blocking(move || {
-            rannoch.shutdown();
-            queue.join()
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        match queue {
+            Running::Built(queue) => tokio::task::spawn_blocking(move || {
+                rannoch.shutdown();
+                queue.join()
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string()),
+            Running::Loop(lanes) => {
+                lanes.close();
+                lanes.join().await;
+                tokio::task::spawn_blocking(move || rannoch.shutdown())
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    /// Shuts rannoch down under the toy's loop, as a stop in the middle of a run leaves it: what
+    /// was sent is on disk, and every send from now on is refused, a step's result included.
+    /// The loop, for the caller to join.
+    ///
+    /// # Errors
+    ///
+    /// The shutdown's, or an app on rannoch-queue.
+    pub async fn kill(self) -> Result<queue::Loop, String> {
+        let Self { rannoch, queue } = self;
+        let Running::Loop(lanes) = queue else {
+            return Err("kill is for the toy's loop".to_owned());
+        };
+        tokio::task::spawn_blocking(move || rannoch.shutdown())
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(lanes)
     }
 }
