@@ -1,6 +1,6 @@
 //! A lane's loop: with a worker free, it reads its next event at status 0 after its cursor, sends
 //! its 1, runs it on a blocking thread and reads the next; with nothing to read it waits for the
-//! append's signal. At start its cursor is the nil id, and its read takes every event with no 2 and no -1, so an event left with a 1 and no result is read again in its turn. The scheduled lane reads its events in id
+//! append's signal. At start its cursor is the nil id, and its read takes every event with no 2 and no -1, so an event left with a 1 and no result is read again in its turn; before it sends that event's second 1 it reads that the event has one, and tells the run it was cut short. The scheduled lane reads its events in id
 //! order after its cursor and keeps each one's id and `run_at` until it is due.
 
 use std::collections::BTreeSet;
@@ -80,8 +80,8 @@ impl<T, D> Clone for Context<T, D> {
     }
 }
 
-/// An event ready to run: its flow, the event, its root, the failed attempts before it and its
-/// `ty`.
+/// An event ready to run: its flow, the event, its root, the failed attempts before it, its
+/// `ty`, and whether it was cut short.
 struct Ready<T, D> {
     flow: Arc<Flow<T, D>>,
     row: Row,
@@ -89,6 +89,9 @@ struct Ready<T, D> {
     root: Option<Row>,
     before: u32,
     ty: T,
+    /// The event had a 1 on disk before the lane sent this one: a run of it started and the
+    /// process stopped before its result.
+    cut_short: bool,
 }
 
 /// What preparing an event came to.
@@ -103,8 +106,8 @@ enum Prepared<T, D> {
     Refused,
 }
 
-/// Prepares `row` to run: the -1 when its `ty` is not the app's, its chain back to its root, its
-/// 1, and the -1 when its `ty` has no flow.
+/// Prepares `row` to run: the -1 when its `ty` is not the app's, its chain back to its root,
+/// whether it already has a 1, its 1, and the -1 when its `ty` has no flow.
 fn prepare<T, D>(ctx: &Context<T, D>, row: Row) -> Prepared<T, D>
 where
     T: TryFrom<u16> + Copy + PartialEq,
@@ -123,6 +126,17 @@ where
             return Prepared::Failed;
         }
     };
+    // Read before this run's 1 is sent. A 1 that never reached disk cannot be told from none.
+    let started = lock(&ctx.conn).query_row(queries::STARTED, [row.id.to_string()], |r| {
+        r.get::<_, bool>(0)
+    });
+    let cut_short = match started {
+        Ok(started) => started,
+        Err(err) => {
+            log::error!("the queue could not read whether {} has a 1: {err}", row.id);
+            return Prepared::Failed;
+        }
+    };
     if !send(&ctx.sender, row.id, ty, "taken", Status::InProgress) {
         return Prepared::Refused;
     }
@@ -137,6 +151,7 @@ where
         root,
         before,
         ty,
+        cut_short,
     })
 }
 
@@ -174,10 +189,20 @@ where
         root,
         before,
         ty,
+        cut_short,
     } = ready;
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {
         let root = root.as_ref().unwrap_or(&row);
-        attempt(&flow, &row, root, before, ty, &ctx.sender, ctx.settings);
+        attempt(
+            &flow,
+            &row,
+            root,
+            before,
+            ty,
+            cut_short,
+            &ctx.sender,
+            ctx.settings,
+        );
     }));
     if ran.is_err() {
         log::error!("the run of {} panicked outside its flow", row.id);

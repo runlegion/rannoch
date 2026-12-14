@@ -26,7 +26,9 @@
 //!
 //! A lane keeps its cursor in memory, and starts at the nil id. Its read takes every event of
 //! the lane with no 2 and no -1, so the record alone says what is left to do: an event a stop
-//! left with a 1 and no result is read again in its turn, and gets a second 1.
+//! left with a 1 and no result is read again in its turn, and gets a second 1. Before it sends
+//! that 1 the lane reads whether the event already has one on disk, and hands the run the answer
+//! as `cut_short`; a 1 that never reached disk cannot be told from none.
 //!
 //! The scheduled lane reads its events with a `run_at` in id order after its cursor, whatever
 //! their `ty`, and each `ty` its settings list as any lane does; it keeps each one's id and
@@ -148,7 +150,7 @@
 //! /// The page flow: a run that sends a 2 about the page it runs.
 //! fn pages() -> Pages {
 //!     Pages(Arc::new(Flow {
-//!         run: Box::new(|event: &Row, _root: &Row, sender: &Sender<Ty, String>| {
+//!         run: Box::new(|event: &Row, _root: &Row, sender: &Sender<Ty, String>, _cut_short: bool| {
 //!             let done = Event {
 //!                 id: Uuid::nil(),
 //!                 source: Some(event.id),
@@ -256,12 +258,14 @@ use uuid::Uuid;
 /// An event as `_events` holds it: `ty` as its `u16`, data as its JSON text.
 pub type Row = Event<u16, String>;
 
-/// A processor: handed the event it runs, that event's root and a sender, it sends its own
-/// result about the event it runs, and tells the queue whether the run failed, with the
-/// failure's result, so the queue can retry it. A run that fails sends its -1 before it returns
-/// `Err`: the queue counts a chain's attempts by its -1s.
+/// A processor: handed the event it runs, that event's root, a sender and whether the event was
+/// cut short, it sends its own result about the event it runs, and tells the queue whether the
+/// run failed, with the failure's result, so the queue can retry it. A run that fails sends its
+/// -1 before it returns `Err`: the queue counts a chain's attempts by its -1s. The event was cut
+/// short when it already had a 1 on disk as its lane read it: a run of it started and the process
+/// stopped before its result.
 pub type Processor<T, D> =
-    Box<dyn Fn(&Row, &Row, &Sender<T, D>) -> Result<(), String> + Send + Sync>;
+    Box<dyn Fn(&Row, &Row, &Sender<T, D>, bool) -> Result<(), String> + Send + Sync>;
 
 /// The queue's settings.
 #[derive(Debug, Clone, Copy)]
@@ -441,24 +445,29 @@ fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
     conn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs `event`, whose `ty` is the app's `ty`, through its processor. When the run fails and its
-/// chain, with `before` failed attempts behind it, has attempts left, sends a retry: status 0, the
-/// failed attempt as its source, the failure's result as its data, and a `run_at` after the
-/// backoff, which doubles the first wait for each attempt before. A run that panics, and a retry
-/// whose `run_at` the backoff puts past what a time can hold, get a -1 saying so, and no retry.
+/// Runs `event`, whose `ty` is the app's `ty`, through its processor, handed `cut_short`. When the
+/// run fails and its chain, with `before` failed attempts behind it, has attempts left, sends a
+/// retry: status 0, the failed attempt as its source, the failure's result as its data, and a
+/// `run_at` after the backoff, which doubles the first wait for each attempt before. A run that
+/// panics, and a retry whose `run_at` the backoff puts past what a time can hold, get a -1 saying
+/// so, and no retry.
+// A toy: `cut_short` is the eighth, carried beside the others rather than in a new type.
+#[allow(clippy::too_many_arguments)]
 fn attempt<T, D>(
     flow: &Flow<T, D>,
     event: &Row,
     root: &Row,
     before: u32,
     ty: T,
+    cut_short: bool,
     sender: &Sender<T, D>,
     settings: Settings,
 ) where
     T: PartialEq,
     D: From<String>,
 {
-    let failure = match panic::catch_unwind(AssertUnwindSafe(|| (flow.run)(event, root, sender))) {
+    let run = || (flow.run)(event, root, sender, cut_short);
+    let failure = match panic::catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => return,
         Ok(Err(failure)) => failure,
         Err(panicked) => {

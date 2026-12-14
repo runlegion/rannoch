@@ -240,7 +240,7 @@ impl App {
             status,
         };
         let flow = self.processor.flow(ty).ok_or("no flow")?;
-        (flow.run)(&row, &row, &self.rannoch.sender())
+        (flow.run)(&row, &row, &self.rannoch.sender(), false)
     }
 
     /// The app over the store at `path`, as it is, its queue on `settings`.

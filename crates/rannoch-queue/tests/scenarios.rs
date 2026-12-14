@@ -81,7 +81,7 @@ enum Wait {
 /// a job waiting on two runs all finish only when the job runs beside the runs.
 fn processor(job: bool, wait: Wait, ran: Ran) -> Arc<Flow<Ty, String>> {
     Arc::new(Flow {
-        run: Box::new(move |event: &Row, _root: &Row, sender| {
+        run: Box::new(move |event: &Row, _root: &Row, sender, _: bool| {
             let mut state = done(&ran);
             let start = state.count;
             state.count += 1;
@@ -391,7 +391,7 @@ async fn an_event_taken_before_its_1_is_kept_is_not_taken_again() {
             1,
             Arc::new(Flow {
                 run: Box::new(
-                    move |_: &Row, _: &Row, _: &rannoch_core::Sender<Ty, String>| {
+                    move |_: &Row, _: &Row, _: &rannoch_core::Sender<Ty, String>, _: bool| {
                         if let Ok(mut n) = count.lock() {
                             *n += 1;
                         }
@@ -452,7 +452,7 @@ async fn a_failing_flow_is_retried_then_binned() {
     let store = migrated(&path).await.unwrap();
     let failing: Arc<Flow<Ty, String>> = Arc::new(Flow {
         run: Box::new(
-            |event: &Row, _: &Row, sender: &rannoch_core::Sender<Ty, String>| {
+            |event: &Row, _: &Row, sender: &rannoch_core::Sender<Ty, String>, _: bool| {
                 let failure = format!("failed {}", event.id);
                 let _ = sender.send(Event {
                     id: Uuid::nil(),
@@ -627,6 +627,6 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
         }
     }
     // 10 in the library, its doc example's main, 5 here, 2 in failures.rs, 2 in
-    // queue_settings.rs and 6 in fr_rannoch_153.rs
-    assert_eq!(runs, 26);
+    // queue_settings.rs, 6 in fr_rannoch_153.rs and 4 in cut_short.rs
+    assert_eq!(runs, 30);
 }

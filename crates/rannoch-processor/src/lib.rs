@@ -500,7 +500,7 @@ impl<T: TryFrom<u16> + PartialEq + 'static, D: From<Value> + 'static> Processor<
             let (docs, conn, seen, writes) =
                 (docs.clone(), conn.clone(), seen.clone(), writes.clone());
             let waited = waited.clone();
-            let process = move |event: &Row, root: &Row, sender: &Sender<T, D>| {
+            let process = move |event: &Row, root: &Row, sender: &Sender<T, D>, _: bool| {
                 let (id, at, mut graph) = (event.id, (root.id, event.ty), Vec::new());
                 let ty = |ty| T::try_from(ty).map_err(|_| format!("ty {ty} is not the app's"));
                 let sends = serde_json::from_str(&root.data)
@@ -985,7 +985,12 @@ mod tests {
             status: Status::Added,
         };
         let flow = processor.flow(ty).unwrap();
-        let ran = (flow.run)(&row(event, Some(root)), &row(root, None), &rannoch.sender());
+        let ran = (flow.run)(
+            &row(event, Some(root)),
+            &row(root, None),
+            &rannoch.sender(),
+            false,
+        );
         shutdown(rannoch).await;
         let writes = processor.writes().lock().unwrap().clone();
         let sent = kept.0.lock().unwrap().clone();
@@ -1248,7 +1253,7 @@ mod tests {
                 run_at,
                 status,
             };
-            (flow.run)(&row, &row, &rannoch.sender()).unwrap();
+            (flow.run)(&row, &row, &rannoch.sender(), false).unwrap();
         }
         shutdown(rannoch).await;
         let sent = kept.0.lock().unwrap().clone();

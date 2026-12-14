@@ -49,3 +49,7 @@ pub(crate) const EVENT: &str =
 /// Whether the event `?1` has a -1.
 pub(crate) const FAILED: &str =
     "SELECT EXISTS (SELECT 1 FROM _events WHERE source = ?1 AND status = -1)";
+
+/// Whether the event `?1` has a 1 on disk: a run of it started before.
+pub(crate) const STARTED: &str =
+    "SELECT EXISTS (SELECT 1 FROM _events WHERE source = ?1 AND status = 1)";
