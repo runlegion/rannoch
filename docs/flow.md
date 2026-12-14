@@ -8,7 +8,7 @@ Rannoch is a simple queue and a simple graph, joined by flows. A flow is how an 
 
 A processor does one thing to data. It knows nothing of the flow it sits in.
 
-- **It has an up and a down,** as a migration does. The up does the step's one thing. The down takes it back: it is given the payload the up was given, and takes back whatever of that payload is there, whether the up did nothing, did half, or was already taken back. Where the up sent data to the ontology, the down does too, and the ontology chooses how to take it back. Nothing is erased.
+- **It has an up and a down,** as a migration does. The up does the step's one thing. The down takes it back: it is given the payload the up was given, and takes back whatever of that payload is there, whether the up did nothing, did half, or was already taken back. Where the up sent data to the ontology, the down does too, and the ontology chooses how to take it back. Nothing is erased. Where the up added a weight to a link, the down cannot simply add the weight that cancels it: a weight is a sum, and a down run twice, or after an up that wrote nothing, would leave the link's sum wrong. The ontology cancels only what that step wrote and has not already cancelled; see [What the ontology crate owns](app-crates.md#what-the-ontology-crate-owns).
 - **It has an input struct and an output struct.** Before a step runs, the payload is read into the input struct with serde. Data that does not fit fails the event, with serde's reason as the reason.
 - **It says whether it is a query.** There are no other kinds of processor. See "Queries" below.
 - **It is built on `rannoch-processor`,** the base every processor shares. The processors themselves are `rannoch-processor-*` crates: rannoch's stock ones, and each app's own, written to suit its ontology.
@@ -78,6 +78,7 @@ A step fails when its payload does not fit its input struct, or when its process
 A -1 stops the flow at that step, and nothing has to stop it: the event for the next step is never sent. The flow cannot go on until the step has its 2.
 
 - **Before a retry, the step's down runs.** Down, then up again, is a clean second run, whatever the failed attempt left behind. The two are one run: the retry is the event, and its down has none of its own. This is what makes a step safe to run again. The author's part is the down.
+- **A step cut short by a crash runs the same way.** An event that already has a 1 when its lane reads it was running when rannoch stopped, by a crash or by a shutdown that came mid-run. Its down runs, then its up. See [When your app starts, stops or crashes](queue.md#when-your-app-starts-stops-or-crashes).
 - **When a step has used all its attempts, the flow walks back.** The downs run from that step back to the first, in reverse order. Rannoch knows what to take back from the record alone: the chain of sources from the -1 to the first event holds every step that ran and the payload it ran on. Only the steps that ran are in that chain, so an `if` needs no thought on the way back.
 - **On the way back, each down's run is an event like any other,** so the record still holds everything that happened. Its payload says it is a down, and holds the payload the up was given: `{ "down": { "text": "..." } }`.
 - **A down that fails is not retried.** It runs once. Nothing recovers from it; it is logged as an error.

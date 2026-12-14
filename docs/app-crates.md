@@ -12,6 +12,7 @@ Every processor is built on `rannoch-processor`, the base, and lives in a `ranno
 
 - **An input struct and an output struct.** Before the step runs, the event's payload is read into the input struct with serde. Data that does not fit fails the event, with serde's reason. The output struct is the step's result, and the payload of whatever follows.
 - **An up and a down.** The up does the step's one thing; the down takes it back. The down is the one thing an author must get right: given the payload the up was given, it takes back whatever of that payload is there, whether the up did nothing, did half, or was already taken back. Rannoch runs the down before each retry, and runs the downs back to the first step when a step has used all its attempts. See [When a step fails](flow.md#when-a-step-fails).
+- **A down on a link must know what its up wrote.** A link's weight is a sum, and a sum does not say whose weights are in it. A down that only adds the weight that cancels the up's is wrong when it runs a second time, or runs after an up that wrote nothing: it leaves the link below zero, or, when another step's weight is on the same link, at zero, which ends that other step's link with nothing to show for it. The down sends its payload to the ontology, and the ontology cancels only what that step wrote and has not already cancelled. See [What the ontology crate owns](#what-the-ontology-crate-owns).
 - **A query, or not.** A processor says whether it is a query. A query lane takes only queries. There are no other kinds of processor.
 - **It sends its data to the ontology.** To write, a processor uses rannoch-store and the app's ontology crate. It does not write rows of its own: it sends its data to the ontology, and the ontology chooses what to do with it.
 - **Its own SQL for reading** lives in the crate's `queries.rs`.
@@ -73,4 +74,14 @@ fn migrator() -> migratr::Migrator {
 
 ### What the ontology crate owns
 
-What its tables mean, and what becomes of the data a processor sends it. The ontology chooses what to do with that data. rannoch-graph has no tables: it gives tools for reading the graph, hoods, walks and the rest, as traits, impls and macros, and the app applies them to its ontology in Rust. A processor calls them, adds its own SQL in its crate's `queries.rs`, and formats the answer. [Reading your app's knowledge](reading.md) covers reading.
+What its tables mean, and what becomes of the data a processor sends it. The ontology chooses what to do with that data.
+
+It also chooses how to take that data back, when a processor's down sends it the same payload. Where the data is a link, taking it back means adding the weight that cancels it, and nothing is erased. A link's weight is a sum, so the ontology must be able to tell which weights a step wrote. One way that works:
+
+- **Each weight row names the step that wrote it,** by the id of the step's first attempt. A retry is a new event with a new id, and so is each down on the way back; keyed by their own ids, none of them would find what the first attempt wrote.
+- **The down sums the rows that step wrote on the link.** That sum is what the step wrote and has not yet cancelled.
+- **When the sum is not zero, the down adds one row that cancels it,** named for the same step. When it is zero, the down adds nothing.
+
+That down is safe to run twice, after an up that wrote nothing, and after an up that wrote half, and it leaves another step's weight on the same link alone. No row is updated or deleted, so a walk as of a time before the down still follows the link.
+
+rannoch-graph has no tables: it gives tools for reading the graph, hoods, walks and the rest, as traits, impls and macros, and the app applies them to its ontology in Rust. A processor calls them, adds its own SQL in its crate's `queries.rs`, and formats the answer. [Reading your app's knowledge](reading.md) covers reading.

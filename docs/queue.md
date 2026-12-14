@@ -28,7 +28,7 @@ Rows in `_events` are only added. An event's progress is recorded as more events
 
 Each lane has its own cursor: the id of the last event it read. Lanes do not wait on each other.
 
-- **A lane reads one event at a time.** When it has a worker free, it takes its next event at status 0 after its cursor. It passes over an event that already has a status about it, and holds no event it is not running. With nothing to read, it sleeps until the append signals; it does not poll.
+- **A lane reads one event at a time.** When it has a worker free, it takes its next event after its cursor that has no 2 and no -1. It holds no event it is not running. With nothing to read, it sleeps until the append signals; it does not poll.
 - **With one worker, the default, a lane runs its events in id order,** each to its result before the next is read.
 - **With several workers,** the lane still reads in id order and sends each event's 1 in that order. It hands the run to a free worker and waits only when every worker is busy. Runs start in id order and may finish in any. A lane for long work is a lane with more workers.
 - **The scheduled lane** takes events that have a `run_at`, whatever their `ty`. It reads them in id order with a cursor, as every lane does, keeps each one's id and `run_at` in memory until its time comes, and then reads the event and runs it. Of those that are due, the earliest `run_at` runs first, and the lower id when two are equal.
@@ -54,13 +54,40 @@ Two things follow from how a retry is made:
 - **A retry runs on the scheduled lane,** because it has a `run_at`, whichever lane the first event ran on.
 - **A retry runs on its first attempt's payload.** Its own data is the reason the last attempt failed, so the step is run again on the payload of its first attempt.
 
-## After a crash
+## When your app starts, stops or crashes
 
-A lane's cursor is in the record: at start it is the event the lane's newest 1 is about. For a lane with one worker, finding where to go on costs the same however many events `_events` holds.
+This is the whole of what rannoch does, and what it leaves to the app.
 
-- **An event whose 1 did not reach disk** is after the cursor, and is read again in its turn, under its own id. Its run may therefore happen twice.
-- **An event whose 1 is on disk and whose 2 or -1 is not** is run again. A lane with one worker has at most one, the event its newest 1 is about. A lane with more workers reads once through its 1s at start to find them, since a long run can be older than any number of newer 1s. That read grows with the lane's 1s. An event that is run again gets a second 1.
-- **The scheduled lane** reads once through its events at start, for those with no 2 and no -1, and runs again any of them that has a 1.
+### The one rule
+
+**An event is left to do while it has no 2 and no -1.** Rannoch keeps nothing else about where the queue was. The record is the only state.
+
+### What happens at start
+
+1. **Each lane begins at the beginning.** Its cursor is in memory, so it is gone after any stop. The lane reads forward through its events in id order.
+2. **It passes every finished event** and takes the first one that is left to do. This first read grows with the lane's finished events; a lane with `events_trim` keeps it small. Every read after it goes on from the cursor.
+3. **Interrupted events run first, with no step to find them.** A lane starts its events in id order, so every event that got a 1 is older than every event that never started. Reading from the beginning reaches them first.
+4. **New events are taken from the moment rannoch opens.** Nothing is held back while the lane catches up: a new event lands after everything already in the record, and the lane reaches it last.
+
+### What a 1 with no result means
+
+An event with a 1 and no 2 or -1 was running when rannoch stopped: the process died, or the app shut rannoch down while the run was still going. Rannoch treats the two alike.
+
+- **Its 1 stays in the record.** Nothing is flipped back or deleted: the run did start. When it runs again it gets a second 1, so an event with two 1s is the record of a run that was cut short.
+- **It runs again, down first.** The run that was cut short may have done half its work, or all of it, so the queue runs the processor's down and then its up, as it does for a retry.
+- **An event whose 1 never reached disk** runs again too, and rannoch cannot tell it from one that never started, so its down does not run first.
+
+### What this asks of your processors
+
+- **Any run may happen twice.** A crash at the wrong moment runs a step again. A processor must leave the same knowledge behind whether it ran once or twice.
+- **The down is what makes that safe.** Given the payload its up was given, it takes back whatever of it is there: nothing, half, or all. See [A processor](flow.md#a-processor).
+
+### What this asks of your app
+
+- **Shut down properly.** Drop any signal sender the app kept, call `rannoch.shutdown()`, then `queue.join()`, and wait for both. What was on the heaps is written, and no new run starts.
+- **A shutdown does not wait for a run that is going.** Once `shutdown` is called, rannoch refuses every send, a finishing run's 2 among them. That run's event keeps its 1 and no result, and runs again at the next start, down first. To let runs finish first, the app closes the queue's signal itself: it gives the append a signal channel of its own and a task that passes each signal on to the queue; to stop, it ends that task, calls `queue.join()`, which waits for the runs and their results, and then `rannoch.shutdown()`.
+- **Send again what a crash lost.** An event is on disk only once its lane's batch commits. One that was still on a heap when the process died never reached the record, so rannoch cannot know it existed. The app that sent it sends it again.
+- **Nothing else.** The app does not check the queue, clear it or repair it at start. Changing a lane's `workers` between runs needs no care either.
 
 ## Queries
 
