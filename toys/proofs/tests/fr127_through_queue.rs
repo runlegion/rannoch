@@ -381,13 +381,17 @@ async fn c6_a_reader_who_sees_a_2_or_a_minus_1_reads_the_hood_with_that_steps_wr
     };
     assert_eq!(seen(&at_2)?, ns(&[("b", 1), ("c", 1)]));
     assert_eq!(seen(&at_minus_1)?, ns(&[("b", 1), ("c", 1), ("d", 1)]));
-    // Beyond the scenario: the -1 the queue sends for a panic comes with no fold.
+    // Beyond the scenario: the base folds what a panicking up wrote before the panic reaches the
+    // queue, so the -1 the queue sends for it comes with the fold done too.
     assert!(why.is_some_and(|w| {
         w.as_str()
             .is_some_and(|w| w.starts_with("the run panicked"))
     }));
-    assert_eq!(seen(&at_panic)?, ns(&[("b", 1), ("c", 1), ("d", 1)]));
-    assert!(!reaches(&after_boom.0, "e") && reaches(&after_boom.1, "e"));
+    assert_eq!(
+        seen(&at_panic)?,
+        ns(&[("b", 1), ("c", 1), ("d", 1), ("e", 1)])
+    );
+    assert!(reaches(&after_boom.0, "e") && reaches(&after_boom.1, "e"));
     Ok(())
 }
 

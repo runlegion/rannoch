@@ -546,18 +546,19 @@ impl Inner {
     }
 
     /// TOY: runs `call`, an up or a down, then folds what the ontology said it wrote during it into
-    /// the warm hoods, whether the call worked or not, for its writes are committed either way.
-    /// The base sends the step's 2 or -1 only after this returns.
+    /// the warm hoods, whether the call worked, failed or panicked, for its writes are committed
+    /// either way. The base sends the step's 2 or -1 only after this returns; a panic goes on to
+    /// the queue, which sends its -1, once the fold is done.
     fn folding<R>(&self, call: impl FnOnce() -> R) -> R {
         WROTE.with(|w| w.borrow_mut().clear());
-        let result = call();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
         let wrote = WROTE.with(|w| std::mem::take(&mut *w.borrow_mut()));
         if let Some(warm) = self.warm.as_ref().filter(|_| !wrote.is_empty())
             && let Err(e) = Append::<Ty, Value>::rows(warm, &wrote)
         {
             log::error!("the fold of what an up or a down wrote failed: {e}");
         }
-        result
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// Sends the -1 about `event` with `why`, and gives `why` back for the queue.
