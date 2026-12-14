@@ -1,7 +1,8 @@
 //! This crate's SQL, checked by forgr against the app's schema.json.
 
-/// The events at status 0 of `ty`, with no `run_at`, after the cursor `?1`, in id order, that no
-/// status event has as its source: one `ty` of a lane other than the scheduled lane. Each row
+/// The events at status 0 of `ty`, with no `run_at`, after the cursor `?1`, in id order, that
+/// have no 2 and no -1: one `ty` of a lane other than the scheduled lane. An event with a 1 and
+/// no result is among them, so a lane that starts at the nil id reads it again in its turn. Each row
 /// ends with its data's size in bytes. The `ty` is in the text as an integer, so SQLite does not
 /// prepare the statement again on each bind; a `u16` cannot put anything else in the text, and
 /// each `ty` has its own cached statement.
@@ -10,7 +11,7 @@ pub(crate) fn lane(ty: u16) -> String {
         "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
 octet_length(e.data) FROM _events e WHERE e.status = 0 AND e.ty = {ty} AND e.id > ?1
 AND e.run_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
+AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))
 ORDER BY e.id"
     )
 }
@@ -29,30 +30,6 @@ WHERE e.status = 0 AND e.run_at IS NOT NULL"
         "SELECT e.id, e.run_at FROM {range} AND e.id > ?1
 AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))
 ORDER BY e.id"
-    )
-}
-
-/// The greatest id of an event of `ty` with no `run_at` that a 1 is about, read through the 1s of
-/// `ty`, one range of `_events_ty`; null when `ty` has no 1. A second 1, sent when an event runs
-/// again, is newer than the 1s of events after it, so the newest 1 does not say how far the lane
-/// has read; the greatest event does.
-pub(crate) fn last(ty: u16) -> String {
-    format!(
-        "SELECT max(e.id)
-FROM _events s INDEXED BY _events_ty CROSS JOIN _events e ON e.id = s.source
-WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL"
-    )
-}
-
-/// The events of `ty` with no `run_at` that have a 1 and no 2 and no -1, read through the 1s of
-/// `ty`, one range of `_events_ty`, in the order of their 1s.
-pub(crate) fn unfinished(ty: u16) -> String {
-    format!(
-        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status
-FROM _events s INDEXED BY _events_ty CROSS JOIN _events e ON e.id = s.source
-WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM _events d WHERE d.source = e.id AND d.status IN (2, -1))
-ORDER BY s.id"
     )
 }
 
