@@ -322,6 +322,74 @@ async fn c5_a_reported_write_is_folded_when_the_up_or_down_returns_worked_or_fai
     Ok(())
 }
 
+// c5, the panic. Scenario: a warm hood; one step's up writes a link from a node inside the hood
+// and panics; another step's down takes a link inside the hood back and panics; after each, the
+// next walk of the hood's node equals a walk made with no hood warm.
+// This is the regression the proof caught at 0154fec, where the base folded only once an up or a
+// down returned, and a hood never learned what a panicking run had written.
+// Predicted, the hood from a holding b and q: boom's up writes b->e and panics; the queue's -1
+// says the run panicked, and warm and cold both walk b, q and e. stub's up writes q->f and
+// fails, and warm and cold both hold f; its retry's down takes q->f back and panics, the queue's
+// -1 says so, there is no further retry, and neither warm nor cold holds f.
+#[tokio::test(start_paused = true)]
+async fn c5_what_an_up_or_a_down_wrote_before_it_panicked_is_folded_in() -> Result<()> {
+    let _one = one_at_a_time().await;
+    let steps = [
+        ("boom", BOOM, Mode::Panics),
+        ("stub", STUB, Mode::DownPanics),
+    ];
+    let run = start(SETTINGS, "c5_panic", &[], &steps, slow(), &[])?;
+    let db = run.world.db.clone();
+    run.shared.ontology.put(&[("a", "b"), ("a", "q")])?;
+    let warm = run.walk("a", 3).await?;
+
+    // An up that panics after it wrote.
+    run.send(BOOM, &work("boom", &[("b", "e", 1)]))?;
+    settle(&db, |rows| count(rows, BOOM, -1) == 1).await?;
+    let boom = both(&run, "a").await?;
+
+    // An up that fails after it wrote, then its retry's down, which panics after it cancelled.
+    run.send(STUB, &work("stub", &[("q", "f", 1)]))?;
+    until(&db, |rows| count(rows, STUB, -1) == 1).await?;
+    let stub_up = both(&run, "a").await?;
+    settle(&db, |rows| count(rows, STUB, -1) == 2).await?;
+    let stub_down = both(&run, "a").await?;
+    let whys: Vec<(u16, Value)> = common::rows(&db)?
+        .into_iter()
+        .filter(|r| r.status == -1)
+        .map(|r| (r.ty, r.data))
+        .collect();
+    let gap = longest_unwalked(&run, "a");
+    run.app.stop().await?;
+    println!("warmed {warm}\nboom {boom:?}\nstub up {stub_up:?}\nstub down {stub_down:?}");
+    println!("the -1s: {whys:?}; longest unwalked {gap} ms");
+
+    // The hood was walked well inside its decay time, so no walk here read it again whole.
+    assert!(gap < 30_000);
+    assert_eq!(nodes(&warm)?, ns(&[("b", 1), ("q", 1)]));
+    let at = |pair: &(Value, Value), want: &[(&str, i64)]| -> Result<()> {
+        assert_eq!(pair.0, pair.1);
+        assert_eq!(nodes(&pair.0)?, ns(want));
+        Ok(())
+    };
+    at(&boom, &[("b", 1), ("q", 1), ("e", 2)])?;
+    at(&stub_up, &[("b", 1), ("q", 1), ("e", 2), ("f", 2)])?;
+    at(&stub_down, &[("b", 1), ("q", 1), ("e", 2)])?;
+    // Each panic got the queue's own -1, and neither was retried.
+    let panicked = |ty: u16| {
+        whys.iter()
+            .filter(|(t, why)| {
+                *t == ty
+                    && why
+                        .as_str()
+                        .is_some_and(|w| w.starts_with("the run panicked"))
+            })
+            .count()
+    };
+    assert_eq!((panicked(BOOM), panicked(STUB)), (1, 1));
+    Ok(())
+}
+
 // c6. A reader who sees a step's 2 or -1 does not read a hood from before that step's writes.
 // Scenario: a reader that walks at the moment a step's 2 (and, in a second case, its -1) is on
 // disk gets the hood with that step's write folded in.
@@ -330,11 +398,11 @@ async fn c5_a_reported_write_is_folded_when_the_up_or_down_returns_worked_or_fai
 // Predicted, the hood from a holding b: keep's up writes a->c, and the probe at keep's 2 walks b
 // and c. flop's up writes a->d and fails its first attempt, and the probe at that -1 walks b, c
 // and d.
-// Beyond the scenario, a run that does not return: boom's up writes a->e and panics. The queue
-// catches the panic and sends the -1 itself, and the base, whose fold runs only once the up
-// returns, folds nothing. Predicted: the probe at boom's -1 walks b, c, d without e, and after
-// it the warm walk still lacks e while the store has it. The criterion as worded covers this
-// -1, and does not hold for it.
+// Beyond the scenario, a run that does not return: boom's up writes a->e and panics. The base
+// folds what it wrote before the panic goes on to the queue, which sends the -1 itself.
+// Predicted: the probe at boom's -1 walks b, c, d and e, and after it the warm walk holds e as
+// the store does. At 0154fec the base folded only once an up returned, and this -1 came with a
+// hood that lacked e.
 #[tokio::test(start_paused = true)]
 async fn c6_a_reader_who_sees_a_2_or_a_minus_1_reads_the_hood_with_that_steps_writes() -> Result<()>
 {

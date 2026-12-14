@@ -298,6 +298,8 @@ pub enum Mode {
     Panics,
     /// Its up writes and reports, then fails; its down cancels and reports, then fails.
     DownFails,
+    /// Its up writes and reports, then fails; its down cancels and reports, then panics.
+    DownPanics,
     /// As `Works`, marking `returning` as the last thing its up does.
     Marked,
 }
@@ -335,7 +337,9 @@ impl Processor for Write {
             Mode::FailsFirst if lock(&self.shared.failed_once).insert(first) => {
                 return Err(format!("{}'s first attempt failed", self.name));
             }
-            Mode::FailsAlways | Mode::DownFails => return Err(format!("{} failed", self.name)),
+            Mode::FailsAlways | Mode::DownFails | Mode::DownPanics => {
+                return Err(format!("{} failed", self.name));
+            }
             Mode::Panics => panic!("{} panicked", self.name),
             Mode::Marked => self.shared.mark(self.name, "returning"),
             _ => {}
@@ -361,6 +365,11 @@ impl Processor for Write {
         if self.mode == Mode::DownFails {
             return Err(format!("{}'s down failed", self.name));
         }
+        assert!(
+            self.mode != Mode::DownPanics,
+            "{}'s down panicked",
+            self.name
+        );
         Ok(())
     }
 }
