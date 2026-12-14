@@ -30,8 +30,8 @@ It reads the graph and formats the answer.
 
 ## Links that end
 
-An app records that one thing links to another, and later that the link is no longer true. Nothing is erased: the app adds the weight that cancels the link, so that its weights sum to zero. A walk stops following the link from then on, and a walk as of an earlier time still follows it. Weights cancel exactly only when they are whole numbers.
+An app records that one thing links to another, and later that the link is no longer true. Nothing is erased: the app adds the weight that cancels the link, so that its weights sum to zero. A walk stops following the link from then on, and a walk as of an earlier time still follows it. Weights cancel exactly only when they are whole numbers. A processor's down that takes a link back must cancel only what its own step wrote: see [What the ontology crate owns](app-crates.md#what-the-ontology-crate-owns).
 
 ## Hoods
 
-A hood is what a walk reached, kept in memory so the next read does not touch the store. A hood nobody reads for `hood_decay_ms` (in `[graph]`, 30,000 by default) is released.
+A hood is what a walk reached, kept in memory so the next read does not touch the store. A hood is kept current: when a processor's up or down returns, each hood that holds a node it wrote to reads that node's edges again from the store, before the step's 2 or -1 is sent. So a reader who sees a step's result never sees a hood from before it. The ontology says which nodes it wrote to; a write it does not report is not folded in. A hood nobody reads for `hood_decay_ms` (in `[graph]`, 30,000 by default) is released.

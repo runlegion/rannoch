@@ -26,7 +26,7 @@ Rows in `_events` are only added. An event's progress is recorded as more events
 
 ## Out: read by its lane, then run
 
-Each lane has its own cursor: the id of the last event it read. Lanes do not wait on each other.
+Each lane has its own cursor: the id of the last event it read.
 
 - **A lane reads one event at a time.** When it has a worker free, it takes its next event after its cursor that has no 2 and no -1. It holds no event it is not running. With nothing to read, it sleeps until the append signals; it does not poll.
 - **With one worker, the default, a lane runs its events in id order,** each to its result before the next is read.
@@ -36,8 +36,8 @@ Each lane has its own cursor: the id of the last event it read. Lanes do not wai
 
 ## Running one event
 
-1. **Prepare.** The queue walks the event's sources back to its root, counting the failed attempts behind it, and sends the event's 1. An event whose `ty` has no processor then gets a -1 saying so, and is not retried. When rannoch refuses the 1, rannoch is shut down: the event is not run, and the lane stops.
-2. **Run.** The queue runs the processor for the event's `ty` on the event's payload. The queue calls a step, not a flow.
+1. **Prepare.** The queue walks the event's sources back to its root, counting the failed attempts behind it, notes whether the event already has a 1, and sends the event's 1. An event whose `ty` has no processor then gets a -1 saying so, and is not retried. When rannoch refuses the 1, rannoch is shut down: the event is not run, and the lane stops.
+2. **Run.** The queue runs the processor for the event's `ty` on the event's payload: its up, or, for a retry or an event that already had a 1, its down and then its up. The queue calls a step, not a flow.
 3. **It worked:** the event's 2 is sent. When the flow names a step to follow, an event for it is sent too, its payload this step's result and its source this event. When nothing follows, the 2 carries the result.
 4. **It failed:** the event's -1 is sent, with the reason, and nothing is sent on. A -1 stops the flow at this step; it cannot go on until the step has its 2.
 
@@ -79,7 +79,7 @@ An event with a 1 and no 2 or -1 was running when rannoch stopped: the process d
 
 ### What this asks of your processors
 
-- **Any run may happen twice.** A crash at the wrong moment runs a step again. A processor must leave the same knowledge behind whether it ran once or twice.
+- **Any run may happen twice.** A crash, or a shutdown that comes mid-run, runs a step again. A processor must leave the same knowledge behind whether it ran once or twice.
 - **The down is what makes that safe.** Given the payload its up was given, it takes back whatever of it is there: nothing, half, or all. See [A processor](flow.md#a-processor).
 
 ### What this asks of your app
@@ -104,6 +104,8 @@ All in the app's settings file.
 | | `memory_limit_bytes` | 8 MB | the heap's size that forces a hand-over |
 | | `workers` | 1 | how many of its events the lane runs at once |
 | | `bypass` | false | the lane is for queries: its `ty`s are answered at once, outside the queue |
+| | `events_log` | true | the lane's events are written to the events log, when the app has one |
+| | `events_trim` | false | each finished event of the lane is deleted, with its statuses, when the app wraps its append in `Trimmed` |
 | `[queue]` | `attempts` | 10 | runs a chain may have |
 | | `first_wait_ms` | set by the app | the first retry's wait |
 
