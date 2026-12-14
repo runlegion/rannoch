@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 uuid = "1"
 
 [dev-dependencies]
+rannoch-graph = { path = "../../crates/rannoch-graph" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 
 [lints]

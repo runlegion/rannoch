@@ -1458,6 +1458,7 @@ dependencies = [
  "log",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-graph",
  "rannoch-queue",
  "rannoch-settings",
  "rannoch-store",
