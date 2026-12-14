@@ -744,6 +744,36 @@ mod tests {
         (steps, gave)
     }
 
+    /// Toy: what a start that reads once through a lane's 1s costs, in the store's steps and in
+    /// wall time, when every event behind it is finished. Run with `--ignored --nocapture`.
+    #[tokio::test(start_paused = true)]
+    #[ignore = "a timing toy"]
+    #[allow(clippy::disallowed_methods)]
+    async fn toy_what_a_start_through_a_lanes_ones_costs() {
+        let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        for finished in [10_000_i64, 100_000, 1_000_000, 4_000_000] {
+            let path = dir.join(format!("{finished}.db"));
+            drop(record(&path, finished));
+            for workers in [1_usize, 2] {
+                // Lane `items` lists `ty` 2: half the record's events are its own.
+                let lane = Lane {
+                    workers,
+                    ..lane_of(vec![2])
+                };
+                let began = std::time::Instant::now();
+                let (steps, (_, again)) = steps_of(&path, |conn| start(conn, &lane).unwrap());
+                println!(
+                    "{finished} finished ({} the lane's), workers {workers}: {steps} steps, {:?}, {} to run again",
+                    finished / 2,
+                    began.elapsed(),
+                    again.len()
+                );
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     /// FR-RANNOCH-153's "The record's size does not slow a lane", in
     /// `tests/features/fr_rannoch_153.feature`.
     #[tokio::test(start_paused = true)]
