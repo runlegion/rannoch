@@ -201,7 +201,7 @@ pub struct Nearby(Hands);
 impl Processor for Read {
     type Input = Text;
     type Output = Measured;
-    fn up(&self, input: Text) -> std::result::Result<Measured, String> {
+    fn up(&self, input: Text, _first: Uuid) -> std::result::Result<Measured, String> {
         self.0.up(&input)?;
         let length = input.text.chars().count();
         self.0.output(Measured {
@@ -209,7 +209,7 @@ impl Processor for Read {
             length,
         })
     }
-    fn down(&self, input: Text) -> std::result::Result<(), String> {
+    fn down(&self, input: Text, _first: Uuid) -> std::result::Result<(), String> {
         self.0.down(&input)
     }
 }
@@ -217,14 +217,14 @@ impl Processor for Read {
 impl Processor for Check {
     type Input = Measured;
     type Output = Checked;
-    fn up(&self, input: Measured) -> std::result::Result<Checked, String> {
+    fn up(&self, input: Measured, _first: Uuid) -> std::result::Result<Checked, String> {
         self.0.up(&input)?;
         self.0.output(Checked {
             ok: input.length > 3,
             text: input.text,
         })
     }
-    fn down(&self, input: Measured) -> std::result::Result<(), String> {
+    fn down(&self, input: Measured, _first: Uuid) -> std::result::Result<(), String> {
         self.0.down(&input)
     }
 }
@@ -232,13 +232,13 @@ impl Processor for Check {
 impl Processor for Accept {
     type Input = Text;
     type Output = Accepted;
-    fn up(&self, input: Text) -> std::result::Result<Accepted, String> {
+    fn up(&self, input: Text, _first: Uuid) -> std::result::Result<Accepted, String> {
         self.0.up(&input)?;
         self.0.output(Accepted {
             accepted: input.text,
         })
     }
-    fn down(&self, input: Text) -> std::result::Result<(), String> {
+    fn down(&self, input: Text, _first: Uuid) -> std::result::Result<(), String> {
         self.0.down(&input)
     }
 }
@@ -246,13 +246,13 @@ impl Processor for Accept {
 impl Processor for Reject {
     type Input = Text;
     type Output = Rejected;
-    fn up(&self, input: Text) -> std::result::Result<Rejected, String> {
+    fn up(&self, input: Text, _first: Uuid) -> std::result::Result<Rejected, String> {
         self.0.up(&input)?;
         self.0.output(Rejected {
             rejected: input.text,
         })
     }
-    fn down(&self, input: Text) -> std::result::Result<(), String> {
+    fn down(&self, input: Text, _first: Uuid) -> std::result::Result<(), String> {
         self.0.down(&input)
     }
 }
@@ -263,13 +263,13 @@ impl Processor for Nearby {
     fn query(&self) -> bool {
         true
     }
-    fn up(&self, input: Text) -> std::result::Result<Near, String> {
+    fn up(&self, input: Text, _first: Uuid) -> std::result::Result<Near, String> {
         lock(&self.0.script.entered).push((self.0.name, "up"));
         self.0.output(Near {
             near: vec![format!("{}s", input.text)],
         })
     }
-    fn down(&self, _input: Text) -> std::result::Result<(), String> {
+    fn down(&self, _input: Text, _first: Uuid) -> std::result::Result<(), String> {
         Ok(())
     }
 }

@@ -9,6 +9,9 @@
 //!   event's payload, or the last step's 2.
 //! - Once a chain has used all its attempts, the queue hands it to [`Flows::spent`]: the downs run
 //!   back to the first step, one event each, found from `_events` alone.
+//! - An up and a down are handed, beside the payload, the id of their step's first attempt: the
+//!   event's own on a first attempt, the chain's root the queue found on a retry, and on the walk
+//!   back the first attempt of the step the down event's source ran. The payload does not carry it.
 //! - A lane with `bypass = true` is answered through [`Ask`]: no event, no row.
 //! - [`App::start_loop`] runs the same base under [`queue::Loop`], a queue that is only its loop,
 //!   in place of rannoch-queue.
@@ -61,41 +64,42 @@ pub trait Processor: Send + Sync + 'static {
         false
     }
 
-    /// Does the step's one thing.
+    /// Does the step's one thing. `first` is the id of the step's first attempt: the same on the
+    /// first attempt and on every retry.
     ///
     /// # Errors
     ///
     /// The reason the step failed.
-    fn up(&self, input: Self::Input) -> Result<Self::Output, String>;
+    fn up(&self, input: Self::Input, first: Uuid) -> Result<Self::Output, String>;
 
     /// Takes back whatever of `input` the up left, whether it did nothing, half, or was already
-    /// taken back.
+    /// taken back. `first` is the id its up was given, before a retry and on the walk back.
     ///
     /// # Errors
     ///
     /// The reason the down failed.
-    fn down(&self, input: Self::Input) -> Result<(), String>;
+    fn down(&self, input: Self::Input, first: Uuid) -> Result<(), String>;
 }
 
 /// A processor with its structs read from and written to JSON.
 trait Step: Send + Sync {
-    fn up(&self, payload: &Value) -> Result<Value, String>;
-    fn down(&self, payload: &Value) -> Result<(), String>;
+    fn up(&self, payload: &Value, first: Uuid) -> Result<Value, String>;
+    fn down(&self, payload: &Value, first: Uuid) -> Result<(), String>;
     fn query(&self) -> bool;
 }
 
 impl<P: Processor> Step for P {
-    fn up(&self, payload: &Value) -> Result<Value, String> {
+    fn up(&self, payload: &Value, first: Uuid) -> Result<Value, String> {
         let input =
             serde_json::from_value::<P::Input>(payload.clone()).map_err(|e| e.to_string())?;
-        let output = Processor::up(self, input)?;
+        let output = Processor::up(self, input, first)?;
         serde_json::to_value(output).map_err(|e| e.to_string())
     }
 
-    fn down(&self, payload: &Value) -> Result<(), String> {
+    fn down(&self, payload: &Value, first: Uuid) -> Result<(), String> {
         let input =
             serde_json::from_value::<P::Input>(payload.clone()).map_err(|e| e.to_string())?;
-        Processor::down(self, input)
+        Processor::down(self, input, first)
     }
 
     fn query(&self) -> bool {
@@ -409,7 +413,12 @@ fn first_attempt(conn: &Connection, id: Uuid) -> Result<Record, String> {
 /// The step before the one the event `at` ran: the event that sent its first attempt, and the
 /// payload that step's up was given; `None` at the first step.
 fn step_before(conn: &Connection, at: Uuid) -> Result<Option<(Record, Value)>, String> {
-    let Some(source) = first_attempt(conn, at)?.source else {
+    before_first(conn, &first_attempt(conn, at)?)
+}
+
+/// As [`step_before`], from the step's first attempt, already found.
+fn before_first(conn: &Connection, first: &Record) -> Result<Option<(Record, Value)>, String> {
+    let Some(source) = first.source else {
         return Ok(None);
     };
     let before = record(conn, source)?.ok_or_else(|| format!("{source} is not in _events"))?;
@@ -526,6 +535,9 @@ impl Inner {
             self.run_down(step, event, given, sender);
             return Ok(());
         }
+        // The step's first attempt: the chain's root the queue found, which is the event itself
+        // when it is not a retry.
+        let first = root.id;
         let retry = root.id != event.id;
         // A retry runs on its first attempt's payload.
         let payload = if retry {
@@ -538,7 +550,7 @@ impl Inner {
         };
         if retry
             && self.down_before_retry
-            && let Err(why) = step.step.down(&payload)
+            && let Err(why) = step.step.down(&payload, first)
         {
             log::error!("the down before the retry {} failed: {why}", event.id);
             return Self::fail(
@@ -547,7 +559,7 @@ impl Inner {
                 format!("the down before this retry failed: {why}"),
             );
         }
-        let result = match step.step.up(&payload) {
+        let result = match step.step.up(&payload, first) {
             Ok(result) => result,
             Err(why) => return Self::fail(sender, event, why),
         };
@@ -564,21 +576,43 @@ impl Inner {
         Ok(())
     }
 
-    /// Runs a down event: the step's down on the payload it holds, then the down for the step
-    /// before the one its source names, found in the record. A failed down gets a -1, is logged,
-    /// and is not retried.
+    /// Runs a down event: the step's down on the payload it holds, handed the id of the first
+    /// attempt of the step its source ran, then the down for the step before, found in the
+    /// record. A failed down gets a -1, is logged, and is not retried.
     fn run_down(&self, step: &Registered, event: &Row, given: &Value, sender: &Sender<Ty, Value>) {
-        match step.step.down(given) {
+        // The first attempt of the step this down takes back: back from the source through each
+        // source with a -1. The walk back reads it anyway, to find the step before.
+        let first = match event.source {
+            Some(source) => {
+                let found = first_attempt(&self.conn(), source);
+                match found {
+                    Ok(first) => Some(first),
+                    Err(e) => {
+                        // TOY: not in the design; the down cannot be handed its step's id.
+                        let why = format!("its step's first attempt cannot be found: {e}");
+                        log::error!("the down {} failed: {why}", event.id);
+                        status(sender, event.id, step.ty, Value::from(why), Status::Binned);
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
+        // TOY: a down event with no source, which the app sent itself, takes back no step the
+        // record holds; the design does not say what it is handed. It gets its own id, as the
+        // queue's root of an event with no source is the event.
+        let id = first.as_ref().map_or(event.id, |f| f.id);
+        match step.step.down(given, id) {
             Ok(()) => status(sender, event.id, step.ty, Value::Null, Status::Processed),
             Err(why) => {
                 log::error!("the down of {} for {} failed: {why}", step.name, event.id);
                 status(sender, event.id, step.ty, Value::from(why), Status::Binned);
             }
         }
-        let Some(source) = event.source else {
+        let Some(first) = first else {
             return;
         };
-        let before = step_before(&self.conn(), source);
+        let before = before_first(&self.conn(), &first);
         match before {
             Ok(Some((before, payload))) => {
                 send(sender, event_down(before.id, before.ty, &payload));
@@ -656,7 +690,9 @@ impl Ask<Ty, Value> for Base {
         if !step.step.query() {
             return Err(format!("{} is not a query", step.name));
         }
-        step.step.up(&data)
+        // TOY: an ask is no event, so no step's attempt; the design gives it no id, and the toy
+        // hands the nil id.
+        step.step.up(&data, Uuid::nil())
     }
 }
 

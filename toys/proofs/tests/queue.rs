@@ -164,14 +164,14 @@ struct Probe {
 impl Processor for Probe {
     type Input = N;
     type Output = N;
-    fn up(&self, input: N) -> std::result::Result<N, String> {
+    fn up(&self, input: N, _first: Uuid) -> std::result::Result<N, String> {
         self.runs.enter(self.name, input.n);
         if self.fails {
             return Err(format!("{} failed", self.name));
         }
         Ok(input)
     }
-    fn down(&self, _input: N) -> std::result::Result<(), String> {
+    fn down(&self, _input: N, _first: Uuid) -> std::result::Result<(), String> {
         Ok(())
     }
 }
@@ -182,10 +182,10 @@ struct Noop;
 impl Processor for Noop {
     type Input = Value;
     type Output = Value;
-    fn up(&self, _input: Value) -> std::result::Result<Value, String> {
+    fn up(&self, _input: Value, _first: Uuid) -> std::result::Result<Value, String> {
         Ok(Value::Null)
     }
-    fn down(&self, _input: Value) -> std::result::Result<(), String> {
+    fn down(&self, _input: Value, _first: Uuid) -> std::result::Result<(), String> {
         Ok(())
     }
 }
