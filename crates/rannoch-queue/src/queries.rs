@@ -32,15 +32,15 @@ ORDER BY e.id"
     )
 }
 
-/// The event of `ty` with no `run_at` that the newest 1 of `ty` is about, its row ending with its
-/// 1's id. A 1 has no `run_at`, so the 1s of `ty` are one range of `_events_ty`, read back from
-/// its end.
-pub(crate) fn newest(ty: u16) -> String {
+/// The greatest id of an event of `ty` with no `run_at` that a 1 is about, read through the 1s of
+/// `ty`, one range of `_events_ty`; null when `ty` has no 1. A second 1, sent when an event runs
+/// again, is newer than the 1s of events after it, so the newest 1 does not say how far the lane
+/// has read; the greatest event does.
+pub(crate) fn last(ty: u16) -> String {
     format!(
-        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status, s.id
+        "SELECT max(e.id)
 FROM _events s INDEXED BY _events_ty CROSS JOIN _events e ON e.id = s.source
-WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL
-ORDER BY s.id DESC LIMIT 1"
+WHERE s.status = 1 AND s.ty = {ty} AND s.run_at IS NULL AND e.run_at IS NULL"
     )
 }
 
@@ -55,10 +55,6 @@ AND NOT EXISTS (SELECT 1 FROM _events d WHERE d.source = e.id AND d.status IN (2
 ORDER BY s.id"
     )
 }
-
-/// Whether the event `?1` has a 2 or a -1.
-pub(crate) const DONE: &str =
-    "SELECT EXISTS (SELECT 1 FROM _events WHERE source = ?1 AND status IN (2, -1))";
 
 /// The smallest `ty` above `?1` of an event at status 0 with no `run_at`: one step through the `ty`s the store
 /// holds, one seek for each.

@@ -24,11 +24,10 @@
 //! read, a lane waits for the signal the append sends once a batch has committed; it does not
 //! poll.
 //!
-//! The cursor is in the record: at start, a lane's cursor is the event its newest 1 is about,
-//! leaving out events with a `run_at`. A lane with one worker runs again, with a second 1, the
-//! event its newest 1 is about when that has no 2 and no -1, as one whose run a stop cut short. A
-//! lane with more than one worker reads once through its 1s and runs again, with a second 1,
-//! every event with a 1 and no 2 and no -1.
+//! The cursor is in the record: at start, a lane's cursor is the newest event any of its 1s is
+//! about, leaving out events with a `run_at`. Every lane, whatever its workers, reads once
+//! through its 1s and runs again, with a second 1, every event with a 1 and no 2 and no -1, as
+//! one whose run a stop cut short.
 //!
 //! The scheduled lane reads its events with a `run_at` in id order after its cursor, whatever
 //! their `ty`, and each `ty` its settings list as any lane does; it keeps each one's id and
