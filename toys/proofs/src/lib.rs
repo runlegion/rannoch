@@ -15,17 +15,23 @@
 //! - A lane with `bypass = true` is answered through [`Ask`]: no event, no row.
 //! - [`App::start_loop`] runs the same base under [`queue::Loop`], a queue that is only its loop,
 //!   in place of rannoch-queue.
+//! - TOY: [`App::start_warm`] keeps rannoch-graph's warm hoods current from the ontology's own
+//!   writes: the ontology says what it wrote ([`wrote`]), and once each up and each down returns
+//!   the base folds that into the hoods through [`Warm`]'s `rows`, over an append that writes
+//!   nothing, before it sends the step's 2 or -1.
 
 pub mod queue;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rannoch_core::{Ask, Config, Event, LaneSettings, Rannoch, Sender, Status, Storage};
-use rannoch_events::Events;
+use rannoch_core::{Append, Ask, Config, Event, LaneSettings, Rannoch, Sender, Status, Storage};
+use rannoch_events::{Events, Writes};
+use rannoch_graph::{Hoods, Warm};
 use rannoch_queue::{Flow, Flows, Queue, Row};
 use rannoch_store::{Opened, Store};
 use rusqlite::{Connection, OptionalExtension};
@@ -489,6 +495,39 @@ fn status(sender: &Sender<Ty, Value>, about: Uuid, ty: u16, data: Value, status:
     );
 }
 
+thread_local! {
+    /// TOY: the rows the ontology said it wrote during the up or the down running on this thread.
+    static WROTE: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// TOY, not in the design, which does not say how the base learns what an up or a down wrote:
+/// the ontology calls this once it has committed a row into `table` whose `column`, a column a
+/// walk goes from, holds `node`. Once the up or the down that wrote it returns, the base folds
+/// it into its warm hoods, when it has some ([`App::start_warm`]), and drops it when not. It is
+/// said on the thread the up or the down runs on, which is the one the base reads it from.
+pub fn wrote(table: &str, column: &str, node: &str) {
+    let mut row = Map::new();
+    row.insert(column.to_owned(), Value::from(node));
+    let row = json!({ "store": { "table": table, "row": row } });
+    WROTE.with(|w| w.borrow_mut().push(row));
+}
+
+/// TOY: an append that writes nothing. [`Warm`]'s `rows` writes the rows through its append, then
+/// folds them into its hoods; over this one it only folds them, for the ontology has written them.
+#[derive(Debug)]
+struct Written;
+
+impl Append<Ty, Value> for Written {
+    /// Never handed a batch: the app's append is not this one.
+    fn append(&self, _: &[Event<Ty, Value>]) -> Result<Vec<Event<Ty, Value>>, rannoch_core::Error> {
+        Err(rannoch_core::Error::Store)
+    }
+
+    fn rows(&self, _: &[Value]) -> Result<(), rannoch_core::Error> {
+        Ok(())
+    }
+}
+
 /// What the base keeps for the queue's runs.
 struct Inner {
     registry: Registry,
@@ -497,11 +536,28 @@ struct Inner {
     conn: Mutex<Connection>,
     /// The down runs before a retry's up; off only for the control.
     down_before_retry: bool,
+    /// TOY: the warm hoods the base keeps current from what the ontology says it wrote.
+    warm: Option<Warm<Written>>,
 }
 
 impl Inner {
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// TOY: runs `call`, an up or a down, then folds what the ontology said it wrote during it into
+    /// the warm hoods, whether the call worked or not, for its writes are committed either way.
+    /// The base sends the step's 2 or -1 only after this returns.
+    fn folding<R>(&self, call: impl FnOnce() -> R) -> R {
+        WROTE.with(|w| w.borrow_mut().clear());
+        let result = call();
+        let wrote = WROTE.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        if let Some(warm) = self.warm.as_ref().filter(|_| !wrote.is_empty())
+            && let Err(e) = Append::<Ty, Value>::rows(warm, &wrote)
+        {
+            log::error!("the fold of what an up or a down wrote failed: {e}");
+        }
+        result
     }
 
     /// Sends the -1 about `event` with `why`, and gives `why` back for the queue.
@@ -550,7 +606,7 @@ impl Inner {
         };
         if retry
             && self.down_before_retry
-            && let Err(why) = step.step.down(&payload, first)
+            && let Err(why) = self.folding(|| step.step.down(&payload, first))
         {
             log::error!("the down before the retry {} failed: {why}", event.id);
             return Self::fail(
@@ -559,7 +615,7 @@ impl Inner {
                 format!("the down before this retry failed: {why}"),
             );
         }
-        let result = match step.step.up(&payload, first) {
+        let result = match self.folding(|| step.step.up(&payload, first)) {
             Ok(result) => result,
             Err(why) => return Self::fail(sender, event, why),
         };
@@ -602,7 +658,7 @@ impl Inner {
         // record holds; the design does not say what it is handed. It gets its own id, as the
         // queue's root of an event with no source is the event.
         let id = first.as_ref().map_or(event.id, |f| f.id);
-        match step.step.down(given, id) {
+        match self.folding(|| step.step.down(given, id)) {
             Ok(()) => status(sender, event.id, step.ty, Value::Null, Status::Processed),
             Err(why) => {
                 log::error!("the down of {} for {} failed: {why}", step.name, event.id);
@@ -692,7 +748,7 @@ impl Ask<Ty, Value> for Base {
         }
         // TOY: an ask is no event, so no step's attempt; the design gives it no id, and the toy
         // hands the nil id.
-        step.step.up(&data, Uuid::nil())
+        self.inner.folding(|| step.step.up(&data, Uuid::nil()))
     }
 }
 
@@ -738,6 +794,11 @@ fn ready(path: &Path) -> Result<Connection, StartError> {
     }
 }
 
+/// The events crate's append, as rannoch is given it.
+fn plain(events: Events) -> Arc<dyn Append<Ty, Value>> {
+    Arc::new(events)
+}
+
 /// The queue the app runs: the built rannoch-queue, or the toy's loop.
 #[derive(Debug)]
 enum Running {
@@ -761,7 +822,26 @@ impl App {
     ///
     /// The lanes, the flows, the store or the open.
     pub fn start(db: &Path, registry: Registry, options: Options) -> Result<Self, StartError> {
-        Self::open(db, registry, options, false)
+        Self::open(db, registry, options, false, None, plain)
+    }
+
+    /// TOY: as [`App::start`], with `hoods`, when given, kept current by the base: once each up
+    /// and each down returns, what the ontology said it wrote during it ([`wrote`]) is folded into
+    /// them by rannoch-graph's own fold, [`Warm`]'s `rows` over an append that writes nothing,
+    /// before the base sends the step's 2 or -1. The app's append is the events crate's, made
+    /// into the one rannoch is given by `append`, so a test can look at each batch it commits.
+    ///
+    /// # Errors
+    ///
+    /// The lanes, the flows, the store or the open.
+    pub fn start_warm(
+        db: &Path,
+        registry: Registry,
+        options: Options,
+        hoods: Option<Hoods>,
+        append: impl FnOnce(Events) -> Arc<dyn Append<Ty, Value>>,
+    ) -> Result<Self, StartError> {
+        Self::open(db, registry, options, false, hoods, append)
     }
 
     /// As [`App::start`], with [`queue::Loop`] in place of rannoch-queue: the same base runs each
@@ -771,7 +851,7 @@ impl App {
     ///
     /// The lanes, the flows, the store or the open.
     pub fn start_loop(db: &Path, registry: Registry, options: Options) -> Result<Self, StartError> {
-        Self::open(db, registry, options, true)
+        Self::open(db, registry, options, true, None, plain)
     }
 
     fn open(
@@ -779,6 +859,8 @@ impl App {
         registry: Registry,
         options: Options,
         lean: bool,
+        hoods: Option<Hoods>,
+        append: impl FnOnce(Events) -> Arc<dyn Append<Ty, Value>>,
     ) -> Result<Self, StartError> {
         check_lanes(&registry, &rannoch_core::lane_settings()).map_err(StartError::Lanes)?;
         let section: FlowSection = rannoch_settings::section("flow");
@@ -797,13 +879,14 @@ impl App {
             wiring,
             conn: Mutex::new(ready(db)?),
             down_before_retry: options.down_before_retry,
+            warm: hoods.map(|hoods| Warm::new(Written, Writes::default(), hoods)),
         });
         let base = Arc::new(Base::new(inner));
         let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
         let events = Events::new(ready(db)?, signal);
         let rannoch = Rannoch::open(Config {
             store: Some(store),
-            append: Some(Arc::new(events)),
+            append: Some(append(events)),
             asks: Some(Arc::clone(&base) as Arc<dyn Ask<Ty, Value>>),
             settings: None,
         })
