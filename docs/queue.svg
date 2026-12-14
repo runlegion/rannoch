@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">
   <title id="t">The event queue</title>
-  <desc id="d">The app sends an event. The inbox stamps its id and puts it on a lane's heap. Each lane hands its heap to the append as one batch, which writes it to the events table and signals the queue. Each lane's dispatcher reads its events after its cursor, holds them, and gives them to its workers in groups. A worker prepares each event, sends its 1 and calls the flow's function. A run that worked sends the event's 2 and any next events. A run that failed sends the event's -1, and the queue sends a retry with a run_at. Every status, next event and retry goes back through send.</desc>
+  <desc id="d">The app sends an event. The inbox stamps its id and puts it on a lane's heap. Each lane hands its heap to the append as one batch, which writes it to the events table and signals the queue. Each lane reads its next event after its cursor when a worker is free, and holds nothing else. The worker prepares the event, sends its 1 and runs the processor for its ty. A run that worked sends the event's 2 and any next events. A run that failed sends the event's -1, and the queue sends a retry with a run_at. Every status, next event and retry goes back through send.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0d6b60"/></marker>
     <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9c5410"/></marker>
@@ -69,18 +69,18 @@
   <text class="te" x="847" y="212" text-anchor="end">each commit</text>
 
   <rect class="r" x="720" y="250" width="220" height="112" rx="4"/>
-  <text class="h" x="732" y="274">A lane's dispatcher</text>
-  <text class="d" x="732" y="296">reads its events at status 0,</text>
-  <text class="d" x="732" y="312">after its cursor, that no status</text>
-  <text class="d" x="732" y="328">names; holds them up to the</text>
-  <text class="d" x="732" y="344">lane's memory limit</text>
+  <text class="h" x="732" y="274">A lane</text>
+  <text class="d" x="732" y="296">reads its next event at status</text>
+  <text class="d" x="732" y="312">0 after its cursor, one at a</text>
+  <text class="d" x="732" y="328">time, when a worker is free;</text>
+  <text class="d" x="732" y="344">it holds nothing else</text>
 
   <rect class="r" x="490" y="250" width="200" height="112" rx="4"/>
   <text class="h" x="502" y="274">Its workers</text>
-  <text class="d" x="502" y="296">each takes a group of up to</text>
-  <text class="d" x="502" y="312">256 held events and runs</text>
-  <text class="d" x="502" y="328">them in id order; the</text>
-  <text class="d" x="502" y="344">scheduled lane runs one</text>
+  <text class="d" x="502" y="296">one by default, so a lane runs</text>
+  <text class="d" x="502" y="312">in id order; with more, runs</text>
+  <text class="d" x="502" y="328">start in id order; the</text>
+  <text class="d" x="502" y="344">scheduled lane waits for run_at</text>
 
   <rect class="r" x="260" y="250" width="200" height="112" rx="4"/>
   <text class="h" x="272" y="274">Prepare</text>
@@ -90,10 +90,10 @@
   <text class="d" x="272" y="344">the event's 1</text>
 
   <rect class="p" x="30" y="250" width="200" height="112" rx="4"/>
-  <text class="h" x="42" y="274">The flow for its <tspan class="m" font-size="13.5">ty</tspan></text>
-  <text class="d" x="42" y="296">one function, called with</text>
-  <text class="d" x="42" y="312">the event, its root and</text>
-  <text class="d" x="42" y="328">a sender</text>
+  <text class="h" x="42" y="274">The processor for its <tspan class="m" font-size="13.5">ty</tspan></text>
+  <text class="d" x="42" y="296">one step, run on the</text>
+  <text class="d" x="42" y="312">event's payload</text>
+  
 
   <path class="le" d="M720 306 H690" marker-end="url(#a)"/>
   <path class="le" d="M490 306 H460" marker-end="url(#a)"/>
@@ -103,13 +103,13 @@
 
   <rect class="p" x="30" y="444" width="270" height="92" rx="4"/>
   <text class="h" x="42" y="468">It worked</text>
-  <text class="d" x="42" y="490">the flow sends the event's 2, with its</text>
-  <text class="d" x="42" y="506">result, and any next events</text>
+  <text class="d" x="42" y="490">the event's 2 is sent, and the event</text>
+  <text class="d" x="42" y="506">for the step that follows, if any</text>
 
   <rect class="p" x="330" y="444" width="270" height="92" rx="4"/>
   <text class="h" x="342" y="468">It failed</text>
-  <text class="d" x="342" y="490">the flow sends the event's -1, with the</text>
-  <text class="d" x="342" y="506">reason, and returns the failure</text>
+  <text class="d" x="342" y="490">the event's -1 is sent, with the</text>
+  <text class="d" x="342" y="506">reason; nothing is sent on</text>
 
   <rect class="r" x="630" y="444" width="310" height="92" rx="4"/>
   <text class="h" x="642" y="468">Retry, while attempts are left</text>
