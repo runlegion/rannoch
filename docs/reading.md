@@ -34,4 +34,24 @@ An app records that one thing links to another, and later that the link is no lo
 
 ## Hoods
 
-A hood is what a walk reached, kept in memory so the next read does not touch the store. A hood is kept current: when a processor's up or down returns, each hood that holds a node it wrote to reads that node's edges again from the store, before the step's 2 or -1 is sent. So a reader who sees a step's result never sees a hood from before it. The ontology says which nodes it wrote to; a write it does not report is not folded in. A hood nobody reads for `hood_decay_ms` (in `[graph]`, 30,000 by default) is released.
+A hood is what a walk reached, kept in memory so that later walks do not read the store. Hoods are part of every walk: an app does not ask for one.
+
+**How a hood is made and read**
+
+- **The first walk of a node reads the store and is kept,** as a hood rooted at that node. A later walk of the same node over the same relations reads the hood and no store.
+- **A walk from inside a hood reads the hood too:** a walk of any node the hood holds, over the same relations and within the depth the hood has left from that node.
+- **Any number of callers walk a warm hood at once.** Readers do not wait on each other.
+- **A walk reads the hood; `learned` reads the store.** Only walks are answered from memory.
+
+**How a hood stays current**
+
+- **When a processor's up or down returns,** each hood that holds a node it wrote to reads that node's edges again from the store. This happens whether the up or down worked, failed or panicked, since what it wrote is in the store either way.
+- **It happens before the step's 2 or -1 is sent.** A reader who sees a step's result never reads a hood from before that step's writes.
+- **The ontology says which nodes it wrote to.** A write it does not report is not folded in: the hood stays as it was until it is released.
+- **A write that touches no warm hood changes none,** and costs no read of the store.
+- **While a hood is brought up to date, every walk waits,** of that hood and of any other. A large hood takes as long to bring up to date as to read fresh. No walk ever sees a hood half done.
+
+**How a hood is released**
+
+- **A hood not walked for `hood_decay_ms` is released** (in `[graph]`, 30,000 by default), at the next walk or the next write that is folded. Its next walk reads the store again.
+- **Each walk of a hood resets its decay.** Bringing it up to date does not.

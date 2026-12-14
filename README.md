@@ -24,7 +24,7 @@ Version 0.3.1, tagged `v0.3.1`.
 - **A flow:** a JSON document, one to a file, that says which processor follows which. **A step** names one processor. What follows a step is its `next`, or the first `if` that matches its result.
 - **The payload:** an event's data. A step's result is the payload of the event that follows it.
 - **A query:** how an app reads. The app asks and waits, and a query processor answers at once, outside the queue. A query's lane is marked `bypass = true` in the settings.
-- **A hood:** what a walk reached, kept in memory so the next read does not touch the store.
+- **A hood:** what a walk reached, kept in memory so that later walks do not read the store. It is brought up to date when a processor's up or down returns, from the nodes the ontology says it wrote to.
 
 ## How it works
 
@@ -67,7 +67,7 @@ Each crate reads its own section; an app's crate reads its own with `rannoch_set
 | `[flow]` | `dir`, the app's flows folder (`flows`) | rannoch-flow, at start |
 | `[store]` | `cache_size_kib` (65536), `checkpoint_every_ms` (1000) | `Store::new` |
 | `[events-log]` | `path`, which replaces the one passed to `Log::new` | `Log::new` |
-| `[graph]` | `hood_decay_ms`, how long a hood goes unread before it is released, in milliseconds (30000) | `Hoods::default` |
+| `[graph]` | `hood_decay_ms`, how long a hood goes unwalked before it is released, in milliseconds (30000) | `Hoods::default` |
 
 `Store::new`, `Log::new`, `Trimmed::new` and `Hoods::default` read their sections when they are built, so an app that sets those sections loads its settings first. `Rannoch::open` fails with `Error::Config` when the same `ty` is listed in two lanes, a listed `ty` is not one of the app's, a lane with `bypass = true` lists a `ty` whose processor is not a query, or the default lane or the scheduled lane has `bypass = true`.
 
@@ -129,6 +129,7 @@ Producers send events with `Sender::send`. To stop, drop any signal sender the a
 - **A step's result is the next event's payload.** The payload is bare data: what the next step needs, with no step number, no history and no metrics. The last step's 2 carries its result; a step with something after it has a 2 that says only that it ran. The record is the replay: each event's payload is a step's input, the statuses and ids give the timing, and `source` gives the chain.
 - **A failed run is retried, with backoff.** The queue sends a retry: a new event with the failed one as its `source` and the failure's reason as its data, due after `first_wait`, doubled for each failed attempt before it, until the chain has had `attempts` (10 by default). A retry has a `run_at`, so it runs on the scheduled lane, and its step runs again on the payload of its first attempt.
 - **A link ends without anything being erased.** A link ends when its weights sum to zero: the app adds the weight that cancels it. A walk stops following it from then on; a walk as of an earlier time still follows it. Weights cancel exactly only when they are whole numbers.
+- **A warm hood is never behind a step's result.** A walk of a node reads the store once and is kept as a hood; later walks read the hood. When a processor's up or down returns, the hoods holding a node it wrote to are brought up to date before the step's 2 or -1 is sent. A hood not walked for `hood_decay_ms` is released. [`docs/reading.md`](docs/reading.md#hoods) covers hoods.
 - **A query touches nothing.** It is answered at once, with no row in `_events`.
 
 
@@ -154,7 +155,7 @@ The inbox benchmark runs on demand, not in CI: `cargo bench -p rannoch-core --be
 - Sending again what a crash lost. When it starts, every lane reads each of its events that has no result, so nothing the queue started is left unfinished, and the app does not check or repair the queue. What the queue cannot find is an event that was sent and lost from a heap before its batch committed: it never reached `_events`. The app, which sent it, sends it again.
 - Rannoch keeps one app's file on one machine. Moving knowledge between machines is the app's.
 - Its shape: its ontology crate's tables, and what they mean. rannoch-graph has no tables; its tools read the tables and columns the app names.
-- What becomes of the data its processors send to the ontology: the ontology chooses.
+- What becomes of the data its processors send to the ontology: the ontology chooses. It also reports the nodes it wrote to; a write it does not report leaves a warm hood as it was until the hood is released.
 - Its processors, each written to suit its ontology, and the numbers it registers them under. A number is permanent: it is in every `_events` row for its processor.
 - Where logs go. Rannoch emits through the `log` crate at `error` and `debug`.
 

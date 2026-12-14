@@ -85,6 +85,6 @@ It also chooses how to take that data back, when a processor's down sends it the
 
 That down is safe to run twice, after an up that wrote nothing, and after an up that wrote half, and it leaves another step's weight on the same link alone. No row is updated or deleted, so a walk as of a time before the down still follows the link.
 
-The ontology also says which nodes it wrote to, each time it writes, so that the hoods holding them are brought up to date: see [Hoods](reading.md#hoods).
+The ontology also says which nodes it wrote to, each time it writes, so that the hoods holding them are brought up to date. A write it does not report is not folded in, and a walk of a warm hood will not show it until the hood is released. See [Hoods](reading.md#hoods).
 
 rannoch-graph has no tables: it gives tools for reading the graph, hoods, walks and the rest, as traits, impls and macros, and the app applies them to its ontology in Rust. A processor calls them, adds its own SQL in its crate's `queries.rs`, and formats the answer. [Reading your app's knowledge](reading.md) covers reading.
