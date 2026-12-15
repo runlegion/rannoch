@@ -119,10 +119,10 @@ pub struct LaneSettings {
     pub heartbeat_ms: u64,
     /// How many of the lane's events its dispatcher runs at once: 1 by default, a serial lane.
     pub workers: usize,
-    /// Whether the lane carries events: true by default. A lane with `events = false` carries
-    /// queries, and its other settings do nothing; the default lane and the scheduled lane
-    /// always carry events.
-    pub events: bool,
+    /// Whether the lane is a query lane: false by default. A lane with `bypass = true` carries
+    /// queries, not events, and its other settings do nothing; the default lane and the
+    /// scheduled lane are never query lanes.
+    pub bypass: bool,
 }
 
 impl Default for LaneSettings {
@@ -133,7 +133,7 @@ impl Default for LaneSettings {
             memory_limit_bytes: 8 * 1024 * 1024,
             heartbeat_ms: 20,
             workers: 1,
-            events: true,
+            bypass: false,
         }
     }
 }
@@ -293,7 +293,7 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
     /// scheduled lane and one for each `[lane.<name>]` section of the settings, each with the
     /// `tys` it holds, its `memory_limit_bytes` (8 MB by default) and its `heartbeat_ms` (20 by
     /// default); a `[lane.default]` or `[lane.scheduled]` section sets that lane's. A lane with
-    /// `events = false` carries queries, not events. With an append, it spawns one task for each
+    /// `bypass = true` carries queries, not events. With an append, it spawns one task for each
     /// lane on the tokio runtime it is called in, or on one it starts when called outside a
     /// runtime; a query runs on that runtime too.
     ///
@@ -306,8 +306,8 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
     ///
     /// `Store` when the store cannot tell what is pending or applying fails;
     /// `Config` when the settings file does not parse, the same `ty` is listed in two lanes, a
-    /// listed `ty` is not one of the app's, or the default lane or the scheduled lane has
-    /// `events = false`.
+    /// listed `ty` is not one of the app's, the default lane or the scheduled lane has
+    /// `bypass = true`, or a lane's section still has an `events` key.
     pub fn open(config: Config<T, D>) -> Result<Self, Error>
     where
         T: TryFrom<u16>,
@@ -331,6 +331,12 @@ impl<T: PartialEq + Send + 'static, D: Send + 'static> Rannoch<T, D> {
         {
             store.apply().map_err(|_| Error::Store)?;
             log::debug!("applied pending migrations");
+        }
+        // A lane set apart with `events = false` is refused, not run as an event lane unnoticed.
+        let sections: BTreeMap<String, serde_json::Map<String, serde_json::Value>> =
+            rannoch_settings::section("lane");
+        if sections.values().any(|keys| keys.contains_key("events")) {
+            return Err(Error::Config);
         }
         let lanes = lanes(rannoch_settings::section("lane"))?;
         log::debug!("opened with {} lanes", lanes.len());
@@ -435,7 +441,7 @@ fn lanes<T: PartialEq + TryFrom<u16>, D>(
 ) -> Result<Vec<Lane<T, D>>, Error> {
     let lane = |settings: LaneSettings| -> Result<Lane<T, D>, Error> {
         let tys = settings.tys.into_iter().map(T::try_from);
-        let events = settings.events;
+        let events = !settings.bypass;
         let mut lane = Lane::new(
             settings.name,
             tys.collect::<Result<_, _>>().map_err(|_| Error::Config)?,
@@ -825,7 +831,7 @@ mod tests {
     fn queries(names: &[&str]) -> BTreeMap<String, LaneSettings> {
         let mut sections = assets(names);
         for lane in sections.values_mut() {
-            lane.events = false;
+            lane.bypass = true;
         }
         sections
     }
@@ -842,7 +848,7 @@ mod tests {
             let sections = BTreeMap::from([(
                 name.to_owned(),
                 LaneSettings {
-                    events: false,
+                    bypass: true,
                     ..LaneSettings::default()
                 },
             )]);

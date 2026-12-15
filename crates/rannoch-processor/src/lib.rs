@@ -69,6 +69,12 @@ pub trait Processor: Send + Sync + 'static {
     /// What the up gives: the step's result.
     type Output: Serialize;
 
+    /// Whether this processor is a query: false unless it says so. A query processor answers a
+    /// query at once, and reads and writes nothing.
+    fn query(&self) -> bool {
+        false
+    }
+
     /// Does the step's one thing to `input`. `step` is the id of the step's first attempt: the
     /// event's own id on a first attempt, and the same id on every retry of the step.
     ///
@@ -89,6 +95,7 @@ pub trait Processor: Send + Sync + 'static {
 /// A processor's up over JSON: the payload read into its input, its output written back.
 trait Up: Send + Sync {
     fn up(&self, payload: &str, step: Uuid) -> Result<Value, String>;
+    fn query(&self) -> bool;
 }
 
 impl<P: Processor> Up for P {
@@ -97,6 +104,10 @@ impl<P: Processor> Up for P {
         let input = serde_json::from_value(payload).map_err(|e| e.to_string())?;
         let output = Processor::up(self, input, step)?;
         serde_json::to_value(output).map_err(|e| e.to_string())
+    }
+
+    fn query(&self) -> bool {
+        Processor::query(self)
     }
 }
 
@@ -184,6 +195,13 @@ impl<T: Copy + Into<u16>> Registry<T> {
     /// The `ty` of every registered processor, in the order registered.
     pub fn tys(&self) -> impl Iterator<Item = T> + '_ {
         self.list.iter().map(|r| r.ty)
+    }
+
+    /// Whether the processor numbered `number` says it is a query; `None` when none is.
+    #[must_use]
+    pub fn query(&self, number: u16) -> Option<bool> {
+        let registered = self.list.iter().find(|r| r.number == number);
+        registered.map(|r| r.processor.query())
     }
 
     /// Runs the up of the processor numbered `number` on `payload`, an event's data as JSON text,
