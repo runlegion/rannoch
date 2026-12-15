@@ -1,5 +1,0 @@
-[
-  { "action": "add", "takes": { "a": "number", "b": "number" }, "gives": { "y": "number" } },
-  { "action": "embed", "takes": { "text": "string" }, "gives": { "vector": "list<number>" } },
-  { "action": "classify", "takes": { "text": "string" }, "gives": { "label": "string" } }
-]

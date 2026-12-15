@@ -1,1 +1,0 @@
-[{"action": "classify", "takes": {"text": "string"}, "gives": {"severity": "number"}}]

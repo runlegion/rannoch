@@ -2,8 +2,8 @@
 //!
 //! On demand, not in CI: `cargo bench -p rannoch-core --bench lane`, as the inbox bench runs. It
 //! sends 1,000,000 events of one `ty` from one producer through the real queue, once to the default lane and once to a lane that lists the `ty` and has four workers,
-//! each running a one-step `store` flow, and prints events a second from the first send to the
-//! last event's 2 on disk. The lanes are the process's settings, so each run is a child process
+//! each running a registered processor that gives back what it is given, and prints events a
+//! second from the first send to the last event's 2 on disk. The lanes are the process's settings, so each run is a child process
 //! of this binary, started with `LANE_BENCH` set to its lane.
 
 use std::error::Error;
@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use rannoch_core::{Append, Config, Event, Rannoch, Status, Storage, clock};
 use rannoch_events::Events;
-use rannoch_processor::{FlowDoc, Processor, check};
+use rannoch_flow::Wired;
+use rannoch_processor::{Processor, Registry};
 use rannoch_queue::{Queue, Settings};
 use rannoch_store::Store;
 use rusqlite::Connection;
@@ -43,13 +44,18 @@ impl TryFrom<u16> for Ty {
     }
 }
 
-/// The flow of `ITEM`: one `store` step.
-fn flows() -> Result<String, Box<dyn Error>> {
-    let doc: FlowDoc = serde_json::from_value(json!({
-        "name": "item", "ty": ITEM, "takes": {"n": "number"},
-        "steps": [{"do": "store", "with": {"store": {"table": "items", "row": {"n": "$n"}}}}]
-    }))?;
-    check(&[("item.json".to_owned(), doc)], &[]).map_err(|errors| errors.join("\n").into())
+/// The processor of `ITEM`: it gives back what it is given, which its 2 carries.
+struct Item;
+
+impl Processor for Item {
+    type Input = Value;
+    type Output = Value;
+    fn up(&self, input: Value, _: Uuid) -> Result<Value, String> {
+        Ok(input)
+    }
+    fn down(&self, _: Value, _: Uuid) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -76,13 +82,26 @@ async fn bench(lane: &str) -> Result<(), Box<dyn Error>> {
         fs::remove_dir_all(&dir)?;
     }
     fs::create_dir_all(&dir)?;
-    let (path, settings) = (dir.join("store.db"), dir.join("app.toml"));
+    let (path, settings, flows) = (
+        dir.join("store.db"),
+        dir.join("app.toml"),
+        dir.join("flows"),
+    );
     // The default lane is the settings' default; the listed lane lists the `ty`, with 4 workers.
     let toml = match lane {
         "listed" => format!("[lane.items]\ntys = [{ITEM}]\nworkers = 4\n"),
         _ => String::new(),
     };
-    fs::write(&settings, toml)?;
+    fs::write(
+        &settings,
+        format!("{toml}[flow]\ndir = '{}'\n", flows.display()),
+    )?;
+    fs::create_dir_all(&flows)?;
+    fs::write(
+        flows.join("item.json"),
+        r#"{"name": "item", "steps": [{"do": "item"}]}"#,
+    )?;
+    rannoch_settings::load(&settings)?;
 
     let store = Arc::new(Store::new(path.clone(), rannoch_core::migrator()));
     store.apply()?;
@@ -92,14 +111,11 @@ async fn bench(lane: &str) -> Result<(), Box<dyn Error>> {
             rannoch_store::Opened::Pending(p) => Err(format!("pending: {p:?}").into()),
         }
     };
-    ready()?.execute_batch("CREATE TABLE items (n INTEGER)")?;
-    let processor = Arc::new(Processor::<Ty, Value>::new(
-        &flows()?,
-        Vec::new(),
-        ready()?,
-    )?);
+    let mut registry = Registry::default();
+    registry.register("item", Ty(ITEM), Item)?;
+    let processor = Arc::new(Wired::<Ty, Value>::read(registry)?);
     let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
-    let append = Events::new(ready()?, signal.clone()).with_writes(processor.writes());
+    let append = Events::new(ready()?, signal.clone());
     let rannoch = Rannoch::open(Config {
         store: Some(store),
         append: Some(Arc::new(append) as Arc<dyn Append<Ty, Value>>),

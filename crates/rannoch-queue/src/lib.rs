@@ -51,7 +51,7 @@
 //! A [`Processor`] is handed the event it runs and that event's root, the chain's first event:
 //! the queue walks back from the event through each source that has a -1, counting the failed
 //! attempts as it goes. So a processor whose run fails sends a -1 about the event it ran, then
-//! returns `Err` with the failure's result; rannoch-processor's does. While the chain has
+//! returns `Err` with the failure's result; rannoch-flow's does. While the chain has
 //! attempts left, the queue then sends a retry: a new event at 0 whose source is the failed one,
 //! whose data is the failure's result, and whose `run_at` is the backoff from now. The backoff
 //! is [`Settings::first_wait`] for the first retry and doubles for each one after it. A chain
@@ -101,8 +101,8 @@
 //!
 //! Starting rannoch in the order the README gives, against a store in a new directory under the
 //! system's temporary directory, then one page sent, run and shut down. In place of
-//! rannoch-processor's `Processor`, the `Flows` an app with flow documents passes, this app has
-//! a `Flows` of its own: one flow, which sends a 2 for each page it runs.
+//! rannoch-flow's `Wired`, the `Flows` an app with flow files passes, this app has a `Flows` of
+//! its own: one flow, which sends a 2 for each page it runs.
 //!
 //! ```
 //! use std::error::Error;

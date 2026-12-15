@@ -4,18 +4,10 @@
 //! is one the app names in a step's options. The utils are why, capped walks, as-of reads,
 //! warm hoods and the scoring tools.
 //!
-//! Each util is a step a flow calls: a query's flow, whose values return to its caller, or an
-//! event's flow; the step gives the result, and the step's `next` returns it as an event of the
-//! app's own. The step reaches the one store through rannoch-store's `Store::connection`, which
-//! is only storage. The app adds [`SIGNATURES`] to the signatures its `build.rs` hands
-//! `compile`, and [`actions`] to the actions it hands `Processor::new`:
-//!
-//! ```json
-//! {"name": "reach", "ty": 50, "takes": {"node": "string"},
-//!  "steps": [{"do": "walk",
-//!    "with": {"walk": {"via": {"cites": {"from": "doc", "to": "cited"}}, "hops": 2, "cap": 10}},
-//!    "next": {"ty": 60, "shape": {"walk": "$walk"}}}]}
-//! ```
+//! Each util was a step a flow called, through the action layer rannoch-processor no longer has
+//! (FR-RANNOCH-145): the utils below and [`Hoods`]' walks have no entry point now, and the app
+//! reaches none of them. Each reads the one store through rannoch-store's `Store::connection`,
+//! which is only storage.
 //!
 //! # The steps
 //!
@@ -66,15 +58,8 @@
 //! Hoods are core to rannoch-graph, not an option. A hood is a cluster of an app's facts held
 //! in memory: each node a walk reached with its hop count, and the edges out of every node
 //! inside its last hop. Any number of reads run on a hood without reading the store, and
-//! readers of a hood do not wait on each other. Make one [`Hoods`], hand it to [`actions`], and
-//! wrap the app's append in a [`Warm`] with the same hoods and the processor's writes:
-//!
-//! ```ignore
-//! let hoods = Hoods::default();
-//! let processor = Processor::new(FLOWS, rannoch_graph::actions(&hoods), conn)?;
-//! let events = Events::new(conn, signal).with_writes(processor.writes());
-//! let append = Warm::new(events, processor.writes(), hoods);
-//! ```
+//! readers of a hood do not wait on each other. Make one [`Hoods`], and wrap the app's append in
+//! a [`Warm`] with the same hoods and the writes its append commits.
 //!
 //! `walk` is the only way to a hood; no call asks for one. The first walk of a node over given
 //! tables reads the store and is kept as a hood rooted at that node, and keyed by the walk's
@@ -111,114 +96,18 @@
 
 mod hoods;
 mod queries;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the scoring actions, are gone (#270)")
+)]
 mod score;
 
 pub use hoods::{Hoods, Warm};
-use score::Scorer;
 
-use std::fmt::Display;
-use std::sync::{Arc, LazyLock};
-
-use rannoch_processor::{Action, Sig};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Result, params};
 use serde_json::{Map, Value, json};
 use uuid::Builder;
-
-/// The steps' signatures; the app's build gathers them.
-pub const SIGNATURES: &str = include_str!("../signatures.json");
-
-/// The `Sig`s in [`SIGNATURES`]: `as_of`, `why`, `walk`, `edges`, `katz`, `pagerank`, `shared`
-/// and `learned`.
-static SIGS: LazyLock<[Sig; 8]> =
-    LazyLock::new(|| serde_json::from_str(SIGNATURES).unwrap_or_default());
-
-/// The crate's steps, `as_of`, `why`, `walk` and `edges`, whose walks are warm in `hoods`, and
-/// the scoring tools `katz`, `pagerank`, `shared` and `learned`.
-#[must_use]
-pub fn actions(hoods: &Hoods) -> Vec<Arc<dyn Action>> {
-    (0..8)
-        .map(|util| Arc::new(Step(util, hoods.clone())) as Arc<dyn Action>)
-        .collect()
-}
-
-/// One step: its index in [`SIGS`], and the hoods its walks are warm in.
-struct Step(usize, Hoods);
-
-impl Action for Step {
-    fn sig(&self) -> &Sig {
-        &SIGS[self.0]
-    }
-
-    fn run(
-        &self,
-        options: &Value,
-        input: &Map<String, Value>,
-    ) -> Result<Map<String, Value>, String> {
-        let name = &self.sig().action;
-        let fail = |e: &dyn Display| format!("{name}: {e}");
-        let node = input.get("node").and_then(Value::as_str);
-        let node = node.ok_or_else(|| fail(&"node is not a string"))?;
-        let open = || rannoch_store::Store::connection().map_err(|e| fail(&e));
-        let at = || {
-            let at = input.get("at").map(Value::as_i64);
-            at.map(|at| at.ok_or_else(|| fail(&"at is not a whole number of ms")))
-                .transpose()
-        };
-        let needed = || at()?.ok_or_else(|| fail(&"at is not a whole number of ms"));
-        let (field, value) = match self.0 {
-            0 => {
-                let at = needed()?;
-                let [table, key, time] =
-                    names(options, ["table", "key", "time"]).map_err(|e| fail(&e))?;
-                let row = as_of(&open()?, table, key, time, node, at).map_err(|e| fail(&e))?;
-                ("row", row)
-            }
-            1 => {
-                let [table, key, event] =
-                    names(options, ["table", "key", "event"]).map_err(|e| fail(&e))?;
-                let why = why(&open()?, table, key, event, node).map_err(|e| fail(&e))?;
-                ("why", json!(why))
-            }
-            2 => {
-                let walked = self.1.walk(options, node, at()?, open);
-                ("walk", walked.map_err(|e| fail(&e))?)
-            }
-            3 => {
-                let at = needed()?;
-                let [table, from, time] =
-                    names(options, ["table", "from", "time"]).map_err(|e| fail(&e))?;
-                let rows = edges(&open()?, table, from, time, node, at).map_err(|e| fail(&e))?;
-                ("edges", json!({ "rows": rows }))
-            }
-            util => {
-                let tools = [
-                    Scorer::Katz,
-                    Scorer::PageRank,
-                    Scorer::Shared,
-                    Scorer::Learned,
-                ];
-                let scored = score::score(&open()?, tools[util - 4], options, node);
-                ("scores", scored.map_err(|e| fail(&e))?)
-            }
-        };
-        Ok(Map::from_iter([(field.to_owned(), value)]))
-    }
-}
-
-/// The options' names `fields`, each a string.
-fn names<'o, const N: usize>(
-    options: &'o Value,
-    fields: [&str; N],
-) -> Result<[&'o str; N], String> {
-    let mut out = [""; N];
-    for (slot, field) in out.iter_mut().zip(fields) {
-        *slot = options[field]
-            .as_str()
-            .ok_or_else(|| format!("{field} is not a name"))?;
-    }
-    Ok(out)
-}
 
 /// A name as an SQL identifier, quoted.
 fn quote(name: &str) -> String {
@@ -228,6 +117,10 @@ fn quote(name: &str) -> String {
 /// The row of `table` whose `key` is `node` with the greatest `time` at or before `at`, as an
 /// object of its columns; null when it has none. A text `time` is a v7 id, bound by the
 /// greatest v7 id of `at`; any other is `at` itself.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn as_of(
     conn: &Connection,
     table: &str,
@@ -257,6 +150,10 @@ fn as_of(
 
 /// The rows of `table` whose `from` is `node` and whose `time` is at or before `at`, oldest
 /// first, each as an object of its columns.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn edges(
     conn: &Connection,
     table: &str,
@@ -278,6 +175,10 @@ fn edges(
 }
 
 /// A row as an object of its `columns`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn object(columns: &[String], r: &rusqlite::Row<'_>) -> Result<Value> {
     let mut row = Map::new();
     for (i, column) in columns.iter().enumerate() {
@@ -295,6 +196,10 @@ fn object(columns: &[String], r: &rusqlite::Row<'_>) -> Result<Value> {
 
 /// The greatest `event` among `table`'s rows whose `key` is `node`, then its source chain
 /// through `_events`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn why(conn: &Connection, table: &str, key: &str, event: &str, node: &str) -> Result<Vec<String>> {
     let (table, key, event) = (quote(table), quote(key), quote(event));
     let sql = queries::why(&table, &key, &event);
@@ -309,6 +214,10 @@ pub(crate) type Via = (String, String, String, Option<String>, Option<String>);
 
 /// The options' `via` tables, each with its `from` and `to` columns and its `time` and `weight`
 /// columns when it names them.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 pub(crate) fn vias(options: &Value) -> Result<Vec<Via>, String> {
     let via = options["via"].as_object().ok_or("via is not an object")?;
     let via = via.iter().map(|(table, cols)| {
@@ -326,6 +235,10 @@ pub(crate) fn vias(options: &Value) -> Result<Vec<Via>, String> {
 }
 
 /// The options' `hops`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 pub(crate) fn hops(options: &Value) -> Result<i64, String> {
     options["hops"]
         .as_i64()
@@ -333,6 +246,10 @@ pub(crate) fn hops(options: &Value) -> Result<i64, String> {
 }
 
 /// The options' `cap`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 pub(crate) fn cap(options: &Value) -> Result<usize, String> {
     let cap = options["cap"].as_u64().ok_or("cap is not a whole number")?;
     Ok(usize::try_from(cap).unwrap_or(usize::MAX))

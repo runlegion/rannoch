@@ -1,6 +1,6 @@
 //! FR-RANNOCH-120's scenario from `tests/features/lib.feature` (`@criterion-FR-RANNOCH-120-c1`),
-//! on rannoch-processor's scenario fixture: its store and queue setup, copied. The test app's
-//! agent is a stub; its Sig is `tests/signatures.json`, its flows `tests/flows.json`.
+//! over the real store and queue. The test app's agent is a stub, given `Text` and giving
+//! `Rated`; its flow file is written to the folder its settings name.
 //!
 //! And `tests/features/clock.feature`, one scenario for each of #169's criteria:
 //! rannoch-processor-agent reads and waits on time only through rannoch-core's clock and tokio,
@@ -16,11 +16,13 @@ use rannoch_core::clock;
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Rannoch};
 use rannoch_events::Events;
-use rannoch_processor::{Action, FlowDoc, Processor, Sig, check};
-use rannoch_processor_agent::{Agent, AgentAction};
+use rannoch_flow::Wired;
+use rannoch_processor::{Processor, Registry};
+use rannoch_processor_agent::{Agent, AgentProcessor};
 use rannoch_queue::{Flows, Queue, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -54,6 +56,37 @@ impl Agent for Stub {
         Ok(answer.as_object().cloned().unwrap_or_default())
     }
 }
+
+/// What classify is given: text, as a string.
+#[derive(Serialize, Deserialize)]
+struct Text {
+    text: String,
+}
+
+/// What classify gives: a severity, as a number.
+#[derive(Serialize, Deserialize)]
+struct Rated {
+    severity: u8,
+}
+
+/// The processor that follows classify: it gives back the severity it is given.
+struct Keep;
+impl Processor for Keep {
+    type Input = Rated;
+    type Output = Rated;
+    fn up(&self, input: Rated, _: Uuid) -> std::result::Result<Rated, String> {
+        Ok(input)
+    }
+    fn down(&self, _: Rated, _: Uuid) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The app's flow file: classify, then rated.
+const FLOW: &str = r#"{ "name": "triage", "steps": [
+  { "do": "classify", "next": "rated" },
+  { "do": "rated" }
+] }"#;
 
 fn ready(path: &Path) -> Result<Connection> {
     match rannoch_store::open(path, &rannoch_core::migrator())? {
@@ -92,19 +125,20 @@ async fn ended(read: &Connection, id: Uuid, status: i64) -> Vec<(i64, i64, Value
 async fn a_flow_step_calls_an_agent_the_app_reaches_through_the_agent_trait() -> Result<()> {
     // Given a test app that implements the agent trait with a stub agent classify, declaring
     // that it takes text as a string and gives severity
-    let sigs: Vec<Sig> = serde_json::from_str(include_str!("signatures.json"))?;
     let stub = Arc::new(Stub::default());
-    let agent = Arc::new(AgentAction::new(sigs[0].clone(), stub.clone())) as Arc<dyn Action>;
+    let agent = AgentProcessor::<Text, Rated>::new(stub.clone());
 
     // And an app built with a flow whose step calls classify
-    let docs: Vec<FlowDoc> = serde_json::from_str(include_str!("flows.json"))?;
-    let docs: Vec<_> = docs.into_iter().map(|d| (d.name.clone(), d)).collect();
-    let flows = check(&docs, &sigs).map_err(|e| e.join("\n"))?;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("calls_an_agent");
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
     }
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(dir.join("flows"))?;
+    fs::write(dir.join("flows/triage.json"), FLOW)?;
+    let settings = dir.join("app.toml");
+    let flows = dir.join("flows");
+    fs::write(&settings, format!("[flow]\ndir = '{}'\n", flows.display()))?;
+    rannoch_settings::load(&settings)?;
     let path = dir.join("store.db");
     let store = Arc::new(Store::new(path.clone(), rannoch_core::migrator()));
     let config = || Config::<Ty, Value> {
@@ -114,11 +148,10 @@ async fn a_flow_step_calls_an_agent_the_app_reaches_through_the_agent_trait() ->
     // Shutdown blocks, so it runs through `spawn_blocking`.
     let migrated = Rannoch::open(config())?;
     tokio::task::spawn_blocking(move || migrated.shutdown()).await?;
-    let processor = Arc::new(Processor::<Ty, Value>::new(
-        &flows,
-        vec![agent],
-        ready(&path)?,
-    )?);
+    let mut registry = Registry::default();
+    registry.register("classify", Ty(60), agent)?;
+    registry.register("rated", Ty(61), Keep)?;
+    let processor = Arc::new(Wired::<Ty, Value>::read(registry)?);
     let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
     let append = Arc::new(Events::new(ready(&path)?, signal.clone())) as Arc<dyn Append<Ty, Value>>;
     let append = Some(append);
@@ -142,21 +175,20 @@ async fn a_flow_step_calls_an_agent_the_app_reaches_through_the_agent_trait() ->
     // When the queue hands rannoch-processor an event whose text the stub answers with a severity
     let rated = hand(json!({ "text": "it crashed" }))?;
 
-    // Then the step's next carries the severity on
+    // Then the step's next carries the severity on, after the step's 2, which carries nothing
     let next = (61, 0, json!({ "severity": 2 }));
-    let done = (60, 2, json!("done"));
+    let done = (60, 2, Value::Null);
     assert_eq!(
         ended(&read, rated, 2).await,
-        [(60, 1, json!("taken")), next, done]
+        [(60, 1, json!("taken")), done, next]
     );
 
     // When the queue hands rannoch-processor an event whose text is the number 5
     let calls = stub.0.load(Ordering::SeqCst);
     let five = hand(json!({ "text": 5 }))?;
 
-    // Then the step sends a -1 whose data is 'agent classify input gave text as number, it
-    // declares string', and the stub is not called
-    let failed = json!("agent classify input gave text as number, it declares string");
+    // Then the step sends a -1 whose data is serde's message, and the stub is not called
+    let failed = json!("invalid type: integer `5`, expected a string");
     let rows = [(60, 1, json!("taken")), (60, -1, failed)];
     assert_eq!(ended(&read, five, -1).await, rows);
     assert_eq!(
@@ -168,8 +200,8 @@ async fn a_flow_step_calls_an_agent_the_app_reaches_through_the_agent_trait() ->
     // When the stub answers an event without a severity
     let unsure = hand(json!({ "text": "unsure" }))?;
 
-    // Then the step sends a -1 whose data is 'agent classify gave no severity', and no next
-    let failed = json!("agent classify gave no severity");
+    // Then the step sends a -1 whose data is serde's message, and no next
+    let failed = json!("missing field `severity`");
     let rows = [(60, 1, json!("taken")), (60, -1, failed)];
     assert_eq!(ended(&read, unsure, -1).await, rows);
 

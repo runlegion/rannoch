@@ -1,12 +1,13 @@
 #![warn(missing_docs)]
-//! A flow step that calls an agent the app reaches through [`Agent`]: the step's input is
-//! checked against the agent's declared takes before the call, its answer against its gives
-//! after.
+//! A processor that asks an agent the app reaches through [`Agent`]: the step's input is read
+//! into the processor's input struct before the agent is asked, and the agent's answer into its
+//! output struct after.
 //!
-//! The app implements [`Agent`] for each agent it reaches, and wraps it in an [`AgentAction`]
-//! with the [`Sig`] it declares for the agent in its signatures export. It hands the action to
-//! `Processor::new` with its other actions, and a step calls it by the `Sig`'s `action`, as in
-//! `{"do": "rate"}`.
+//! The app implements [`Agent`] for each agent it reaches, and wraps it in an
+//! [`AgentProcessor`] with the input struct the agent is given and the output struct it gives. It
+//! registers that as it does any processor, under a name and a number. A payload that does not
+//! fit the input fails the event with serde's message, and the agent is not asked; an answer that
+//! does not fit the output fails the step with serde's message.
 //!
 //! # Example
 //!
@@ -14,9 +15,11 @@
 //! use std::sync::Arc;
 //! use std::sync::atomic::{AtomicUsize, Ordering};
 //!
-//! use rannoch_processor::{Action, Sig};
-//! use rannoch_processor_agent::{Agent, AgentAction};
+//! use rannoch_processor::Registry;
+//! use rannoch_processor_agent::{Agent, AgentProcessor};
+//! use serde::{Deserialize, Serialize};
 //! use serde_json::{Map, Value, json};
+//! use uuid::Uuid;
 //!
 //! /// The app's agent; this one rates every text 2, and counts its calls.
 //! struct Rater(AtomicUsize);
@@ -28,84 +31,87 @@
 //!     }
 //! }
 //!
-//! let sig: Sig = serde_json::from_value(json!({ "action": "rate",
-//!     "takes": { "text": "string" }, "gives": { "severity": "number" } }))?;
-//! let rater = Arc::new(Rater(AtomicUsize::new(0)));
-//! let rate = AgentAction::new(sig, rater.clone());
+//! #[derive(Serialize, Deserialize)]
+//! struct Text {
+//!     text: String,
+//! }
 //!
-//! // Input that does not fit the agent's takes fails the step without asking the agent.
-//! let input = Map::from_iter([("text".to_owned(), json!(5))]);
-//! let failure = "agent rate input gave text as number, it declares string";
-//! assert_eq!(rate.run(&json!({}), &input), Err(failure.to_owned()));
+//! #[derive(Serialize, Deserialize)]
+//! struct Rated {
+//!     severity: u8,
+//! }
+//!
+//! let rater = Arc::new(Rater(AtomicUsize::new(0)));
+//! let mut registry = Registry::<u16>::default();
+//! registry.register("rate", 10, AgentProcessor::<Text, Rated>::new(rater.clone()))?;
+//!
+//! // A payload that does not fit the input fails without asking the agent.
+//! let failure = "invalid type: integer `5`, expected a string";
+//! assert_eq!(registry.up(10, r#"{"text": 5}"#, Uuid::nil()), Err(failure.to_owned()));
 //! assert_eq!(rater.0.load(Ordering::SeqCst), 0);
 //!
-//! let input = Map::from_iter([("text".to_owned(), json!("it crashed"))]);
-//! assert_eq!(rate.run(&json!({}), &input)?["severity"], json!(2));
+//! let rated = registry.up(10, r#"{"text": "it crashed"}"#, Uuid::nil());
+//! assert_eq!(rated, Ok(json!({ "severity": 2 })));
 //! assert_eq!(rater.0.load(Ordering::SeqCst), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rannoch_processor::{Action, Shape, Sig, type_of};
+use rannoch_processor::Processor;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 /// What the app implements to reach its agents; rannoch reaches none on its own.
 pub trait Agent: Send + Sync {
-    /// Asks the agent with `input`, the step's input once it fits the agent's takes; the answer
-    /// is checked against its gives.
+    /// Asks the agent with `input`, the step's input; the answer is read into the step's output.
     /// # Errors
     /// The agent's failure, which fails the step.
     fn ask(&self, input: &Map<String, Value>) -> Result<Map<String, Value>, String>;
 }
 
-/// One agent as a flow action: a step names it by its Sig's action.
+/// One agent as a processor, given `I` and giving `O`.
 #[expect(
     missing_debug_implementations,
     reason = "the agent is the app's and need not be Debug"
 )]
-pub struct AgentAction {
-    sig: Sig,
+pub struct AgentProcessor<I, O> {
     agent: Arc<dyn Agent>,
+    io: PhantomData<fn(I) -> O>,
 }
 
-impl AgentAction {
-    /// The action calling `agent`, with `sig` the one the app declares for the agent in its
-    /// signatures export.
+impl<I, O> AgentProcessor<I, O> {
+    /// The processor asking `agent`.
     #[must_use]
-    pub fn new(sig: Sig, agent: Arc<dyn Agent>) -> Self {
-        Self { sig, agent }
-    }
-}
-
-/// The first field of `shape` that `got` lacks or holds as another type: "<what> <missing>
-/// <field>", or "<what> gave <field> as <type>, it declares <type>".
-fn fit(got: &Map<String, Value>, shape: &Shape, what: &str, missing: &str) -> Result<(), String> {
-    for (field, ty) in shape {
-        match got.get(field).map(type_of) {
-            Some(t) if t == ty => {}
-            Some(t) => return Err(format!("{what} gave {field} as {t}, it declares {ty}")),
-            None => return Err(format!("{what} {missing} {field}")),
+    pub fn new(agent: Arc<dyn Agent>) -> Self {
+        Self {
+            agent,
+            io: PhantomData,
         }
     }
-    Ok(())
 }
 
-impl Action for AgentAction {
-    fn sig(&self) -> &Sig {
-        &self.sig
+impl<I, O> Processor for AgentProcessor<I, O>
+where
+    I: Serialize + DeserializeOwned + 'static,
+    O: Serialize + DeserializeOwned + 'static,
+{
+    type Input = I;
+    type Output = O;
+
+    /// Asks with `input`, and reads the answer into `O`: serde's message when it does not fit.
+    fn up(&self, input: I, _step: Uuid) -> Result<O, String> {
+        let input = serde_json::to_value(input).and_then(serde_json::from_value);
+        let answer = self.agent.ask(&input.map_err(|e| e.to_string())?)?;
+        serde_json::from_value(Value::Object(answer)).map_err(|e| e.to_string())
     }
 
-    /// Checks `input` against `sig.takes` (`agent <name> input gave <field> as <type>, it declares
-    /// <type>`, or `agent <name> input has no <field>`) and returns that error without calling
-    /// the agent; else asks, and checks the answer against `sig.gives` (`agent <name> gave no
-    /// <field>`, or `agent <name> gave <field> as <type>, it declares <type>`).
-    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        let name = format!("agent {}", self.sig.action);
-        fit(input, &self.sig.takes, &format!("{name} input"), "has no")?;
-        let answer = self.agent.ask(input)?;
-        fit(&answer, &self.sig.gives, &name, "gave no")?;
-        Ok(answer)
+    /// Asking an agent writes nothing, so there is nothing to take back.
+    fn down(&self, _input: I, _step: Uuid) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -114,10 +120,12 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use rannoch_processor::{Action, Sig};
+    use rannoch_processor::Registry;
+    use serde::{Deserialize, Serialize};
     use serde_json::{Map, Value, json};
+    use uuid::Uuid;
 
-    use super::{Agent, AgentAction};
+    use super::{Agent, AgentProcessor};
 
     /// A stub agent that counts its calls and answers `answer`.
     struct Stub(Value, AtomicUsize);
@@ -128,42 +136,45 @@ mod tests {
         }
     }
 
-    /// classify, taking text as a string and giving severity as a number, over a stub answering
-    /// `answer`; returns its run on `input` and the stub's call count.
-    fn classify(answer: &Value, input: &Value) -> (Result<Map<String, Value>, String>, usize) {
-        let sig: Sig = serde_json::from_value(json!({ "action": "classify",
-            "takes": { "text": "string" }, "gives": { "severity": "number" } }))
-        .unwrap();
+    #[derive(Serialize, Deserialize)]
+    struct Text {
+        text: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Rated {
+        severity: u8,
+    }
+
+    /// classify, given text as a string and giving severity as a number, over a stub answering
+    /// `answer`; returns its up on `payload` and the stub's call count.
+    fn classify(answer: &Value, payload: &Value) -> (Result<Value, String>, usize) {
         let stub = Arc::new(Stub(answer.clone(), AtomicUsize::new(0)));
-        let action = AgentAction::new(sig, stub.clone());
-        let input = input.as_object().cloned().unwrap_or_default();
-        (
-            action.run(&json!({}), &input),
-            stub.1.load(Ordering::SeqCst),
-        )
+        let mut registry = Registry::<u16>::default();
+        let classify = AgentProcessor::<Text, Rated>::new(stub.clone());
+        registry.register("classify", 60, classify).unwrap();
+        let ran = registry.up(60, &payload.to_string(), Uuid::nil());
+        (ran, stub.1.load(Ordering::SeqCst))
     }
 
     #[tokio::test(start_paused = true)]
-    async fn input_of_the_wrong_type_returns_the_input_error_and_does_not_call_the_agent() {
+    async fn input_of_the_wrong_type_returns_serdes_message_and_does_not_call_the_agent() {
         let (ran, calls) = classify(&json!({ "severity": 2 }), &json!({ "text": 5 }));
-        let error = "agent classify input gave text as number, it declares string";
+        let error = "invalid type: integer `5`, expected a string";
         assert_eq!(ran.unwrap_err(), error);
         assert_eq!(calls, 0);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_missing_given_field_returns_gave_no_field() {
+    async fn a_missing_given_field_returns_serdes_message() {
         let (ran, calls) = classify(&json!({}), &json!({ "text": "it crashed" }));
-        assert_eq!(ran.unwrap_err(), "agent classify gave no severity");
+        assert_eq!(ran.unwrap_err(), "missing field `severity`");
         assert_eq!(calls, 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_fitting_answer_passes_through() {
         let (ran, _) = classify(&json!({ "severity": 2 }), &json!({ "text": "it crashed" }));
-        assert_eq!(
-            ran.unwrap(),
-            json!({ "severity": 2 }).as_object().cloned().unwrap()
-        );
+        assert_eq!(ran.unwrap(), json!({ "severity": 2 }));
     }
 }

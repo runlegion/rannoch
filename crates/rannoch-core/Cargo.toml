@@ -23,6 +23,7 @@ uuid = { version = "1", features = ["v7"] }
 forgr = { version = "0.1", features = ["fake"] }
 rannoch-core = { path = ".", features = ["testing"] }
 rannoch-events = { path = "../rannoch-events" }
+rannoch-flow = { path = "../rannoch-flow" }
 rannoch-processor = { path = "../rannoch-processor" }
 rannoch-queue = { path = "../rannoch-queue" }
 rannoch-store = { path = "../rannoch-store" }

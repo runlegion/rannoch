@@ -1,21 +1,23 @@
 #![warn(missing_docs)]
-//! A flow action that queries one of the app's outside sources, through a trait the app
-//! implements; the source's result is checked against the source's declared gives.
+//! A processor that queries one of the app's outside sources, through a trait the app
+//! implements; the source's answer is read into the processor's output struct.
 //!
-//! The app implements [`Source`] for each source it reaches, and wraps it in a [`Retrieve`]
-//! with the [`Sig`] it declares for the source in its signatures export. It hands the action to
-//! `Processor::new` with its other actions, and a step calls it by the `Sig`'s `action`, as in
-//! `{"do": "lookup"}`. `Retrieve` does not check the input against the `Sig`'s takes; `check`
-//! does that when the app builds.
+//! The app implements [`Source`] for each source it reaches, and wraps it in a [`Retrieve`] with
+//! the input struct the source is given and the output struct it gives. It registers that as it
+//! does any processor, under a name and a number. The input goes to the source as a JSON object,
+//! and the answer is read into the output with serde: an answer that does not fit fails the step
+//! with serde's message.
 //!
 //! # Example
 //!
 //! ```
 //! use std::sync::Arc;
 //!
-//! use rannoch_processor::{Action, Sig};
+//! use rannoch_processor::Registry;
 //! use rannoch_processor_retrieve::{Retrieve, Source};
+//! use serde::{Deserialize, Serialize};
 //! use serde_json::{Map, Value, json};
+//! use uuid::Uuid;
 //!
 //! /// The app's source; this one makes each user's email from their name.
 //! struct Directory;
@@ -27,76 +29,88 @@
 //!     }
 //! }
 //!
-//! let sig: Sig = serde_json::from_value(json!({ "action": "lookup",
-//!     "takes": { "user": "string" }, "gives": { "email": "string" } }))?;
-//! let lookup = Retrieve::new(sig, Arc::new(Directory));
+//! #[derive(Serialize, Deserialize)]
+//! struct User {
+//!     user: String,
+//! }
 //!
-//! let input = Map::from_iter([("user".to_owned(), json!("sam"))]);
-//! assert_eq!(lookup.run(&json!({}), &input)?["email"], json!("sam@example.com"));
+//! #[derive(Serialize, Deserialize)]
+//! struct Email {
+//!     email: String,
+//! }
+//!
+//! let mut registry = Registry::<u16>::default();
+//! registry.register("lookup", 10, Retrieve::<User, Email>::new(Arc::new(Directory)))?;
+//!
+//! let found = registry.up(10, r#"{"user": "sam"}"#, Uuid::nil());
+//! assert_eq!(found, Ok(json!({ "email": "sam@example.com" })));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rannoch_processor::{Sig, type_of};
+use rannoch_processor::Processor;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 /// What the app implements to reach its outside sources; rannoch reaches none on its own.
 pub trait Source: Send + Sync {
-    /// Gets from the source for `input`, the step's input; the result is checked against the
-    /// source's gives.
+    /// Gets from the source for `input`, the step's input; the answer is read into the step's
+    /// output.
     /// # Errors
     /// The failure to get, which fails the step.
     fn get(&self, input: &Map<String, Value>) -> Result<Map<String, Value>, String>;
 }
 
-/// One source as a flow action: a step names it by its Sig's action.
+/// One source as a processor, given `I` and giving `O`.
 #[expect(
     missing_debug_implementations,
     reason = "the issue's shape; a Source is not Debug"
 )]
-pub struct Retrieve {
-    sig: Sig,
+pub struct Retrieve<I, O> {
     source: Arc<dyn Source>,
+    io: PhantomData<fn(I) -> O>,
 }
 
-impl Retrieve {
-    /// The action querying `source`, with `sig` the one the app declares for the source in its
-    /// signatures export.
+impl<I, O> Retrieve<I, O> {
+    /// The processor querying `source`.
     #[must_use]
-    pub fn new(sig: Sig, source: Arc<dyn Source>) -> Self {
-        Self { sig, source }
+    pub fn new(source: Arc<dyn Source>) -> Self {
+        Self {
+            source,
+            io: PhantomData,
+        }
     }
 }
 
-impl rannoch_processor::Action for Retrieve {
-    fn sig(&self) -> &Sig {
-        &self.sig
+impl<I, O> Processor for Retrieve<I, O>
+where
+    I: Serialize + DeserializeOwned + 'static,
+    O: Serialize + DeserializeOwned + 'static,
+{
+    type Input = I;
+    type Output = O;
+
+    /// Gets for `input`, and reads the answer into `O`: serde's message when it does not fit.
+    fn up(&self, input: I, _step: Uuid) -> Result<O, String> {
+        let input = serde_json::to_value(input).and_then(serde_json::from_value);
+        let answer = self.source.get(&input.map_err(|e| e.to_string())?)?;
+        serde_json::from_value(Value::Object(answer)).map_err(|e| e.to_string())
     }
 
-    /// Gets, and checks the result against `sig.gives`: `<field> as <type>` for a field of the
-    /// wrong type, `no <field>` for a missing one.
-    fn run(
-        &self,
-        _options: &Value,
-        input: &Map<String, Value>,
-    ) -> Result<Map<String, Value>, String> {
-        let out = self.source.get(input)?;
-        for (field, ty) in &self.sig.gives {
-            match out.get(field).map(type_of) {
-                Some(t) if t == ty => {}
-                Some(t) => return Err(format!("{field} as {t}")),
-                None => return Err(format!("no {field}")),
-            }
-        }
-        Ok(out)
+    /// Getting from a source writes nothing, so there is nothing to take back.
+    fn down(&self, _input: I, _step: Uuid) -> Result<(), String> {
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rannoch_processor::Action;
+    use serde::Deserialize;
     use serde_json::json;
 
     struct Stub(Value);
@@ -106,26 +120,30 @@ mod tests {
         }
     }
 
-    fn retrieve(gave: Value) -> Retrieve {
-        let gives = [("email".to_owned(), "string".to_owned())].into();
-        let sig = Sig {
-            action: "lookup".into(),
-            gives,
-            ..Sig::default()
-        };
-        Retrieve::new(sig, Arc::new(Stub(gave)))
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Nothing {}
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Email {
+        email: String,
+    }
+
+    fn retrieve(gave: Value) -> Retrieve<Nothing, Email> {
+        Retrieve::new(Arc::new(Stub(gave)))
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_field_of_the_wrong_type_fails_naming_it() {
-        let got = retrieve(json!({ "email": 7 })).run(&json!({}), &Map::new());
-        assert_eq!(got, Err("email as number".to_owned()));
+    async fn an_answer_of_the_wrong_type_fails_with_serdes_message() {
+        let got = retrieve(json!({ "email": 7 })).up(Nothing {}, Uuid::nil());
+        let said = "invalid type: integer `7`, expected a string";
+        assert_eq!(got, Err(said.to_owned()));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_fitting_result_passes_through() {
+    async fn a_fitting_answer_is_read_into_the_output() {
         let gave = json!({ "email": "a@b.c", "name": "a" });
-        let got = retrieve(gave.clone()).run(&json!({}), &Map::new());
-        assert_eq!(got.map(Value::Object), Ok(gave));
+        let got = retrieve(gave).up(Nothing {}, Uuid::nil());
+        let email = "a@b.c".to_owned();
+        assert_eq!(got, Ok(Email { email }));
     }
 }
