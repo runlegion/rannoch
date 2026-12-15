@@ -404,20 +404,23 @@ impl Hoods {
         }
     }
 
-    /// The walk from `node` by `options`, the `walk` options the crate docs give, with no `at`,
-    /// which is refused: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`. A warm hood answers it,
-    /// and the store is not read, when it is the walk's own or the walk is from a node inside it;
-    /// else the one store, `rannoch_store::Store::connection`, is read, and the walk is kept as a
-    /// hood of its own. Hoods unused for the decay time are not read, and are released.
+    /// The walk from `node` by `options`, the `walk` options the crate docs give:
+    /// `{"nodes": [{"id", "hops"}, ..], "cut": bool}`. With `at`, a whole number of ms, in its
+    /// options, the walk is as of `at`; with none, it reads the store as it is now. A warm hood
+    /// answers it, and the store is not read, when it is the walk's own or the walk is from a
+    /// node inside it; else the one store, `rannoch_store::Store::connection`, is read, and the
+    /// walk is kept as a hood of its own. Hoods unused for the decay time are not read, and are
+    /// released.
     ///
     /// # Errors
     ///
-    /// An option that does not parse, an `at`, or the store's reason.
+    /// An option that does not parse, an `at` that is not a whole number, or the store's reason.
     pub fn walk_from(&self, options: &Value, node: &str) -> Result<Value, String> {
-        if options.get("at").is_some() {
-            return Err("at is not taken: walk_from reads the store as it is now".to_owned());
-        }
-        self.walk(options, node, None, store)
+        let at = match options.get("at") {
+            None => None,
+            Some(at) => Some(at.as_i64().ok_or("at is not a whole number")?),
+        };
+        self.walk(options, node, at, store)
     }
 
     /// Folds into the hoods each node an up or a down wrote to or took a row back from, as the
@@ -1555,6 +1558,37 @@ mod tests {
             data: (),
             run_at: None,
             status,
+        }
+    }
+
+    /// #284: `walk_from` walks as of the `at` its options give: a link after it ended, as of
+    /// before it ended, is followed, and the same walk with no `at` does not follow it. An `at`
+    /// that is not a whole number is refused with the reason.
+    #[tokio::test(start_paused = true)]
+    async fn walk_from_walks_as_of_the_at_its_options_give() {
+        let _one = ONE.lock().await;
+        let db = Db::new();
+        let _store = the_store(&db);
+        run(
+            &db,
+            "CREATE TABLE ties (src TEXT, dst TEXT, weight INTEGER, at_ms INTEGER);
+            INSERT INTO ties VALUES ('a', 'b', 1, 100), ('a', 'b', -1, 200)",
+        );
+        let now = json!({ "via": { "ties": { "from": "src", "to": "dst", "time": "at_ms",
+            "weight": "weight" } }, "hops": 1, "cap": 10 });
+        let at = |at: Value| {
+            let mut options = now.clone();
+            options["at"] = at;
+            options
+        };
+        let hoods = Hoods::default();
+        let walked = |options: &Value| hoods.walk_from(options, "a");
+        assert_eq!(ids(&walked(&at(json!(150))).unwrap()), ["b"]);
+        assert_eq!(ids(&walked(&at(json!(250))).unwrap()), [] as [&str; 0]);
+        assert_eq!(ids(&walked(&now).unwrap()), [] as [&str; 0]);
+        for not in [json!(1.5), json!("150")] {
+            let refused = walked(&at(not));
+            assert_eq!(refused, Err("at is not a whole number".to_owned()));
         }
     }
 

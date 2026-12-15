@@ -53,7 +53,7 @@ A read is not an event. An app asks a query and waits for the answer: a query pr
 | `rannoch-processor-retrieve` | A stock processor that queries one of the app's outside sources through `Source`. |
 | `rannoch-events-trim` | `Trimmed`, which wraps the app's append and, after it commits a batch, deletes the event of each 2 whose lane has `events_trim = true`, with its status rows. |
 | `rannoch-events-log` | `Log` wraps the app's append with the log file's path from its settings, and after the append commits a batch, writes each of its events to that file as one JSON line, save those of a lane with `events_log = false`. |
-| `rannoch-graph` | Walks over the app's own ontology tables, through warm hoods: `Hoods::walk_from` walks from a node over the tables and columns the app names, and keeps what it reached in memory as a hood. The app's hoods are its registry's. It has no tables. |
+| `rannoch-graph` | Walks and reads over the app's own ontology tables, as functions the app's processor or ontology crate calls. `Hoods::walk_from(options, node)` walks from a node over the tables and columns the app names, as of an `at` when its options give one, through warm hoods: it keeps what it reached in memory as a hood. The app's hoods are its registry's. On a connection the app opened with `Store::connection`, `as_of(conn, table, key, time, node, at)` reads a row as of a time, by valid or by recorded time; `edges(conn, table, from, time, node, at)` reads a node's rows as of a time; `why(conn, table, key, event, node)` gives the event that wrote a row and its source chain; and `score(conn, scorer, options, node)` scores the nodes near a node by each `Scorer`: Katz, page rank, shared neighbours and learned weight. It has no tables. |
 
 ## The settings file
 

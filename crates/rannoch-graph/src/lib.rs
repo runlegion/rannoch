@@ -1,28 +1,28 @@
 #![warn(missing_docs)]
 //! Graph utils over the app's own ontology tables. rannoch-graph has no tables and defines no
 //! shape: an app's shape is its ontology crate's tables, and every table and column a util reads
-//! is one the app names in a step's options. The utils are why, capped walks, as-of reads,
-//! warm hoods and the scoring tools.
+//! is one the app names in its arguments. The utils are why, capped walks, as-of reads, warm
+//! hoods and the scoring tools.
 //!
-//! Each util was a step a flow called, through the action layer rannoch-processor no longer has
-//! (FR-RANNOCH-145): the utils below have no entry point now but `walk`, which the app reaches
-//! through [`Hoods::walk_from`]. Each reads the one store through rannoch-store's
-//! `Store::connection`, which is only storage.
+//! Each util is a function an app's processor or ontology crate calls. [`as_of`], [`edges`],
+//! [`why`] and [`score`] read on a connection the app opened, as a processor opens one to the one
+//! store with rannoch-store's `Store::connection`, which is only storage. A walk is
+//! [`Hoods::walk_from`], which reads the one store itself, through the hoods.
 //!
-//! # The steps
+//! # The utils
 //!
 //! Each takes `node`, a string: the key of the row it starts from.
 //!
-//! | Step | Options | What it gives |
+//! | Util | Arguments | What it gives |
 //! |---|---|---|
-//! | `as_of` | `{"table": T, "key": K, "time": W}`; it also takes `at`, a number | `row`: the row of T whose K is `node` with the greatest W at or before `at`, as an object of its columns, or null when it has none. A W holding text is recorded time, the writing event's v7 id, read at or before the greatest v7 id of `at`; a W holding a number is valid time, in ms |
-//! | `why` | `{"table": T, "key": K, "event": E}` | `why`: the greatest E among T's rows whose K is `node`, then that event's source chain through `_events`: its source, that event's source, and so on; empty when there is none in `_events` |
-//! | `walk` | `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m}`, `time` and `weight` optional; it also reads `at`, a number, when the event holds one | `walk`: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, each node reached from `node` over each T's rows from F to D, a link followed while T names no `weight` or its rows' X do not sum to zero, the root left out, once with its fewest hops: nearest first, then by id, at most m of them, and whether the cap cut the walk |
-//! | `edges` | `{"table": T, "from": F, "time": W}`; it also takes `at`, a number | `edges`: `{"rows": [..]}`, the rows of T whose F is `node` and whose W is at or before `at`, read as `as_of` reads it, oldest first, each an object of its columns |
-//! | `katz` | `{"via": {T: {"from": F, "to": D, "weight": X}, ..}, "hops": n, "beta": b, "cap": m}` | `scores`: each node's Katz score from `node`, the sum over walks of 1 to n rows of b to the walk's length |
-//! | `pagerank` | `{"via": .., "hops": n, "restart": a, "cap": m}` | `scores`: each node's personalized page rank from `node`, a random walk that restarts at `node` with chance a, run n hops |
-//! | `shared` | `{"via": .., "rare": r, "cap": m}` | `scores`: each node's shared neighbours with `node`; with r true, each counts 1 over the log of its degree (Adamic-Adar) |
-//! | `learned` | `{"via": .., "cap": m}` | `scores`: each node's learned weight from `node`, the sum of X over the rows between them |
+//! | [`as_of`] | `(conn, T, K, W, node, at)`: a table T, its key column K, its time column W, and `at`, a number | the row of T whose K is `node` with the greatest W at or before `at`, as an object of its columns, or null when it has none. A W holding text is recorded time, the writing event's v7 id, read at or before the greatest v7 id of `at`; a W holding a number is valid time, in ms |
+//! | [`why`] | `(conn, T, K, E, node)`: a table T, its key column K and its event column E | the greatest E among T's rows whose K is `node`, then that event's source chain through `_events`: its source, that event's source, and so on; empty when there is none in `_events` |
+//! | [`Hoods::walk_from`] | `(options, node)`: `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m, "at": t}`, `time`, `weight` and `at` optional, `at` a whole number of ms | `{"nodes": [{"id", "hops"}, ..], "cut": bool}`, each node reached from `node` over each T's rows from F to D, a link followed while T names no `weight` or its rows' X do not sum to zero, the root left out, once with its fewest hops: nearest first, then by id, at most m of them, and whether the cap cut the walk |
+//! | [`edges`] | `(conn, T, F, W, node, at)`: a table T, its from column F, its time column W, and `at`, a number | the rows of T whose F is `node` and whose W is at or before `at`, read as `as_of` reads it, oldest first, each an object of its columns |
+//! | [`score`] with [`Scorer::Katz`] | `(conn, scorer, options, node)`: `{"via": {T: {"from": F, "to": D, "weight": X}, ..}, "hops": n, "beta": b, "cap": m}` | each node's Katz score from `node`, the sum over walks of 1 to n rows of b to the walk's length |
+//! | [`score`] with [`Scorer::PageRank`] | options `{"via": .., "hops": n, "restart": a, "cap": m}` | each node's personalized page rank from `node`, a random walk that restarts at `node` with chance a, run n hops |
+//! | [`score`] with [`Scorer::Shared`] | options `{"via": .., "rare": r, "cap": m}` | each node's shared neighbours with `node`; with r true, each counts 1 over the log of its degree (Adamic-Adar) |
+//! | [`score`] with [`Scorer::Learned`] | options `{"via": .., "cap": m}` | each node's learned weight from `node`, the sum of X over the rows between them |
 //!
 //! A walk goes at most n hops. To follow a table the other way, swap its `from` and `to`. A walk
 //! with `at` is as of `at`: it follows only the rows of a via table that names `time` whose W is
@@ -40,19 +40,18 @@
 //! every row. A NULL weight counts as 0, in a walk and in the scoring tools, so a link whose
 //! rows are all NULL is not followed. Weights cancel exactly only when they are whole numbers:
 //! an app that may end a link writes whole-number weights, as 1 and then -1, never 0.1 and 0.2
-//! and then -0.3, which sum to 2.8e-17. The `edges` step gives rows, not links, and is
-//! unchanged.
+//! and then -0.3, which sum to 2.8e-17. [`edges`] gives rows, not links, and is unchanged.
 //!
 //! The scoring tools read graph structure alone: no vectors, and no score from outside the
 //! graph. Each reads each via table both ways, from F to D and from D to F, and counts a row by
 //! its X, or by 1 when the table names no `weight`, and by 0 when X is NULL; page rank passes
 //! nothing on from a node whose rows' X sum to zero; the app writes the learned weights into its
-//! own table. Each gives `scores`: `{"nodes": [{"id", "score"}, ..], "cut": bool}`, the nodes it
-//! scores, `node` left out, highest first, then by id, at most m of them, and whether the cap
-//! cut them.
+//! own table. Each gives `{"nodes": [{"id", "score"}, ..], "cut": bool}`, the nodes it scores,
+//! `node` left out, highest first, then by id, at most m of them, and whether the cap cut them.
 //!
-//! A step fails with its name and the reason, as `walk: no such table: nope`, when an option
-//! or what it takes does not parse, or the store cannot answer.
+//! A util fails with the reason when an option does not parse, as `cap is not a whole number`,
+//! or the store cannot answer. The store's reason is SQLite's own, and names a table or column
+//! the store lacks, as `no such column: t.wieght`.
 //!
 //! # Warm hoods
 //!
@@ -100,13 +99,10 @@
 
 mod hoods;
 mod queries;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the scoring actions, are gone (#270)")
-)]
 mod score;
 
 pub use hoods::{Hoods, Warm};
+pub use score::{Scorer, score};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Result, params};
@@ -135,11 +131,11 @@ fn bound(at: i64) -> String {
 /// The row of `table` whose `key` is `node` with the greatest `time` at or before `at`, as an
 /// object of its columns; null when it has none. A text `time` is a v7 id, bound by the
 /// greatest v7 id of `at`; any other is `at` itself.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
-fn as_of(
+///
+/// # Errors
+///
+/// The store's reason, as a table or column the store lacks.
+pub fn as_of(
     conn: &Connection,
     table: &str,
     key: &str,
@@ -159,11 +155,11 @@ fn as_of(
 /// The rows of `table` whose `from` is `node` and whose `time` is at or before `at`, oldest
 /// first, each as an object of its columns. A text `time` is a v7 id, bound by the greatest v7
 /// id of `at`; any other is `at` itself.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
-fn edges(
+///
+/// # Errors
+///
+/// The store's reason, as a table or column the store lacks.
+pub fn edges(
     conn: &Connection,
     table: &str,
     from: &str,
@@ -184,10 +180,6 @@ fn edges(
 }
 
 /// A row as an object of its `columns`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 fn object(columns: &[String], r: &rusqlite::Row<'_>) -> Result<Value> {
     let mut row = Map::new();
     for (i, column) in columns.iter().enumerate() {
@@ -204,12 +196,19 @@ fn object(columns: &[String], r: &rusqlite::Row<'_>) -> Result<Value> {
 }
 
 /// The greatest `event` among `table`'s rows whose `key` is `node`, then its source chain
-/// through `_events`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
-fn why(conn: &Connection, table: &str, key: &str, event: &str, node: &str) -> Result<Vec<String>> {
+/// through `_events`: its source, that event's source, and so on; empty when there is none in
+/// `_events`.
+///
+/// # Errors
+///
+/// The store's reason, as a table or column the store lacks.
+pub fn why(
+    conn: &Connection,
+    table: &str,
+    key: &str,
+    event: &str,
+    node: &str,
+) -> Result<Vec<String>> {
     let (table, key, event) = (quote(table), quote(key), quote(event));
     let sql = queries::why(&table, &key, &event);
     let mut st = conn.prepare_cached(&sql)?;
