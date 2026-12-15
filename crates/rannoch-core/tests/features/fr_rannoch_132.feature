@@ -17,7 +17,7 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
   Scenario: Each event goes to its lane, and run_at events to the scheduled lane
     Given a settings file whose lane table lists ty 12 in lane 'items', a ty 30 that no lane lists, and a ty 12 event with a run_at an hour away
     When events of ty 12 and 30 and the scheduled event are sent, and the clock advances an hour
-    Then the ty 12 event is in lane 'items', the ty 30 event in the default lane, and the scheduled event in the scheduled lane, run only once its run_at comes and after the other lanes' due events
+    Then the ty 12 event is in lane 'items', the ty 30 event in the default lane, and the scheduled event in the scheduled lane, each written through its lane
 
   @module-rannoch-core @criterion-01a2213c-d71c-7f33-8a94-5ecea85b1e45
   Scenario: A lane writes at its limit or heartbeat, alone

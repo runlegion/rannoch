@@ -3,9 +3,10 @@ Feature: Events move through lanes: the inbox stamps, the broker makes each lane
 
   @module-rannoch-core @criterion-01a2214e-8662-7f93-aff9-aac41f1f2677
   Scenario: A private lane keeps nothing in the log and trims behind itself
-    Given a lane 'private' with the events log off and trim on, and a lane 'open' with the log on
-    When events run in both lanes
-    Then only 'open' events are in the log file, and 'private' events are gone from _events once their rows are durable
+    Given a lane 'private' with trim on, and a lane 'open' with no trim setting
+    When events run in both lanes: each its 0, then its 1, then its 2 with a row in notes
+    Then nothing is gone before its 2
+    And 'private' events are gone from _events once their rows are durable, and 'open' events, trim off, are all kept
 
   # Hand-written for #232.
 
