@@ -113,8 +113,7 @@ pub struct LaneSettings {
     pub name: String,
     /// The `ty` values whose events go to the lane.
     pub tys: Vec<u16>,
-    /// The size of the lane's heap, in bytes, at which its batch is written, and the most the
-    /// lane's dispatcher holds of the events it has read: 8 MB by default.
+    /// The size of the lane's heap, in bytes, at which its batch is written: 8 MB by default.
     pub memory_limit_bytes: usize,
     /// How long the lane waits after a batch before it writes the next: 20 ms by default.
     pub heartbeat_ms: u64,

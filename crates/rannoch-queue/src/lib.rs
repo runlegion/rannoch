@@ -1,52 +1,47 @@
 #![warn(missing_docs)]
-//! The queue: one cursor and one dispatcher for each lane. Each lane's dispatcher reads the
-//! lane's events at status 0 from `_events` after the last id it read, sends a status 1 for
-//! each, and hands each to its processor with the lane's workers. Processors send their own
-//! results; the queue sends only the 1s, a retry when a run fails while its chain has attempts
-//! left, and a -1 for each failure it meets about an event, whose data names the reason, such as "no processor"
-//! for an event whose `ty` has no flow.
+//! The queue: one loop for each lane. A lane has a cursor, the id of the last event it read.
+//! When it has a worker free, it reads its next event at status 0 after the cursor, sends that
+//! event's 1 and runs it through its processor; it holds no event it is not running. With nothing
+//! to read it sleeps until the append signals. Processors send their own results; the queue sends
+//! only the 1s, a retry when a run fails while its chain has attempts left, and a -1 for each
+//! failure it meets about an event, whose data names the reason, such as "no processor" for an
+//! event whose `ty` has no flow.
 //!
 //! # Lanes and their cursors
 //!
 //! The lanes are rannoch-core's, from the settings file's `[lane.<name>]` sections: the default
 //! lane, the scheduled lane and one for each other section. A lane reads the events the broker
 //! puts in it: an event with a `run_at` is the scheduled lane's, any other is the lane its `ty`
-//! is listed in, or the default lane's when no lane lists it. Each lane's cursor is the id of
-//! the last event it read; ids are `UUIDv7`, so the cursor is a time. It starts before the first
-//! event, and passes over each event a status event already has as its source, as one taken
-//! before the queue started.
+//! is listed in, or the default lane's when no lane lists it. A lane reads each of its `ty`s as
+//! one range of `_events` after its cursor, the ranges merged by id; the default lane's `ty`s are
+//! those that no lane lists. Ids are `UUIDv7`, so the cursor is a time.
+//!
+//! The record says what is left to do: an event is left to do while it has no 2 and no -1. A
+//! lane keeps its cursor in memory and starts at the nil id, so its first read passes its
+//! finished events and takes the first that is not; an event a stop left with a 1 and no result
+//! is read again in its turn, and gets a second 1.
 //!
 //! The queue runs as a task on the tokio runtime [`Queue::start`] is called in, or on one it
-//! starts when called outside a runtime, with each lane's dispatcher a task of its own, so a lane
-//! that is slow or holds a large event does not hold up another lane. Each dispatcher reads when
-//! it starts and on each signal the append sends once a batch has committed; it does not poll. It
-//! holds at most its lane's `memory_limit_bytes` of the events it has read and not finished,
-//! counting each as the event and its data, and reads more as its runs finish; an event larger
-//! than the limit is read alone. It runs `workers` of its events at once, 1 by default, a serial
-//! lane, each on a blocking thread.
+//! starts when called outside a runtime, with each lane's loop a task of its own and each run a
+//! blocking thread of its own, so lanes do not wait on each other's runs. The lanes share the
+//! queue's one connection to the store, and each holds it only for a read, or to write the one -1
+//! below that `Sender::send` cannot take; no run holds it. A lane runs `workers`
+//! of its events at once, 1 by default: with one, each event runs to its result before the next
+//! is read, in id order; with more, runs start in id order and may finish in any.
 //!
-//! Each lane sends an event's 1, with the data `"taken"`, when it reads the event to be
-//! processed: as it starts the event's run, so an event it holds and has not started has no 1.
-//! Every lane but the scheduled lane runs its events in id order. The scheduled lane runs an
-//! event once its `run_at` comes, at the lowest priority: only while no other lane holds an event
-//! it has read and not started. For each event the dispatcher asks [`Flows::flow`] for its flow; an event
-//! whose `ty` has no flow gets a -1 with the data `"no processor"` and no retry. When rannoch
-//! refuses the 1, the event stays at 0 and is not run. Every status the queue sends goes through
-//! the app's [`rannoch_core::Sender`], so it is written with its lane's next batch, like any
-//! other event, save one: the -1 for an event whose `ty` is not the app's `T`, which
-//! `Sender::send` cannot take, the queue writes to `_events` itself.
+//! The scheduled lane is the same loop for events with a `run_at`: it reads them in id order
+//! after its cursor, whatever their `ty`, and each `ty` its settings list as any lane does, and
+//! keeps each one's id and `run_at` in memory until it is due by [`rannoch_core::clock`], an
+//! event with no `run_at` at once. It runs the due ones earliest `run_at` first, ties by id, and
+//! reads the clock once for each pass of its loop.
 //!
-//! # The report
-//!
-//! The report is a read event: an event whose `ty` is [`Settings::report`]. The lane its `ty`
-//! puts it in answers it as it reads it, from the lanes' own state and reading no table: its 1,
-//! then its 2, whose data is the report as JSON text. The report gives each lane, in the order
-//! the lanes start, as `{"lane", "cursor", "counts": {"waiting", "running", "finished"}}`: its
-//! cursor, and how many events it holds waiting, how many it runs and how many runs it has finished since the queue started.
-//! Then the events in flight, those the lanes have read and not finished, as a tree: each event
-//! whose source is not in flight at the top, in id order, and under each the events in flight
-//! whose source it is, each as `{"id", "ty", "lane", "status", "run_ms", "events"}`, its status
-//! `"waiting"` or `"running"` and `run_ms` how long it has run, 0 while it waits.
+//! A lane sends an event's 1, with the data `"taken"`, as it starts the event's run. For each
+//! event it asks [`Flows::flow`] for its flow; an event whose `ty` has no flow gets a -1 with the
+//! data `"no processor"` and no retry. When rannoch refuses a 1, rannoch is shut down: the event
+//! is not run and the lane stops. Every status the queue sends goes through the app's
+//! [`rannoch_core::Sender`], so it is written with its lane's next batch, like any other event,
+//! save one: the -1 for an event whose `ty` is not the app's `T`, which `Sender::send` cannot
+//! take, the queue writes to `_events` itself.
 //!
 //! # Retries
 //!
@@ -73,7 +68,8 @@
 //! A row rannoch never writes is passed over with a log line at `error`, and no -1: one whose id,
 //! source or `run_at` does not parse, a 1 whose id is not a `UUIDv7`, and a retry whose source is
 //! not in `_events`. A read that fails in the store is logged at `error` and read again after
-//! [`Settings::first_wait`], never binned: a lane's events and an event's chain.
+//! [`Settings::first_wait`], never binned, and the lane's cursor does not move: a lane's events
+//! and an event's chain.
 //!
 //! # Settings
 //!
@@ -81,20 +77,20 @@
 //! rannoch-settings. Each of its keys is optional: `attempts` and `first_wait_ms` replace the
 //! [`Settings`] passed in. A key absent, or no section, leaves the value
 //! passed in; a section that does not read as these keys is taken as none. Each lane's
-//! `memory_limit_bytes` and `workers` come from its `[lane.<name>]` section, through
-//! rannoch-core.
+//! `workers` comes from its `[lane.<name>]` section, through rannoch-core.
 //!
 //! # Stopping
 //!
-//! The queue stops when every sender on its signal channel has dropped: each dispatcher reads
-//! nothing more, the scheduled lane starts nothing more, and every other lane starts the events
-//! it holds, whose 1s rannoch then refuses, so they stay at 0. The sender in the append
+//! The queue stops when every sender on its signal channel has dropped: each lane finishes the
+//! events it is running, reads nothing more and returns. The sender in the append
 //! drops when rannoch shuts down, so a signal sender the app keeps, or an `Arc` of the append it
 //! holds, keeps the queue running and [`Queue::join`] waiting. After
 //! [`rannoch_core::Rannoch::shutdown`], every send fails with `Closed`, the queue's and the
-//! processors' alike, and the queue logs each of its own; a result sent then is not written. So
-//! the app shuts rannoch down once the results it waits for are written, then joins the queue.
-//! [`Queue::join`] returns `Error::Queue` when the queue's task or a lane's dispatcher panicked;
+//! processors' alike, and the queue logs each of its own; a result sent then is refused, so a
+//! run still going then leaves its event with a 1 and no result, to run again at the next start.
+//! Shutdown does not wait for the queue's runs: an app that wants its runs to finish closes the
+//! queue's signal itself, joins the queue, then shuts rannoch down.
+//! [`Queue::join`] returns `Error::Queue` when the queue's task or a lane's loop panicked;
 //! the runs that lane started may then still be going. Join blocks, so async code calls it through
 //! `tokio::task::spawn_blocking`, as it does [`rannoch_core::Rannoch::shutdown`].
 //!
@@ -124,7 +120,6 @@
 //! #[derive(Debug, Clone, Copy, PartialEq)]
 //! enum Ty {
 //!     Page = 1,
-//!     Report = 2,
 //! }
 //!
 //! impl From<Ty> for u16 {
@@ -138,7 +133,6 @@
 //!     fn try_from(n: u16) -> Result<Self, u16> {
 //!         match n {
 //!             1 => Ok(Ty::Page),
-//!             2 => Ok(Ty::Report),
 //!             other => Err(other),
 //!         }
 //!     }
@@ -210,11 +204,8 @@
 //!         ..Config::default()
 //!     })?;
 //!
-//!     // 7. The queue, answering the app's report events.
-//!     let settings = Settings {
-//!         report: Some(u16::from(Ty::Report)),
-//!         ..Settings::new(Duration::from_millis(100))
-//!     };
+//!     // 7. The queue.
+//!     let settings = Settings::new(Duration::from_millis(100));
 //!     let queue = Queue::start(for_queue, wake, rannoch.sender(), flows, settings);
 //!
 //!     // A producer sends a page.
@@ -226,24 +217,13 @@
 //!         run_at: None,
 //!         status: Status::Added,
 //!     };
-//!     rannoch.sender().send(page.clone())?;
+//!     rannoch.sender().send(page)?;
 //!
-//!     // The app sends report events until the report's answer, the 2 about the last one, says
-//!     // the default lane has finished the page's run. The append writes the answer's JSON text
-//!     // as a JSON string.
-//!     let report = Event { ty: Ty::Report, data: String::new(), ..page };
-//!     let answers = "SELECT data FROM _events WHERE ty = 2 AND status = 2 ORDER BY id DESC";
+//!     // The app reads the record until the page's 2 is in `_events`.
+//!     let twos = "SELECT count(*) FROM _events WHERE ty = 1 AND status = 2";
 //!     let start = elapsed();
-//!     loop {
-//!         rannoch.sender().send(report.clone())?;
+//!     while reads.query_row(twos, [], |r| r.get::<_, i64>(0))? == 0 {
 //!         tokio::time::sleep(Duration::from_millis(50)).await;
-//!         let mut select = reads.prepare(answers)?;
-//!         if let Some(text) = select.query_map([], |r| r.get::<_, String>(0))?.next() {
-//!             let answer: serde_json::Value = serde_json::from_str(&serde_json::from_str::<String>(&text?)?)?;
-//!             if answer["lanes"][0]["counts"]["finished"] == 1 {
-//!                 break;
-//!             }
-//!         }
 //!         if start.elapsed() > Duration::from_secs(10) {
 //!             return Err("the page was not processed".into());
 //!         }
@@ -262,7 +242,6 @@
 
 mod lane;
 mod queries;
-mod report;
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -273,7 +252,6 @@ use rusqlite::{Connection, Params, params};
 use serde::Deserialize;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -294,8 +272,6 @@ pub struct Settings {
     pub attempts: u32,
     /// The backoff's first wait; each later wait doubles it.
     pub first_wait: Duration,
-    /// The `ty` of the app's report events, which the queue answers itself; none by default.
-    pub report: Option<u16>,
 }
 
 impl Settings {
@@ -305,7 +281,6 @@ impl Settings {
         Self {
             attempts: 10,
             first_wait,
-            report: None,
         }
     }
 }
@@ -325,7 +300,6 @@ impl Section {
         Settings {
             attempts: self.attempts.unwrap_or(settings.attempts),
             first_wait: ms(self.first_wait_ms, settings.first_wait),
-            report: settings.report,
         }
     }
 }
@@ -352,7 +326,7 @@ pub trait Flows<T, D>: Send + Sync {
 /// crate's signal closes.
 #[derive(Debug)]
 pub struct Queue {
-    /// Whether every lane's dispatcher returned without panicking.
+    /// Whether every lane's loop returned without panicking.
     task: JoinHandle<bool>,
     handle: Handle,
     /// The runtime start started when it was called outside one, kept until the queue is joined.
@@ -406,7 +380,7 @@ impl Queue {
     ///
     /// # Errors
     ///
-    /// `Error::Queue` when the queue's task or a lane's dispatcher panicked, as a panic in the
+    /// `Error::Queue` when the queue's task or a lane's loop panicked, as a panic in the
     /// app's [`Flows::flow`] makes it. It then has not waited for the runs that lane started,
     /// which may still be going.
     ///
@@ -424,8 +398,8 @@ impl Queue {
     }
 }
 
-/// The queue's task: one dispatcher for each lane the settings give, each woken by every signal.
-/// Once the signal closes, it closes each dispatcher's wake and waits for them; whether none
+/// The queue's task: one loop for each lane the settings give, each woken by every signal.
+/// Once the signal closes, it closes each loop's wake and waits for them; whether none
 /// panicked.
 async fn run<T, D>(
     conn: Connection,
@@ -443,16 +417,12 @@ where
         sender,
         flows,
         settings,
-        waiting: Arc::new(watch::channel(0).0),
-        board: Arc::default(),
     };
     let (mut wakes, mut dispatchers) = (Vec::new(), Vec::new());
     for lane in lane::lanes(rannoch_core::lane_settings()) {
         let (wake, woken) = mpsc::unbounded_channel();
         wakes.push(wake);
-        let place = ctx.board.lane(&lane.name, &Uuid::nil().to_string());
-        let dispatch = lane::dispatch(lane, place, ctx.clone(), woken);
-        dispatchers.push(tokio::spawn(dispatch));
+        dispatchers.push(tokio::spawn(lane::dispatch(lane, ctx.clone(), woken)));
     }
     drop(ctx);
     while signal.recv().await.is_some() {

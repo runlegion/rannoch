@@ -1,27 +1,36 @@
 //! This crate's SQL, checked by forgr against the app's schema.json.
 
-/// The events at status 0 of `ty`, with no `run_at`, after the cursor `?1`, in id order, that no
-/// status event has as its source: one `ty` of a lane other than the scheduled lane. Each row
-/// ends with its data's size in bytes. The `ty` is in the text as an integer, so SQLite does not
-/// prepare the statement again on each bind; a `u16` cannot put anything else in the text, and
-/// each `ty` has its own cached statement.
+/// The events at status 0 of `ty`, with no `run_at`, after the cursor `?1`, in id order, that
+/// have no 2 and no -1: one `ty` of a lane's read. An event with a 1 and no result is among them,
+/// so a lane that starts at the nil id reads it again in its turn. The `ty` is in the text as an
+/// integer, so SQLite does not prepare the statement again on each bind; a `u16` cannot put
+/// anything else in the text, and each `ty` has its own cached statement.
 pub(crate) fn lane(ty: u16) -> String {
     format!(
-        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
-octet_length(e.data) FROM _events e WHERE e.status = 0 AND e.ty = {ty} AND e.id > ?1
+        "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status
+FROM _events e WHERE e.status = 0 AND e.ty = {ty} AND e.id > ?1
 AND e.run_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
+AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))
 ORDER BY e.id"
     )
 }
 
-/// The scheduled lane's events: those at status 0 with a `run_at`, after the cursor `?1`, in id
-/// order, that no status event has as its source. Each row ends with its data's size in bytes.
-pub(crate) const SCHEDULED: &str = "SELECT e.id, e.source, e.ty, e.data, e.run_at, e.status,
-octet_length(e.data) FROM _events e INDEXED BY _events_scheduled
-WHERE e.status = 0 AND e.run_at IS NOT NULL AND e.id > ?1
-AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status <> 0)
-ORDER BY e.id";
+/// The scheduled lane's events at status 0 after the cursor `?1`, in id order, that have no 2
+/// and no -1: with `ty`, those of `ty` with no `run_at`; with none, those with a `run_at`. Each
+/// row is the event's id and `run_at`.
+pub(crate) fn scheduled(ty: Option<u16>) -> String {
+    let range = match ty {
+        Some(ty) => format!("_events e WHERE e.status = 0 AND e.ty = {ty} AND e.run_at IS NULL"),
+        None => "_events e INDEXED BY _events_scheduled
+WHERE e.status = 0 AND e.run_at IS NOT NULL"
+            .to_owned(),
+    };
+    format!(
+        "SELECT e.id, e.run_at FROM {range} AND e.id > ?1
+AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))
+ORDER BY e.id"
+    )
+}
 
 /// The smallest `ty` above `?1` of an event at status 0 with no `run_at`: one step through the `ty`s the store
 /// holds, one seek for each.
