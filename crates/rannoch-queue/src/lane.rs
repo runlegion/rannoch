@@ -2,8 +2,9 @@
 //! that has no 2 and no -1, sends its 1 and runs it on a thread of its own; it holds no event it
 //! is not running. With nothing to read it waits for the append's signal. Its cursor is in memory
 //! and begins at the nil id, so its first read passes its finished events and takes the first
-//! that is not. The scheduled lane reads its events in id order after its cursor and keeps each
-//! one's id and `run_at` until it is due.
+//! that is not; a read that finds nothing left to do moves the cursor to the last event it
+//! passed, so the next goes on from there. The scheduled lane reads its events in id order after
+//! its cursor and keeps each one's id and `run_at` until it is due.
 
 use std::collections::BTreeSet;
 use std::panic::{self, AssertUnwindSafe};
@@ -209,39 +210,62 @@ fn due_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<(Option<DateTime<Utc
     Ok(Some((run_at, id)))
 }
 
+/// What a lane's read found: the rows left to do, and, when it found none, the id of the last of
+/// the lane's events it passed, if it passed any.
+type Found<R> = (Vec<Read<R>>, Option<String>);
+
 /// The lane's events at status 0 after `cursor` that have no 2 and no -1, in id order, `most` at
 /// most, each made by `of`: each `ty` of the lane as one range of the store, and the scheduled
 /// lane's events with a `run_at` as one more, the ranges merged by id. The scheduled lane reads
-/// each event's id and `run_at`, any other lane the whole event. A range that ends is reset at
-/// once, so a range opened after it may read a later state of the store.
+/// each event's id and `run_at`, any other lane the whole event. The read is one read
+/// transaction, so the lane's `ty`s and every range are read in one snapshot of the store: a
+/// lane's events are written in id order, so an event of one range written before an event
+/// another range reads is read too. When it finds nothing left to do, it gives the last of the
+/// lane's events it passed, each of them finished.
 fn read_lane<R>(
     conn: &Connection,
     lane: &Lane,
     cursor: &str,
     most: usize,
     of: Of<R>,
-) -> rusqlite::Result<Vec<Read<R>>> {
-    let mut selects = Vec::new();
+) -> rusqlite::Result<Found<R>> {
+    let snapshot = conn.unchecked_transaction()?;
+    let found = read_ranges(&snapshot, lane, cursor, most, of)?;
+    snapshot.commit()?;
+    Ok(found)
+}
+
+/// [`read_lane`]'s read, inside its transaction.
+fn read_ranges<R>(
+    conn: &Connection,
+    lane: &Lane,
+    cursor: &str,
+    most: usize,
+    of: Of<R>,
+) -> rusqlite::Result<Found<R>> {
+    // Each range: `None` for the scheduled lane's events with a `run_at`, else its `ty`.
+    let mut ranges = Vec::new();
     if lane.scheduled {
-        selects.push(conn.prepare_cached(&queries::scheduled(None))?);
+        ranges.push(None);
     }
-    for ty in tys_of(conn, lane)? {
-        let sql = if lane.scheduled {
-            queries::scheduled(Some(ty))
-        } else {
-            queries::lane(ty)
+    ranges.extend(tys_of(conn, lane)?.into_iter().map(Some));
+    let mut selects = Vec::new();
+    for &range in &ranges {
+        let sql = match range {
+            Some(ty) if !lane.scheduled => queries::lane(ty),
+            range => queries::scheduled(range),
         };
         selects.push(conn.prepare_cached(&sql)?);
     }
-    let mut ranges = Vec::new();
+    let mut heads = Vec::new();
     for select in &mut selects {
         let mut rows = select.query(params![cursor])?;
         let first = head(&mut rows, of)?;
-        ranges.push((rows, first));
+        heads.push((rows, first));
     }
     let mut out = Vec::new();
     while out.len() < most {
-        let earliest = ranges
+        let earliest = heads
             .iter_mut()
             .filter(|range| range.1.is_some())
             .min_by(|a, b| a.1.as_ref().map(|r| &r.0).cmp(&b.1.as_ref().map(|r| &r.0)));
@@ -256,14 +280,25 @@ fn read_lane<R>(
             *at = head(rows, of)?;
         }
     }
-    Ok(out)
+    if !out.is_empty() {
+        return Ok((out, None));
+    }
+    let mut passed = None;
+    for range in ranges {
+        let mut last = conn.prepare_cached(&queries::last(range))?;
+        let id: Option<String> = last.query_row(params![cursor], |r| r.get(0))?;
+        passed = passed.max(id);
+    }
+    Ok((out, passed))
 }
 
 /// A lane's loop's state.
 struct Loop<T, D> {
     lane: Lane,
     ctx: Context<T, D>,
-    /// The id of the last event the lane read; the nil id until its first read.
+    /// The id of the last event the lane read, or, after a read that found nothing left to do,
+    /// of the last of the lane's events that read passed; the nil id until then. Every event of
+    /// the lane at or before it is finished or running on this lane.
     cursor: String,
     /// The scheduled lane's events read and not yet run, each its `run_at` and id, in the order
     /// they come due; an event with no `run_at` is due at once.
@@ -360,14 +395,23 @@ where
 
     /// The lane's next event, prepared, or `None` when it has none to run now: the scheduled
     /// lane's earliest event due at `now`, else the next event after the cursor. The cursor moves
-    /// past the event unless the store failed a read.
+    /// past the event unless the store failed a read; when the read finds nothing left to do, it
+    /// moves to the last of the lane's events the read passed.
     fn take(&mut self, now: DateTime<Utc>) -> Option<Prepared<T, D>> {
         if self.lane.scheduled {
             return self.take_due(now);
         }
         let found = read_lane(&lock(&self.ctx.conn), &self.lane, &self.cursor, 1, row_of);
         let (id, row) = match found {
-            Ok(mut found) => found.pop()?,
+            Ok((mut found, passed)) => {
+                let Some(read) = found.pop() else {
+                    if let Some(passed) = passed {
+                        self.cursor = passed;
+                    }
+                    return None;
+                };
+                read
+            }
             Err(err) => {
                 log::error!("lane {} could not read its events: {err}", self.lane.name);
                 return Some(Prepared::Failed);
@@ -413,16 +457,19 @@ where
     }
 
     /// Reads the scheduled lane's events after its cursor, keeping each one's id and `run_at`,
-    /// and moves the cursor to the last. A row rannoch never writes is passed over with a log
-    /// line.
+    /// and moves the cursor to the last; when it finds nothing left to do, to the last of the
+    /// lane's events it passed. A row rannoch never writes is passed over with a log line.
     fn read_scheduled(&mut self) -> rusqlite::Result<()> {
-        let found = read_lane(
+        let (found, passed) = read_lane(
             &lock(&self.ctx.conn),
             &self.lane,
             &self.cursor,
             usize::MAX,
             due_of,
         )?;
+        if let Some(passed) = passed {
+            self.cursor = passed;
+        }
         for (id, due) in found {
             if let Some(due) = due {
                 log::debug!("lane {} read {}", self.lane.name, due.1);
@@ -515,6 +562,18 @@ mod tests {
                 "_events_ty",
                 "ty>?",
                 plan_of(&store, queries::NEXT_TY, params![-1]),
+            ),
+            (
+                queries::last(None),
+                "_events_scheduled",
+                "id>?",
+                plan_of(&store, &queries::last(None), params![nil]),
+            ),
+            (
+                queries::last(Some(1)),
+                "_events_ty",
+                "id>?",
+                plan_of(&store, &queries::last(Some(1)), params![nil]),
             ),
         ];
         for (sql, index, range, plan) in reads {
@@ -615,7 +674,7 @@ mod tests {
         };
 
         let nil = Uuid::nil().to_string();
-        let read = read_lane(&store, &lane, &nil, usize::MAX, super::due_of).unwrap();
+        let (read, _) = read_lane(&store, &lane, &nil, usize::MAX, super::due_of).unwrap();
 
         // The lane reads the scheduled event and its `ty` 1 events, in id order, each its id and
         // `run_at`
@@ -678,7 +737,7 @@ mod tests {
 
     /// The id of the lane's next event after `cursor` on `conn`.
     fn next(conn: &Connection, lane: &Lane, cursor: &str) -> Option<String> {
-        let mut read = read_lane(conn, lane, cursor, 1, crate::row_of).unwrap();
+        let (mut read, _) = read_lane(conn, lane, cursor, 1, crate::row_of).unwrap();
         read.pop().map(|(id, _)| id)
     }
 
@@ -731,6 +790,96 @@ mod tests {
             };
             let (small, large) = (of(10_000), of(100_000));
             assert!(large <= 2 * small, "{}: {small} {large}", lane.name);
+        }
+    }
+
+    /// A store of `finished` events on a file at `path`, each with its 1 and its 2, and nothing
+    /// left to do: in turn of `ty` 1, which no lane lists, of `ty` 2, lane `items`'s, and of `ty`
+    /// 3 with a `run_at`, the scheduled lane's.
+    fn history(path: &Path, finished: i64) {
+        let path = path.to_string_lossy();
+        let empty = rannoch_core::forgr::empty_store();
+        empty.execute("VACUUM INTO ?1", [&path]).unwrap();
+        let rows =
+            "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < ?1 - 1),
+            k(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM k WHERE k < 2)
+            INSERT INTO _events (id, source, ty, data, run_at, status)
+            SELECT printf('00000000-0000-7000-8000-%012x', 3 * n + k),
+              CASE k WHEN 0 THEN NULL ELSE printf('00000000-0000-7000-8000-%012x', 3 * n) END,
+              1 + n % 3, CASE k WHEN 0 THEN '{}' WHEN 1 THEN '\"taken\"' ELSE 'null' END,
+              CASE WHEN k = 0 AND n % 3 = 2 THEN '2030-01-01T00:00:00Z' END, k
+            FROM c CROSS JOIN k";
+        Connection::open(&*path)
+            .unwrap()
+            .execute(rows, [finished])
+            .unwrap();
+    }
+
+    /// What `lane`'s read after `cursor` on `conn` found: how many events left to do, and the
+    /// last of the lane's events it passed.
+    fn read_of(conn: &Connection, lane: &Lane, cursor: &str) -> (usize, Option<String>) {
+        if lane.scheduled {
+            let (found, passed) = read_lane(conn, lane, cursor, usize::MAX, super::due_of).unwrap();
+            (found.len(), passed)
+        } else {
+            let (found, passed) = read_lane(conn, lane, cursor, 1, crate::row_of).unwrap();
+            (found.len(), passed)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_empty_read_costs_the_same_store_steps_whatever_the_history() {
+        // Given records of ten thousand and a hundred thousand finished events, a third each the
+        // default lane's, lane `items`'s and the scheduled lane's, and nothing left to do
+        let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = ["default", "scheduled", "items"].map(|name| LaneSettings {
+            name: name.to_owned(),
+            tys: if name == "items" { vec![2] } else { Vec::new() },
+            ..LaneSettings::default()
+        });
+        let all = lanes(settings.into());
+        let mut costs = Vec::new();
+        for finished in [10_000_i64, 100_000] {
+            let path = dir.join(format!("{finished}.db"));
+            history(&path, finished);
+            // Each lane, and the remainder of its events' numbers by three.
+            for (lane, kind) in all.iter().zip([0, 2, 1]) {
+                // When the lane reads from the nil id and finds nothing left to do
+                let nil = Uuid::nil().to_string();
+                let (first_steps, (left, passed)) = steps_of(&path, |c| read_of(c, lane, &nil));
+                // Then the read gives the last of the lane's events it passed
+                let last = (0..finished).rev().find(|n| n % 3 == kind).unwrap();
+                assert_eq!(
+                    (left, passed.clone()),
+                    (0, Some(id(3 * last))),
+                    "{}",
+                    lane.name
+                );
+
+                // And the next read goes on from there, finds nothing, and passes nothing
+                let cursor = passed.unwrap();
+                let (again_steps, again) = steps_of(&path, |c| read_of(c, lane, &cursor));
+                assert_eq!(again, (0, None), "{}", lane.name);
+                println!(
+                    "{finished} finished, lane {} of {} worker(s): empty read from the nil id {first_steps} steps, the next {again_steps}",
+                    lane.name, lane.workers
+                );
+                costs.push((finished, lane.name.clone(), again_steps));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // And the second empty read takes the same store steps on both records
+        for lane in &all {
+            let of = |finished| {
+                costs
+                    .iter()
+                    .find(|c| c.0 == finished && c.1 == lane.name)
+                    .map(|c| c.2)
+                    .unwrap()
+            };
+            assert_eq!(of(10_000), of(100_000), "{}", lane.name);
         }
     }
 }

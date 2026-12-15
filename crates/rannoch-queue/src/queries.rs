@@ -32,6 +32,19 @@ ORDER BY e.id"
     )
 }
 
+/// The last event at status 0 after the cursor `?1` of one of a lane's ranges, whatever its
+/// results: with `ty`, the events of `ty` with no `run_at`; with none, those with a `run_at`. In
+/// the snapshot of a read that found nothing left to do, it is the last event that range passed.
+pub(crate) fn last(ty: Option<u16>) -> String {
+    let range = match ty {
+        Some(ty) => format!("_events e WHERE e.status = 0 AND e.ty = {ty} AND e.run_at IS NULL"),
+        None => "_events e INDEXED BY _events_scheduled
+WHERE e.status = 0 AND e.run_at IS NOT NULL"
+            .to_owned(),
+    };
+    format!("SELECT max(e.id) FROM {range} AND e.id > ?1")
+}
+
 /// The smallest `ty` above `?1` of an event at status 0 with no `run_at`: one step through the `ty`s the store
 /// holds, one seek for each.
 pub(crate) const NEXT_TY: &str =

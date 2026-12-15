@@ -1021,10 +1021,8 @@ async fn a_lane_with_two_workers_has_two_events_in_their_runs_at_once() -> Resul
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving() -> Result<()>
-{
-    const NAME: &str =
-        "a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving";
+async fn a_chain_read_failure_is_retried_while_wake_signals_keep_arriving() -> Result<()> {
+    const NAME: &str = "a_chain_read_failure_is_retried_while_wake_signals_keep_arriving";
     if !child(NAME, "[lane.items]\ntys = [30]\n")? {
         return Ok(());
     }

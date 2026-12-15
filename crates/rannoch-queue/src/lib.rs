@@ -1,6 +1,7 @@
 #![warn(missing_docs)]
-//! The queue: one loop for each lane. A lane has a cursor, the id of the last event it read.
-//! When it has a worker free, it reads its next event at status 0 after the cursor, sends that
+//! The queue: one loop for each lane. A lane has a cursor, the id of the last event it read, or,
+//! after a read that found nothing left to do, of the last event that read passed. When it has a
+//! worker free, it reads its next event at status 0 after the cursor, sends that
 //! event's 1 and runs it through its processor; it holds no event it is not running. With nothing
 //! to read it sleeps until the append signals. Processors send their own results; the queue sends
 //! only the 1s, a retry when a run fails while its chain has attempts left, and a -1 for each
@@ -13,13 +14,15 @@
 //! lane, the scheduled lane and one for each other section. A lane reads the events the broker
 //! puts in it: an event with a `run_at` is the scheduled lane's, any other is the lane its `ty`
 //! is listed in, or the default lane's when no lane lists it. A lane reads each of its `ty`s as
-//! one range of `_events` after its cursor, the ranges merged by id; the default lane's `ty`s are
-//! those that no lane lists. Ids are `UUIDv7`, so the cursor is a time.
+//! one range of `_events` after its cursor, the ranges merged by id and read in one read
+//! transaction, so one snapshot of the store; the default lane's `ty`s are those that no lane
+//! lists. Ids are `UUIDv7`, so the cursor is a time.
 //!
 //! The record says what is left to do: an event is left to do while it has no 2 and no -1. A
 //! lane keeps its cursor in memory and starts at the nil id, so its first read passes its
-//! finished events and takes the first that is not; an event a stop left with a 1 and no result
-//! is read again in its turn, and gets a second 1.
+//! finished events and takes the first that is not; a read that finds nothing left to do moves
+//! the cursor to the last of the lane's events it passed, so the next read goes on from there. An
+//! event a stop left with a 1 and no result is read again in its turn, and gets a second 1.
 //!
 //! The queue runs as a task on the tokio runtime [`Queue::start`] is called in, or on one it
 //! starts when called outside a runtime, with each lane's loop a task of its own and each run a

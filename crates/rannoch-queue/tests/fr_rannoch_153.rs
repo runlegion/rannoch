@@ -1,8 +1,11 @@
 //! FR-RANNOCH-153's scenarios, from `tests/features/fr_rannoch_153.feature`, one test each but
 //! "The record's size does not slow a lane", whose test is in `src/lane.rs`, beside the lane's
-//! read it counts. The lanes are this binary's settings file, loaded once for the
-//! process: lanes `a` and `b` of one worker each and lane `long` of four, beside the default lane,
-//! whose `ty` here is 40. Each test runs the real store, rannoch, `Events` and the queue over a
+//! read it counts; one that a lane's read is one snapshot of the store, for "A lane with one
+//! worker runs its events in id order"; and one that a lane's read after finding nothing left to
+//! do goes on from the last event it passed, for "a lane's start": "Every read after it goes on
+//! from the cursor and does not grow." The lanes are this binary's settings file, loaded once
+//! for the process: lanes `a` and `b` of one worker each, lane `long` of four, and lane `cd`, of
+//! two `ty`s and one worker, beside the default lane, whose `ty` here is 40. Each test runs the real store, rannoch, `Events` and the queue over a
 //! file of its own, and reads the record from `_events`. Every test runs with the clock frozen;
 //! while a step waits at its gate, tokio does not move the clock on its own, so a test holding
 //! one moves it by hand.
@@ -17,7 +20,8 @@ use rannoch_core::{Append, Config, Event, Rannoch, Sender, Status, Storage, cloc
 use rannoch_events::Events;
 use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
 use rannoch_store::{Opened, Store};
-use rusqlite::Connection;
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
+use rusqlite::{Connection, StatementStatus};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -29,10 +33,12 @@ const COUNT: u16 = 40;
 const A: u16 = 41;
 const B: u16 = 42;
 const LONG: u16 = 45;
+/// The `ty`s of lane `cd`'s events, which its read takes as two ranges, 46's first.
+const C: u16 = 46;
+const D: u16 = 47;
 
 /// The lanes beside the default and the scheduled lane.
-const LANES: &str =
-    "[lane.a]\ntys = [41]\n\n[lane.b]\ntys = [42]\n\n[lane.long]\ntys = [45]\nworkers = 4\n";
+const LANES: &str = "[lane.a]\ntys = [41]\n\n[lane.b]\ntys = [42]\n\n[lane.long]\ntys = [45]\nworkers = 4\n\n[lane.cd]\ntys = [46, 47]\n";
 
 /// The app's `ty`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -201,11 +207,22 @@ struct App {
 
 impl App {
     fn start(path: &Path, steps: &Arc<Steps>) -> Result<Self> {
+        Self::start_with(path, steps, |_| Ok(()))
+    }
+
+    /// As `start`, with `hook` given the queue's connection before the queue starts.
+    fn start_with(
+        path: &Path,
+        steps: &Arc<Steps>,
+        hook: impl FnOnce(&mut Connection) -> Result<()>,
+    ) -> Result<Self> {
         let (signal, wake) = mpsc::unbounded_channel();
         let rannoch = rannoch(path, signal)?;
         let flows = Arc::new(Probe(Arc::clone(steps)));
         let settings = Settings::new(Duration::from_millis(100));
-        let queue = Queue::start(ready(path)?, wake, rannoch.sender(), flows, settings);
+        let mut conn = ready(path)?;
+        hook(&mut conn)?;
+        let queue = Queue::start(conn, wake, rannoch.sender(), flows, settings);
         Ok(Self { rannoch, queue })
     }
 
@@ -459,5 +476,136 @@ async fn a_scheduled_event_waits_for_its_time() -> Result<()> {
     assert_eq!(ran.len(), 1);
     assert!(ran[0].2 >= run_at, "ran at {} before {run_at}", ran[0].2);
     assert_eq!(about(&path, COUNT)?, each_one_then_two([1]));
+    Ok(())
+}
+
+/// Writes `e9`, an event of `ty` 46, and `e10`, of `ty` 47, to the store at `path` in one
+/// transaction, each at status 0 with its `n` as its data.
+fn write_two(path: &Path, e9: Uuid, e10: Uuid) -> Result<()> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let tx = conn.transaction()?;
+    let insert = "INSERT INTO _events (id, source, ty, data, run_at, status)
+        VALUES (?1, NULL, ?2, ?3, NULL, 0)";
+    for (id, ty, n) in [(e9, C, 9), (e10, D, 10)] {
+        let data = json!({ "n": n }).to_string();
+        tx.execute(insert, rusqlite::params![id.to_string(), ty, data])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lanes_read_is_one_snapshot_of_the_store() -> Result<()> {
+    // Given lane `cd`, of one worker, whose read of `ty` 46 finds nothing; as its read of `ty` 47
+    // begins, E9, of 46, and E10, of 47, are written in one transaction, E9 stamped first
+    let path = store("one_snapshot")?;
+    let (steps, _) = Steps::new(None);
+    let (e9, e10) = (clock::new_id(), clock::new_id());
+    let wrote: Arc<Mutex<Option<std::result::Result<(), String>>>> = Arc::default();
+    let pending = Arc::new(Mutex::new(Some(path.clone())));
+    let outcome = Arc::clone(&wrote);
+    let range = format!("e.ty = {D} ");
+    let app = App::start_with(&path, &steps, move |conn| {
+        let hook = move |event: TraceEvent<'_>| {
+            if let TraceEvent::Stmt(_, sql) = event
+                && sql.contains(&range)
+                && let Some(path) = lock(&pending).take()
+            {
+                *lock(&outcome) = Some(write_two(&path, e9, e10).map_err(|e| e.to_string()));
+            }
+        };
+        conn.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(hook))?;
+        Ok(())
+    })?;
+    until(&path, false, |_| Ok(lock(&wrote).is_some())).await?;
+    lock(&wrote).take().ok_or("E9 and E10 were not written")??;
+
+    // When another lane's event is sent, and its batch's signal wakes every lane
+    send(&app.rannoch, A, [1])?;
+    until(&path, false, |p| Ok(done(p, C)? == 1 && done(p, D)? == 1)).await?;
+    app.stop().await?;
+
+    // Then E9 runs, and runs before E10
+    let ran: Vec<(u16, u64)> = lock(&steps.ran)
+        .iter()
+        .filter(|r| r.0 == C || r.0 == D)
+        .map(|r| (r.0, r.1))
+        .collect();
+    assert_eq!(ran, [(C, 9), (D, 10)]);
+    Ok(())
+}
+
+/// The store steps of each run of lane `a`'s range and of the scheduled lane's `run_at` range,
+/// in the order they ran, on a queue over `finished` events with their 1 and their 2 and nothing
+/// left to do, half of them lane `a`'s and half the scheduled lane's: two reads of each, the
+/// first at the queue's start and the next when another lane's batch wakes every lane.
+async fn two_empty_reads(name: &str, finished: i64) -> Result<(Vec<i32>, Vec<i32>)> {
+    let path = store(name)?;
+    let (steps, _) = Steps::new(None);
+    let a_reads: Arc<Mutex<Vec<i32>>> = Arc::default();
+    let scheduled_reads: Arc<Mutex<Vec<i32>>> = Arc::default();
+    let (a_seen, scheduled_seen) = (Arc::clone(&a_reads), Arc::clone(&scheduled_reads));
+    let app = App::start_with(&path, &steps, move |conn| {
+        let rows =
+            "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < ?1 - 1),
+            k(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM k WHERE k < 2)
+            INSERT INTO _events (id, source, ty, data, run_at, status)
+            SELECT printf('00000000-0000-7000-8000-%012x', 3 * n + k),
+              CASE k WHEN 0 THEN NULL ELSE printf('00000000-0000-7000-8000-%012x', 3 * n) END,
+              CASE n % 2 WHEN 0 THEN 41 ELSE 43 END, '{\"n\":0}',
+              CASE WHEN k = 0 AND n % 2 = 1 THEN '2030-01-01T00:00:00Z' END, k
+            FROM c CROSS JOIN k";
+        conn.execute(rows, [finished])?;
+        // Each statement's steps count from when it was prepared, so a run's own steps are the
+        // count less the runs before it.
+        let note = |runs: &Mutex<Vec<i32>>, steps: i32| {
+            let mut runs = lock(runs);
+            let before: i32 = runs.iter().sum();
+            runs.push(steps - before);
+        };
+        let hook = move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                let (sql, steps) = (stmt.sql(), stmt.get_status(StatementStatus::VmStep));
+                if sql.starts_with("SELECT e.id, e.source") && sql.contains(&format!("e.ty = {A} "))
+                {
+                    note(&a_seen, steps);
+                } else if sql.starts_with("SELECT e.id, e.run_at")
+                    && sql.contains("INDEXED BY _events_scheduled")
+                {
+                    note(&scheduled_seen, steps);
+                }
+            }
+        };
+        conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(hook))?;
+        Ok(())
+    })?;
+    let read = |n: usize| lock(&a_reads).len() >= n && lock(&scheduled_reads).len() >= n;
+    until(&path, false, |_| Ok(read(1))).await?;
+    send(&app.rannoch, B, [1])?;
+    until(&path, false, |p| Ok(done(p, B)? == 1)).await?;
+    until(&path, false, |_| Ok(read(2))).await?;
+    app.stop().await?;
+    let (a, scheduled) = (lock(&a_reads).clone(), lock(&scheduled_reads).clone());
+    Ok((a, scheduled))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_that_found_nothing_left_to_do_goes_on_from_the_last_event_it_passed() -> Result<()>
+{
+    // Given queues over ten thousand and a hundred thousand finished events, lane `a`'s and the
+    // scheduled lane's, and nothing left to do
+    let mut next = Vec::new();
+    for finished in [10_000_i64, 100_000] {
+        // When each lane reads at the queue's start, finds nothing, and reads again on a signal
+        let (a, scheduled) = two_empty_reads(&format!("empty_{finished}"), finished).await?;
+        println!(
+            "{finished} finished: lane a's range {a:?} steps, the scheduled lane's {scheduled:?}"
+        );
+        next.push((a[1], scheduled[1]));
+    }
+
+    // Then each lane's next read takes the same store steps on both
+    assert_eq!(next[0], next[1]);
     Ok(())
 }
