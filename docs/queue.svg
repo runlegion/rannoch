@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">
+  <title id="t">The event queue</title>
+  <desc id="d">The app sends an event. The inbox stamps its id and puts it on a lane's heap. Each lane hands its heap to the append as one batch, which writes it to the events table and signals the queue. Each lane reads its next event after its cursor when a worker is free, and holds nothing else. The worker prepares the event, sends its 1 and runs the processor for its ty. A run that worked sends the event's 2 and any next events. A run that failed sends the event's -1, and the queue sends a retry with a run_at. Every status, next event and retry goes back through send.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0d6b60"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9c5410"/></marker>
+  </defs>
+  <style>
+    .bg { fill: #ffffff; }
+    .r { fill: #e6f3f0; stroke: #0d6b60; stroke-width: 1.25; }
+    .p { fill: #f7e8d4; stroke: #9c5410; stroke-width: 1.25; }
+    .i { fill: #ffffff; stroke: #0d6b60; stroke-width: 1; }
+    .h { font-weight: 600; font-size: 14px; fill: #18211d; }
+    .t { fill: #18211d; }
+    .d { fill: #5a6962; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; fill: #18211d; }
+    .s { font-weight: 600; font-size: 12px; letter-spacing: .06em; fill: #5a6962; }
+    .le { fill: none; stroke: #0d6b60; stroke-width: 1.8; }
+    .lp { fill: none; stroke: #9c5410; stroke-width: 1.8; }
+    .te { fill: #0d6b60; }
+    .tp { fill: #9c5410; }
+  </style>
+  <rect class="bg" width="960" height="640"/>
+
+  <text class="s" x="20" y="34">IN: SENT, THEN KEPT</text>
+
+  <rect class="p" x="20" y="52" width="130" height="96" rx="4"/>
+  <text class="h" x="32" y="76">The app</text>
+  <text class="m" x="32" y="100">send(event)</text>
+
+  <rect class="r" x="180" y="52" width="150" height="96" rx="4"/>
+  <text class="h" x="192" y="76">Inbox</text>
+  <text class="d" x="192" y="98">stamps a UUIDv7 id,</text>
+  <text class="d" x="192" y="114">each greater than</text>
+  <text class="d" x="192" y="130">the last</text>
+
+  <rect class="r" x="360" y="52" width="200" height="96" rx="4"/>
+  <text class="h" x="372" y="72">A lane's heap, in memory</text>
+  <rect class="i" x="372" y="80" width="176" height="18" rx="2"/>
+  <text class="t" x="380" y="93">scheduled: it has a <tspan class="m">run_at</tspan></text>
+  <rect class="i" x="372" y="101" width="176" height="18" rx="2"/>
+  <text class="t" x="380" y="114">named: the lane lists its <tspan class="m">ty</tspan></text>
+  <rect class="i" x="372" y="122" width="176" height="18" rx="2"/>
+  <text class="t" x="380" y="135">default: every other event</text>
+
+  <rect class="r" x="590" y="52" width="150" height="96" rx="4"/>
+  <text class="h" x="602" y="76">Append</text>
+  <text class="d" x="602" y="98">a lane's whole heap,</text>
+  <text class="d" x="602" y="114">one batch, in one</text>
+  <text class="d" x="602" y="130">transaction</text>
+
+  <rect class="r" x="770" y="52" width="170" height="96" rx="4"/>
+  <text class="h" x="782" y="76"><tspan class="m" font-size="13.5">_events</tspan></text>
+  <text class="d" x="782" y="98">every event and every</text>
+  <text class="d" x="782" y="114">status, as rows that</text>
+  <text class="d" x="782" y="130">are only added</text>
+
+  <path class="lp" d="M150 100 H180" marker-end="url(#b)"/>
+  <path class="le" d="M330 100 H360" marker-end="url(#a)"/>
+  <path class="le" d="M560 100 H590" marker-end="url(#a)"/>
+  <path class="le" d="M740 100 H770" marker-end="url(#a)"/>
+  <text class="te" x="566" y="170" text-anchor="middle">at the lane's heartbeat, or when</text>
+  <text class="te" x="566" y="186" text-anchor="middle">its heap reaches its memory limit</text>
+
+  <text class="s" x="20" y="232">OUT: READ BY ITS LANE, THEN RUN</text>
+
+  <path class="le" d="M855 148 V250" marker-end="url(#a)"/>
+  <text class="te" x="847" y="196" text-anchor="end">signals after</text>
+  <text class="te" x="847" y="212" text-anchor="end">each commit</text>
+
+  <rect class="r" x="720" y="250" width="220" height="112" rx="4"/>
+  <text class="h" x="732" y="274">A lane</text>
+  <text class="d" x="732" y="296">reads its next event at status</text>
+  <text class="d" x="732" y="312">0 after its cursor, one at a</text>
+  <text class="d" x="732" y="328">time, when a worker is free;</text>
+  <text class="d" x="732" y="344">it holds nothing else</text>
+
+  <rect class="r" x="490" y="250" width="200" height="112" rx="4"/>
+  <text class="h" x="502" y="274">Its workers</text>
+  <text class="d" x="502" y="296">one by default, so a lane runs</text>
+  <text class="d" x="502" y="312">in id order; with more, runs</text>
+  <text class="d" x="502" y="328">start in id order; the</text>
+  <text class="d" x="502" y="344">scheduled lane waits for run_at</text>
+
+  <rect class="r" x="260" y="250" width="200" height="112" rx="4"/>
+  <text class="h" x="272" y="274">Prepare</text>
+  <text class="d" x="272" y="296">walks the event's sources</text>
+  <text class="d" x="272" y="312">back to its root, counting</text>
+  <text class="d" x="272" y="328">failed attempts, and sends</text>
+  <text class="d" x="272" y="344">the event's 1</text>
+
+  <rect class="p" x="30" y="250" width="200" height="112" rx="4"/>
+  <text class="h" x="42" y="274">The processor for its <tspan class="m" font-size="13.5">ty</tspan></text>
+  <text class="d" x="42" y="296">one step, run on the</text>
+  <text class="d" x="42" y="312">first attempt's payload</text>
+  
+
+  <path class="le" d="M720 306 H690" marker-end="url(#a)"/>
+  <path class="le" d="M490 306 H460" marker-end="url(#a)"/>
+  <path class="le" d="M260 306 H230" marker-end="url(#a)"/>
+
+  <text class="s" x="630" y="424">WHAT A RUN COMES TO</text>
+
+  <rect class="p" x="30" y="444" width="270" height="92" rx="4"/>
+  <text class="h" x="42" y="468">It worked</text>
+  <text class="d" x="42" y="490">the event's 2 is sent, and the event</text>
+  <text class="d" x="42" y="506">for the step that follows, if any</text>
+
+  <rect class="p" x="330" y="444" width="270" height="92" rx="4"/>
+  <text class="h" x="342" y="468">It failed</text>
+  <text class="d" x="342" y="490">the event's -1 is sent, with the</text>
+  <text class="d" x="342" y="506">reason; nothing is sent on</text>
+
+  <rect class="r" x="630" y="444" width="310" height="92" rx="4"/>
+  <text class="h" x="642" y="468">Retry, while attempts are left</text>
+  <text class="d" x="642" y="490">the queue sends a new event: its source the</text>
+  <text class="d" x="642" y="506">failed one, its <tspan class="m">run_at</tspan> after a wait that</text>
+  <text class="d" x="642" y="522">doubles with each failed attempt</text>
+
+  <path class="lp" d="M80 362 V444" marker-end="url(#b)"/>
+  <path class="lp" d="M180 362 V396 H465 V444" marker-end="url(#b)"/>
+  <path class="le" d="M600 490 H630" marker-end="url(#a)"/>
+
+  <path class="le" d="M165 536 V580"/>
+  <path class="le" d="M465 536 V580"/>
+  <path class="le" d="M785 536 V580"/>
+  <path class="le" d="M785 580 H8 V200 H255 V148" marker-end="url(#a)"/>
+  <text class="te" x="30" y="604">Every status, next event and retry goes back through <tspan class="m" fill="#0d6b60">send</tspan>, as an event whose source is the event that ran.</text>
+  <text class="te" x="30" y="622">A retry has a <tspan class="m" fill="#0d6b60">run_at</tspan>, so it waits on the scheduled lane.</text>
+</svg>
