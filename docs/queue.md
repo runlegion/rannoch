@@ -81,12 +81,14 @@ An event with a 1 and no 2 or -1 was running when rannoch stopped: the process d
 
 - **Any run may happen twice.** A crash, or a shutdown that comes mid-run, runs a step again. A processor must leave the same knowledge behind whether it ran once or twice.
 - **The down is what makes that safe.** Given the payload its up was given, it takes back whatever of it is there: nothing, half, or all. See [A processor](flow.md#a-processor).
+- **A step later in a flow may be handed the same payload twice, by two events.** A step's 2 and the event that follows it are written separately, each with its own lane's batch, so either can reach disk first. When the process dies after the follow is written and before the step's 2 is, the step has a 1 and no result: it runs again at the next start, down first, and sends its follow a second time. Every step after it then runs twice, and the second run is a new event with a new id, so no down runs between the two. A processor that is not the first in its flow must leave the same knowledge behind whether that payload reached it once or twice.
 
 ### What this asks of your app
 
 - **Shut down properly.** Drop any signal sender the app kept, call `rannoch.shutdown()`, then `queue.join()`, and wait for both. What was on the heaps is written, and no new run starts.
 - **A shutdown does not wait for a run that is going.** Once `shutdown` is called, rannoch refuses every send, a finishing run's 2 among them. That run's event keeps its 1 and no result, and runs again at the next start, down first. To let runs finish first, the app closes the queue's signal itself: it gives the append a signal channel of its own and a task that passes each signal on to the queue; to stop, it ends that task, calls `queue.join()`, which waits for the runs and their results, and then `rannoch.shutdown()`.
 - **Send again what a crash lost.** An event is on disk only once its lane's batch commits. One that was still on a heap when the process died never reached the record, so rannoch cannot know it existed. The app that sent it sends it again.
+- **A run can stop after a step.** When the process dies the other way round, after a step's 2 is written and before its follow is, the step keeps its 2 and nothing follows it: the record shows where the run stopped. Rannoch does not send the follow again. The app sends the run's first event again if it wants the run.
 - **Nothing else.** The app does not check the queue, clear it or repair it at start. Changing a lane's `workers` between runs needs no care either.
 
 ## Queries

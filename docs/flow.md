@@ -62,6 +62,8 @@ A flow is a structure, not a program. Nothing runs a flow: the queue calls a ste
 3. **The flow says what follows.** When the step has a `next`, or an `if` that matches, an event is sent for the processor that follows, with this event as its source.
 4. **That event is one more event in the queue,** on the lane that lists its `ty`. Lanes list `ty`s, so a lane can hold a single step apart from the rest of its flow.
 
+A step's 2 and the event that follows it are two writes, not one. After a crash between them a step can run again and send its follow twice, or keep its 2 with nothing after it. [What this asks of your processors](queue.md#what-this-asks-of-your-processors) says what a processor writer must allow for.
+
 ## The payload
 
 ![One run of the intake flow as three events. Each step's result is the payload of the next event. The first two events' 2s say only that they ran; the last event's 2 carries its result. Below, an event whose payload does not fit its processor's input gets a -1 with serde's reason. Last, a step that has used all its attempts: the downs run back to the first step, each given the payload its up was given.](payload.svg)
