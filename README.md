@@ -100,7 +100,7 @@ The lanes run as tasks on the tokio runtime `Rannoch::open` is called in, and th
 
 The store opens a connection only once no migration is pending, so the order matters:
 
-0. When the app sets `[store]`, `[events-log]`, `[graph]` or a lane's `events_log` or `events_trim`, load the settings with `rannoch_settings::load(path)`; otherwise `Rannoch::open` loads them in step 6. `Hoods` is made before `Rannoch::open`, so `[graph]` is read only when the settings are loaded first.
+0. When the app wires its processors with rannoch-flow's `Wired`, or sets `[store]`, `[events-log]`, `[graph]` or a lane's `events_log` or `events_trim`, load the settings with `rannoch_settings::load(path)`; otherwise `Rannoch::open` loads them in step 6. `Wired::read` reads `[flow] dir` and the lanes, so the settings are loaded before it: read before, it sees no query lane and checks none. `Hoods` is made before `Rannoch::open`, so `[graph]` is read only when the settings are loaded first.
 1. Make the store with `Store::new(path, rannoch_core::migrator())` and apply its pending migrations through `Storage`: `pending`, then `apply`, the calls `Rannoch::open` makes before anything else.
 2. Open each connection with `rannoch_store::open(path, &migrator)`, which returns `Opened::Ready` with the connection once nothing is pending.
 3. Make the processor with `Processor::new`, from the app's flows as JSON, its actions and a connection.

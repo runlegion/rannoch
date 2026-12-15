@@ -91,7 +91,7 @@ let answer = rannoch.sender().query(81, json!({ "node": "a" }))?;
 match answer.await {
     Ok(Ok(values)) => { /* the flow's values */ }
     Ok(Err(reason)) => { /* the query failed, and says why */ }
-    Err(_) => { /* the flow panicked: no answer will come */ }
+    Err(_) => { /* the answer was dropped: an `Ask` other than rannoch-flow's `Wired` panicked */ }
 }
 ```
 
@@ -102,7 +102,7 @@ There are four outcomes, at two different moments:
 | `query` returns | `Err(Error::Config)` | the `ty` is not listed in a lane with `bypass = true`, or the `Config` has no `asks` |
 | `query` returns | `Err(Error::Closed)` | rannoch is shutting down |
 | the receiver resolves | `Ok(Err(reason))` | the query failed; "How a read fails" lists each reason |
-| the receiver resolves | `Err(RecvError)` | the flow panicked and dropped its answer |
+| the receiver resolves | `Err(RecvError)` | an `Ask` other than rannoch-flow's `Wired` panicked and dropped its answer; with `Wired`, a panic is the reply, `Ok(Err(reason))` |
 
 Outside async code, `answer.blocking_recv()` waits for the same result.
 
@@ -210,10 +210,7 @@ On the receiver, as `Ok(Err(reason))`:
 - **Data that is not a JSON object:** `a query's data is not an object`.
 - **A row the table refuses:** `store: ` and SQLite's message, as `store: NOT NULL constraint failed: links.weight`. A query's rows are written in one transaction, so none of them is written, and since rows go first, none of its events is sent.
 - **A `next` or `wait` that is refused:** `the configuration does not make sense`. A `wait` in a query's flow is always refused: it is sent as an event of the flow's own `ty`, and a lane that carries queries takes no events. A `next` that names a query's `ty` is refused the same way. The query's rows, and the events sent before the refused one, stay.
-
-On the receiver, as `Err(RecvError)`:
-
-- **A flow that panics** drops its answer.
+- **A query processor that panics:** `the run panicked: ` and its message, as `the run panicked: boom`. The app gets the panic as its reply.
 
 A query's `next` that is not refused is sent as an event with no `source`, so a `why` chain from it stops there. An event's flow whose `next` names a query's `ty` logs `could not send about <id>` at `error` and carries on.
 

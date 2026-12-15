@@ -389,6 +389,10 @@ where
     /// Reads every flow file in the folder the settings' `[flow] dir` names and wires
     /// `registry`'s processors by them, so the queue runs each registered processor's events.
     ///
+    /// The app loads its settings file with `rannoch_settings::load` before it calls this, for
+    /// this reads `[flow] dir` and the lanes: called before the settings are loaded, it sees the
+    /// default folder and no query lane, so it checks no lane.
+    ///
     /// # Errors
     ///
     /// Every reason the files cannot be followed, and every `ty` a query lane of the settings
