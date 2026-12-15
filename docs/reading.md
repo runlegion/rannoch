@@ -184,7 +184,7 @@ An app that keeps when each fact was true, and when it learned it, reads a fact 
 
 `as_of` tells them apart by what the column holds, and gives the row with the greatest time at or before `at`, or null when there is none. `edges`, and a walk whose options give `at`, read a time column the same way. So the column's type matters to a reader:
 
-- **Declare valid time `INTEGER`.** A number kept in a `TEXT` column is stored as text, so it is read as recorded time, compared with an event id, and matches no `at` before the year 2527.
+- **Declare valid time `INTEGER`.** A number kept in a `TEXT` column is stored as text, so it is read as recorded time, compared with an event id, and the read gives no rows or the wrong ones, with no error.
 - **Keep one kind of time in a column.** Each row is read by what it holds, so a column holding both is read by two clocks at once.
 - **A row whose time is NULL is in no as-of read,** though a walk with no `at` follows it.
 - **A via that does not name its `time`,** or names it under another key, as `tiem`, is followed whole, whatever the `at`.
