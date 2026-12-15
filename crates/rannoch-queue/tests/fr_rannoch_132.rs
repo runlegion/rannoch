@@ -1,11 +1,10 @@
 //! Issues #187's and #189's scenarios, from `tests/features/fr_rannoch_132.feature`, one test each, and one
 //! test for its two FR-RANNOCH-129 criteria: the cursor is always on, and it is the id of the
 //! last event read. Issue #194's scenarios follow, one test each: the 1 is sent when the event is
-//! read, and one for each of its four FR-RANNOCH-129 criteria. Issue #188's scenario comes last:
-//! a restart resumes each lane from its last read. The settings and the logger are held for the life of the process, so each
+//! read, and one for each of its four FR-RANNOCH-129 criteria. The settings and the logger are held for the life of the process, so each
 //! test re-runs this test binary as a child process that runs it alone with its settings file;
-//! the child records the queue's `debug` lines, which name the lane that read each event and
-//! what the lane holds. Every test runs with the clock frozen.
+//! the child records the queue's `debug` lines, which name the lane that read each event. Every
+//! test runs with the clock frozen.
 
 use std::collections::HashMap;
 use std::fs;
@@ -73,17 +72,6 @@ fn lines() -> Vec<String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
-}
-
-/// Where the lane `name` started the run of `id` among every lane's starts, from their `debug`
-/// lines.
-fn started(name: &str, id: Uuid) -> Option<usize> {
-    let line = format!("lane {name} started {id}");
-    let starts = lines();
-    let starts = starts.iter().filter(|l| l.contains(" started "));
-    starts
-        .enumerate()
-        .find_map(|(at, l)| (*l == line).then_some(at))
 }
 
 /// The lane whose dispatcher read `id`, from its `debug` line.
@@ -186,11 +174,7 @@ impl App {
             append: Some(append as Arc<dyn Append<Ty, String>>),
             ..Config::default()
         })?;
-        // The app's report events are of ty 9.
-        let settings = Settings {
-            report: Some(9),
-            ..Settings::new(Duration::from_millis(100))
-        };
+        let settings = Settings::new(Duration::from_millis(100));
         let flows = Arc::new(flows);
         let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), flows, settings);
         Ok(Self {
@@ -402,30 +386,16 @@ async fn each_event_goes_to_its_lane_and_run_at_events_to_the_scheduled_lane() -
 
     // and the clock advances past the hour
     tokio::time::advance(Duration::from_secs(200)).await;
-
-    // Then the scheduled event waits on the default lane's due event
     assert!(clock::now() > run_at);
-    assert!(
-        run_of(&record, "scheduled").is_none(),
-        "ran ahead of 'behind'"
-    );
     gate.open();
     let scheduled = || run_of(&record, "scheduled").is_some();
     assert!(until(Duration::from_secs(5), scheduled).await);
 
-    // and runs only once its run_at comes and after the other lanes' due events
+    // and runs only once its run_at comes
     let (_, scheduled, when) = run_of(&record, "scheduled").ok_or("not run")?;
     assert!(when >= run_at, "ran at {when}, before {run_at}");
-    let last = started("scheduled", scheduled).ok_or("no start")?;
-    for (lane, other) in [("items", "item"), ("default", "page"), ("default", "held")] {
-        let (_, id, _) = run_of(&record, other).ok_or(other)?;
-        let first = started(lane, id).ok_or(other)?;
-        assert!(first < last, "{other} started after the scheduled event");
-    }
     let behind = || run_of(&record, "behind").is_some();
     assert!(until(Duration::from_secs(5), behind).await);
-    let (_, id, _) = run_of(&record, "behind").ok_or("behind")?;
-    assert!(started("default", id).ok_or("behind")? < last);
 
     // And the ty 12 event is in lane 'items', the ty 30 event in the default lane, and the
     // scheduled event in the scheduled lane
@@ -496,78 +466,12 @@ async fn a_lanes_cursor_does_not_wait_on_another_lane() -> Result<()> {
     app.stop().await
 }
 
-/// The lane `name`'s holdings, in bytes, from each of its `debug` lines after a read.
-fn holdings(name: &str) -> Vec<usize> {
-    let start = format!("lane {name} read ");
-    lines()
-        .iter()
-        .filter(|line| line.starts_with(&start))
-        .filter_map(|line| {
-            let (_, bytes) = line.split_once(", holding ")?;
-            bytes.strip_suffix(" bytes")?.parse().ok()
-        })
-        .collect()
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_lane_reads_in_bounded_chunks() -> Result<()> {
-    const NAME: &str = "a_lane_reads_in_bounded_chunks";
-    const MB: usize = 1024 * 1024;
-    // Given a lane with a 1 MB memory limit
-    let settings = format!("[lane.bounded]\ntys = [3]\nmemory_limit_bytes = {MB}\n");
-    if !child(NAME, &settings)? {
-        return Ok(());
-    }
-    let done = Arc::new(AtomicUsize::new(0));
-    let counted = done.clone();
-    let flows = ByTy(HashMap::from([(
-        3,
-        flow(move |_| {
-            counted.fetch_add(1, Ordering::SeqCst);
-        }),
-    )]));
-
-    // and 50 MB of its events waiting in _events: 500 of 100 KB each
-    let data = format!("\"{}\"", "x".repeat(100 * 1024));
-    let seed = |conn: &mut Connection| -> Result<()> {
-        let tx = conn.transaction()?;
-        for _ in 0..500 {
-            _events::factory()
-                .id(clock::new_id().to_string())
-                .ty(3)
-                .data(data.clone())
-                .status(0)
-                .insert(&tx)?;
-        }
-        tx.commit()?;
-        Ok(())
-    };
-
-    // When its dispatcher runs
-    let app = App::start(NAME, flows, seed).await?;
-    app.signal.send(())?;
-
-    // Then every event is dispatched
-    let all = || done.load(Ordering::SeqCst) == 500;
-    assert!(until(Duration::from_secs(3600), all).await);
-
-    // and it never holds more than 1 MB of read events, reading more as it finishes them
-    let held = holdings("bounded");
-    assert!(held.len() >= 50, "{} reads", held.len());
-    assert!(held.iter().all(|bytes| *bytes <= MB), "{held:?}");
-    app.stop().await
-}
-
-/// The cursor of each of the default lane's reads, from its `debug` lines.
+/// The cursor after each of the default lane's reads, the id of the event it read, from its
+/// `debug` lines.
 fn cursors() -> Vec<String> {
     lines()
         .iter()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("lane default read ")?;
-            let (_, rest) = rest.split_once(" events up to ")?;
-            let (cursor, _) = rest.split_once(", holding ")?;
-            Some(cursor.to_owned())
-        })
+        .filter_map(|line| Some(line.strip_prefix("lane default read ")?.to_owned()))
         .collect()
 }
 
@@ -606,144 +510,6 @@ async fn the_cursor_reads_each_event_as_it_is_added_and_is_the_last_id_read() ->
     }
     assert!(ids.is_sorted());
     assert_eq!(cursors().len(), 3, "{:?}", cursors());
-    app.stop().await
-}
-
-/// A flow that notes its run, sends two events of ty 2 whose source is the event it runs, with
-/// the data "running" and "waiting", then waits at `gate`.
-fn sends_two(record: Ran, gate: Arc<Gate>) -> Arc<Flow<Ty, String>> {
-    Arc::new(Flow {
-        run: Box::new(move |event: &Row, _: &Row, sender: &Sender<Ty, String>| {
-            note(&record, event);
-            for data in ["running", "waiting"] {
-                sender
-                    .send(Event {
-                        id: Uuid::nil(),
-                        source: Some(event.id),
-                        ty: Ty(2),
-                        data: data.to_owned(),
-                        run_at: None,
-                        status: Status::Added,
-                    })
-                    .map_err(|e| e.to_string())?;
-            }
-            gate.wait();
-            Ok(())
-        }),
-    })
-}
-
-/// The report event's id and its answer, the 2 about it, once written. The append writes the
-/// answer's JSON text as a JSON string.
-fn answer_in(conn: &Connection) -> Option<(String, serde_json::Value)> {
-    let (source, text): (String, String) = conn
-        .query_row(
-            "SELECT source, data FROM _events WHERE ty = 9 AND status = 2",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok()?;
-    let text: String = serde_json::from_str(&text).ok()?;
-    Some((source, serde_json::from_str(&text).ok()?))
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_report_is_a_tree_of_what_is_in_flight() -> Result<()> {
-    const NAME: &str = "the_report_is_a_tree_of_what_is_in_flight";
-    if !child(NAME, "[lane.items]\ntys = [2]\n")? {
-        return Ok(());
-    }
-    // Given a root event whose flow has sent two more events, one running and one waiting: the
-    // root runs in the default lane, and its two in lane 'items', which runs one at a time
-    let record: Ran = Arc::default();
-    let gate = Arc::new(Gate::default());
-    let _opens = Opens(gate.clone());
-    let (items, item_gate) = (record.clone(), gate.clone());
-    let flows = ByTy(HashMap::from([
-        (1, sends_two(record.clone(), gate.clone())),
-        (
-            2,
-            flow(move |e| {
-                note(&items, e);
-                item_gate.wait();
-            }),
-        ),
-    ]));
-    let app = App::start(NAME, flows, |_| Ok(())).await?;
-    app.send(1, "root", None)?;
-    let running = || run_of(&record, "root").is_some() && run_of(&record, "running").is_some();
-    assert!(until(Duration::from_secs(5), running).await);
-    let (_, root, _) = run_of(&record, "root").ok_or("root")?;
-    let (_, first, _) = run_of(&record, "running").ok_or("running")?;
-    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fr_rannoch_132");
-    let conn = ready(&store.join(format!("{NAME}-store")).join("store.db"))?;
-    let second: String = conn.query_row(
-        "SELECT id FROM _events WHERE source = ?1 AND status = 0 AND id <> ?2",
-        [root.to_string(), first.to_string()],
-        |r| r.get(0),
-    )?;
-    // Only the running one of the root's events has a 1 in _events: each 1 is sent as its run
-    // starts (#194).
-    let ones: i64 = conn.query_row(
-        "SELECT count(*) FROM _events WHERE status = 1 AND source IN (?1, ?2)",
-        [first.to_string(), second.clone()],
-        |r| r.get(0),
-    )?;
-    assert_eq!(ones, 1);
-    tokio::time::advance(Duration::from_millis(500)).await;
-
-    // And the three events' rows, and every row about them, are taken out of _events, so an
-    // answer that read _events could not give them
-    conn.execute(
-        "DELETE FROM _events WHERE id IN (?1, ?2, ?3) OR source IN (?1, ?2, ?3)",
-        [root.to_string(), first.to_string(), second.clone()],
-    )?;
-
-    // When a report event is sent
-    app.send(9, "report", None)?;
-    assert!(until(Duration::from_secs(5), || answer_in(&conn).is_some()).await);
-    let (report, answer) = answer_in(&conn).ok_or("no answer")?;
-
-    // Then its answer gives each lane's cursor and counts
-    let lane = |name: &str| {
-        answer["lanes"]
-            .as_array()
-            .and_then(|lanes| lanes.iter().find(|l| l["lane"] == name))
-            .cloned()
-            .unwrap_or_default()
-    };
-    let counts = |waiting: u64, running: u64| serde_json::json!({ "waiting": waiting, "running": running, "finished": 0 });
-    assert_eq!(lane("default")["cursor"], report.as_str(), "{answer}");
-    assert_eq!(lane("default")["counts"], counts(0, 1), "{answer}");
-    assert_eq!(lane("items")["cursor"], second.as_str(), "{answer}");
-    assert_eq!(lane("items")["counts"], counts(1, 1), "{answer}");
-    assert_eq!(lane("scheduled")["counts"], counts(0, 0), "{answer}");
-    for name in ["default", "items", "scheduled"] {
-        assert!(lane(name).get("checkpoint").is_none(), "{answer}");
-    }
-
-    // and the three events as a tree under the root by source id, each with its lane, status
-    // and run time, without reading _events
-    let tree = serde_json::json!([{
-        "id": root.to_string(), "ty": 1, "lane": "default", "status": "running", "run_ms": 500,
-        "events": [
-            { "id": first.to_string(), "ty": 2, "lane": "items", "status": "running",
-              "run_ms": 500, "events": [] },
-            { "id": second, "ty": 2, "lane": "items", "status": "waiting", "run_ms": 0,
-              "events": [] },
-        ],
-    }]);
-    let mut events = answer["events"].clone();
-    // The runs started a few of the clock's steps apart, and have run at least the 500 ms the
-    // clock advanced since, the root the longest.
-    let ms = |at: &str| events.pointer(at).and_then(serde_json::Value::as_u64);
-    let (root_ms, first_ms) = (ms("/0/run_ms"), ms("/0/events/0/run_ms"));
-    assert!(first_ms >= Some(500) && root_ms >= first_ms, "{answer}");
-    for at in ["/0/run_ms", "/0/events/0/run_ms"] {
-        *events.pointer_mut(at).ok_or("no run time")? = 500.into();
-    }
-    assert_eq!(events, tree, "{answer}");
-    gate.open();
     app.stop().await
 }
 
@@ -889,12 +655,6 @@ async fn the_1_is_sent_when_the_event_is_read() -> Result<()> {
     // When its dispatcher reads the first to process it
     app.signal.send(())?;
     assert!(until(Duration::from_secs(5), || has(&["first"])).await);
-    let read = lines();
-    assert!(
-        read.iter()
-            .any(|l| l.starts_with("lane default read 3 events")),
-        "{read:?}"
-    );
 
     // Then only the first has a 1, and the others have none until each is read
     tokio::time::advance(Duration::from_millis(500)).await;
@@ -1139,74 +899,6 @@ async fn every_event_has_the_event_that_added_it_as_its_source() -> Result<()> {
     app.stop().await
 }
 
-/// An id `secs` seconds ago.
-fn ago(secs: i64) -> Uuid {
-    let at = u64::try_from(clock::now().timestamp() - secs).unwrap_or_default();
-    Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, at, 0))
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_restart_resumes_each_lane_from_its_last_read() -> Result<()> {
-    const NAME: &str = "a_restart_resumes_each_lane_from_its_last_read";
-    if !child(NAME, "[lane.items]\ntys = [12]\n")? {
-        return Ok(());
-    }
-    // Given a store with events each lane has read and events it has not: in the default lane
-    // and in lane 'items', an event two hours old whose 1 has nothing after it, as a stop leaves
-    // it, then one at 0
-    let (read_page, read_item) = (ago(7200), ago(7000));
-    let (page, item) = (ago(6800), ago(6700));
-    let seed = |conn: &mut Connection| -> Result<()> {
-        for (id, one, ty) in [(read_page, ago(7100), 30), (read_item, ago(6900), 12)] {
-            let event = _events::factory().id(id.to_string()).ty(ty);
-            event.data("\"read\"").status(0).insert(conn)?;
-            let one = _events::factory()
-                .id(one.to_string())
-                .source(id.to_string());
-            one.ty(ty).data("\"taken\"").status(1).insert(conn)?;
-        }
-        for (id, ty, data) in [(page, 30, "\"page\""), (item, 12, "\"item\"")] {
-            let event = _events::factory().id(id.to_string()).ty(ty);
-            event.data(data).status(0).insert(conn)?;
-        }
-        Ok(())
-    };
-    let record: Ran = Arc::default();
-    let (r12, r30) = (record.clone(), record.clone());
-    let flows = ByTy(HashMap::from([
-        (12, flow(move |e| note(&r12, e))),
-        (30, flow(move |e| note(&r30, e))),
-    ]));
-
-    // When rannoch opens again
-    let app = App::start(NAME, flows, seed).await?;
-    app.signal.send(())?;
-
-    // Then each lane's cursor resumes from its last read
-    let both = || run_of(&record, "page").is_some() && run_of(&record, "item").is_some();
-    assert!(
-        until(Duration::from_secs(5), both).await,
-        "{:?}",
-        ran(&record)
-    );
-    assert_eq!(lane_of(page).as_deref(), Some("default"));
-    assert_eq!(lane_of(item).as_deref(), Some("items"));
-    assert_eq!((lane_of(read_page), lane_of(read_item)), (None, None));
-    let read = lines();
-    for (lane, last) in [("default", page), ("items", item)] {
-        let line = format!("lane {lane} read 1 events up to {last}");
-        assert!(read.iter().any(|l| l.starts_with(&line)), "{read:?}");
-    }
-
-    // and no hunt runs: two hours on, nothing more is sent or run
-    tokio::time::advance(Duration::from_hours(2)).await;
-    let path = store_of(NAME);
-    let hung = || rows(&path).is_ok_and(|rows| rows.iter().any(|r| r.3 == "\"hung\""));
-    assert!(!until(Duration::from_secs(1), hung).await, "a hunt ran");
-    assert_eq!(ran(&record).len(), 2, "{:?}", ran(&record));
-    app.stop().await
-}
-
 /// The data of each event that has a 1, in the order the 1s were sent, which is the order of the
 /// 1s' ids.
 fn ones_in_order(path: &Path) -> Result<Vec<String>> {
@@ -1329,10 +1021,8 @@ async fn a_lane_with_two_workers_has_two_events_in_their_runs_at_once() -> Resul
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving() -> Result<()>
-{
-    const NAME: &str =
-        "a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arriving";
+async fn a_chain_read_failure_is_retried_while_wake_signals_keep_arriving() -> Result<()> {
+    const NAME: &str = "a_chain_read_failure_is_retried_while_wake_signals_keep_arriving";
     if !child(NAME, "[lane.items]\ntys = [30]\n")? {
         return Ok(());
     }
@@ -1395,174 +1085,5 @@ async fn a_chain_read_failure_in_a_group_is_retried_while_wake_signals_keep_arri
         at.is_some(),
         "the event did not run in 5 s of steady wakes (ran after they stopped: {quiet})"
     );
-    app.stop().await
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read() -> Result<()> {
-    const NAME: &str = "the_scheduled_lane_waits_for_a_held_event_whose_chain_cannot_be_read";
-    if !child(NAME, "[lane.items]\ntys = [30]\n")? {
-        return Ok(());
-    }
-    let (ran, sched) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (ran_flow, sched_flow) = (ran.clone(), sched.clone());
-    let flows = ByTy(HashMap::from([
-        (
-            30,
-            flow(move |_| {
-                ran_flow.fetch_add(1, Ordering::SeqCst);
-            }),
-        ),
-        (
-            40,
-            flow(move |_| {
-                sched_flow.fetch_add(1, Ordering::SeqCst);
-            }),
-        ),
-    ]));
-    let (source, minus, kept, delayed) = (
-        clock::new_id(),
-        clock::new_id(),
-        clock::new_id(),
-        clock::new_id(),
-    );
-    let due = clock::now() + TimeDelta::seconds(1);
-    let seed = move |conn: &mut Connection| -> Result<()> {
-        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)", [source.to_string()])?;
-        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)", [minus.to_string(), source.to_string()])?;
-        conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, '\"e\"', NULL, 0)", [kept.to_string(), source.to_string()])?;
-        _events::factory()
-            .id(delayed.to_string())
-            .ty(40)
-            .data("\"d\"")
-            .run_at(due.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .status(0)
-            .insert(conn)?;
-        Ok(())
-    };
-    let app = App::start(NAME, flows, seed).await?;
-    app.signal.send(())?;
-    // When the scheduled event is due while the default lane's chain-failing event is held
-    for _ in 0..150 {
-        app.signal.send(())?;
-        tokio::time::advance(Duration::from_millis(20)).await;
-        tokio::task::yield_now().await;
-    }
-    assert!(clock::now() > due);
-
-    // Then the scheduled lane has not started it ahead of the held event
-    assert_eq!(
-        sched.load(Ordering::SeqCst),
-        0,
-        "the scheduled event ran ahead"
-    );
-
-    // and once the chain can be read both run
-    let store = store_of(NAME);
-    ready(&store)?.execute(
-        "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
-        [source.to_string()],
-    )?;
-    let both = || ran.load(Ordering::SeqCst) == 1 && sched.load(Ordering::SeqCst) == 1;
-    assert!(until(Duration::from_secs(5), both).await);
-    app.stop().await
-}
-
-/// The runs a flow saw: the task each was in, and its data.
-type Runs = Arc<Mutex<Vec<(Option<tokio::task::Id>, String)>>>;
-
-#[tokio::test(start_paused = true)]
-async fn two_events_given_back_are_held_in_id_order() -> Result<()> {
-    const NAME: &str = "two_events_given_back_are_held_in_id_order";
-    if !child(NAME, "[lane.items]\ntys = [30]\nworkers = 3\n")? {
-        return Ok(());
-    }
-    let (g1, g2) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
-    let (_o1, _o2) = (Opens(g1.clone()), Opens(g2.clone()));
-    let runs: Runs = Arc::default();
-    let (rr, a, b) = (runs.clone(), g1.clone(), g2.clone());
-    let flows = ByTy(HashMap::from([(
-        30,
-        flow(move |row| {
-            rr.lock()
-                .unwrap()
-                .push((tokio::task::try_id(), row.data.clone()));
-            if row.data == "\"e3\"" {
-                a.wait();
-            }
-            if row.data == "\"e5\"" {
-                b.wait();
-            }
-        }),
-    )]));
-    let (s1, m1, s2, m2) = (
-        clock::new_id(),
-        clock::new_id(),
-        clock::new_id(),
-        clock::new_id(),
-    );
-    let es: Vec<Uuid> = (0..6).map(|_| clock::new_id()).collect();
-    let es2 = es.clone();
-    let seed = move |conn: &mut Connection| -> Result<()> {
-        for (s, m) in [(s1, m1), (s2, m2)] {
-            conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, NULL, 31, X'00', NULL, 0)", [s.to_string()])?;
-            conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 31, '\"no\"', NULL, -1)", [m.to_string(), s.to_string()])?;
-        }
-        for (i, e) in es2.iter().enumerate() {
-            let src = match i {
-                1 => Some(s1.to_string()),
-                3 => Some(s2.to_string()),
-                _ => None,
-            };
-            conn.execute("INSERT INTO _events (id, source, ty, data, run_at, status) VALUES (?1, ?2, 30, ?3, NULL, 0)",
-                rusqlite::params![e.to_string(), src, format!("\"e{}\"", i + 1)])?;
-        }
-        Ok(())
-    };
-    let app = App::start(NAME, flows, seed).await?;
-    app.signal.send(())?;
-    let failed = |id: Uuid| {
-        lines()
-            .iter()
-            .any(|l| l.contains("could not read the chain") && l.contains(&id.to_string()))
-    };
-    assert!(
-        until(Duration::from_secs(5), || failed(es[1])).await,
-        "e2 never failed"
-    );
-    until(Duration::from_millis(100), || false).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    g1.open();
-    assert!(
-        until(Duration::from_secs(5), || failed(es[3])).await,
-        "e4 never failed"
-    );
-    until(Duration::from_millis(100), || false).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    let store = store_of(NAME);
-    for s in [s1, s2] {
-        ready(&store)?.execute(
-            "UPDATE _events SET data = '\"s\"' WHERE id = ?1",
-            [s.to_string()],
-        )?;
-    }
-    app.send(30, "e7", None)?;
-    let has = |d: &str| runs.lock().unwrap().iter().any(|(_, x)| x == d);
-    let all = until(Duration::from_secs(5), || {
-        has("\"e2\"") && has("\"e4\"") && has("\"e7\"")
-    })
-    .await;
-    let got = runs.lock().unwrap().clone();
-    g2.open();
-    assert!(all, "{got:?}");
-
-    // Then the earlier event runs before the later one
-    let pos = |d: &str| got.iter().position(|(_, x)| x == d);
-    let (p2, p4) = (pos("\"e2\""), pos("\"e4\""));
-    assert!(p2.is_some() && p2 < p4, "{got:?}");
     app.stop().await
 }

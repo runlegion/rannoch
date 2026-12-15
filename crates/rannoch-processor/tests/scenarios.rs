@@ -23,7 +23,7 @@ use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Ask, Config, Error, Event, Rannoch, Status, clock};
 use rannoch_events::Events;
 use rannoch_processor::{Action, FlowDoc, Processor, Sig, check};
-use rannoch_queue::{Flow, Flows, Queue, Settings};
+use rannoch_queue::{Flows, Queue, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, StatementStatus};
@@ -2342,37 +2342,11 @@ fn traced(path: &Path) -> Result<(Connection, Stepped)> {
     Ok((conn, stepped))
 }
 
-/// The queue's flows, `inner`'s, each run noting the task it ran in.
-struct Noted {
-    inner: Arc<Processor<Ty, Value>>,
-    tasks: Arc<Mutex<std::collections::HashSet<tokio::task::Id>>>,
-}
-
-impl Flows<Ty, Value> for Noted {
-    fn flow(&self, ty: u16) -> Option<Arc<Flow<Ty, Value>>> {
-        let flow = self.inner.flow(ty)?;
-        let tasks = self.tasks.clone();
-        let run = move |event: &rannoch_queue::Row,
-                        root: &rannoch_queue::Row,
-                        sender: &rannoch_core::Sender<Ty, Value>| {
-            if let Some(task) = tokio::task::try_id() {
-                tasks
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(task);
-            }
-            (flow.run)(event, root, sender)
-        };
-        Some(Arc::new(Flow { run: Box::new(run) }))
-    }
-}
-
 /// What a traced run of events came to: the statements the queue's connection and the
-/// processor's finished, and the tasks the runs were in.
+/// processor's finished.
 struct Traced {
     queue: Vec<(String, i32)>,
     processor: Vec<(String, i32)>,
-    tasks: usize,
 }
 
 /// Seeds `events` (ty, data) into a fresh store with the payments table, runs them through the
@@ -2402,16 +2376,11 @@ async fn traced_run(name: &str, events: &[(u16, Value)]) -> Result<Traced> {
         ..Config::default()
     })?;
     let (queue_conn, queue_notes) = traced(&path)?;
-    let tasks = Arc::default();
-    let noted = Arc::new(Noted {
-        inner: processor,
-        tasks: Arc::clone(&tasks),
-    });
     let settings = Settings {
         attempts: 1,
         ..Settings::new(Duration::from_millis(100))
     };
-    let running = Queue::start(queue_conn, wake, rannoch.sender(), noted, settings);
+    let running = Queue::start(queue_conn, wake, rannoch.sender(), processor, settings);
     let read = ready(&path)?;
     let count = || {
         let sql = "SELECT count(*) FROM _events WHERE status = 2 AND source IS NOT NULL";
@@ -2428,16 +2397,14 @@ async fn traced_run(name: &str, events: &[(u16, Value)]) -> Result<Traced> {
     shutdown(rannoch).await;
     assert_eq!(join(running).await, Ok(()));
     let taken = |notes: &Stepped| notes.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let tasks = tasks.lock().unwrap_or_else(PoisonError::into_inner).len();
     Ok(Traced {
         queue: taken(&queue_notes),
         processor: taken(&processor_notes),
-        tasks,
     })
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_lane_runs_a_thousand_events_in_groups_and_prepares_no_statement_again() {
+async fn a_lane_runs_a_thousand_events_and_prepares_no_statement_again() {
     // Given a thousand events of one ty whose flow has one step
     let events: Vec<(u16, Value)> = (0..1000)
         .map(|i| (86, json!({ "order": format!("o{i}"), "amount": 1 })))
@@ -2453,14 +2420,6 @@ async fn a_lane_runs_a_thousand_events_in_groups_and_prepares_no_statement_again
     for (sql, again) in run.queue.iter().chain(&run.processor) {
         assert_eq!(*again, 0, "prepared again: {sql}");
     }
-
-    // and the lane ran them in at most ceil(1000 / 256) + 1 tasks
-    assert!(run.tasks >= 1, "no run noted its task");
-    assert!(
-        run.tasks <= 1000_usize.div_ceil(256) + 1,
-        "{} tasks",
-        run.tasks
-    );
 }
 
 #[tokio::test(start_paused = true)]
