@@ -1,16 +1,22 @@
-//! FR-RANNOCH-121's scenarios (`@criterion-FR-RANNOCH-121-c1` to `-c6`) over the test app of
-//! `tests/app`, its flows run by rannoch-processor over the real store and queue. c3 and c6 run
+//! FR-RANNOCH-121's scenarios (`@criterion-FR-RANNOCH-121-c1` to `-c6`) over the processors of
+//! this crate, registered by the app and wired by its flow files, run over the real store and
+//! queue; and the test app of `tests/app`, built with and without the onnx feature. c3 and c6 run
 //! with the `tract` feature, c5 without it. c5 and c6 embed with the fixture model2vec model of
 //! `tests/fixtures/model2vec`, which `tests/fixtures/generate.rs` writes; no scenario reaches the
 //! network.
+//!
+//! The settings load once in a process, so every app here reads the same flow files: add, embed
+//! and classify, each followed by a processor that gives back what it is given. Every app
+//! registers all six.
 //!
 //! Every test runs with the clock frozen (`#[tokio::test(start_paused = true)]`): a wait sleeps on
 //! tokio's time, which auto-advances while the app's tasks wait, and the blocking calls
 //! (`Rannoch::shutdown`, `Queue::join`) run through `spawn_blocking`. The two scenarios of
 //! `clock.feature` read the crate's code and tests for that.
 
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use std::{fs, process::Command};
 
@@ -19,12 +25,16 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Rannoch, clock};
 use rannoch_events::Events;
-use rannoch_processor::{Action, Processor, Sig};
-use rannoch_processor_onnx::{Classify, Embed, Infer, Model};
+use rannoch_flow::Wired;
+use rannoch_processor::{Processor, Registry};
+use rannoch_processor_onnx::{Classify, Embed, Infer, Label, Model, Vector};
 use rannoch_queue::{Flows, Queue, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -43,6 +53,22 @@ const LABELS: [(&str, &str); 3] = [
     ("praise", "thank you, this is great and I love it"),
 ];
 
+/// The flow files every app here reads, each a step and the processor that follows it.
+const FLOWS: [(&str, &str); 3] = [
+    (
+        "add",
+        r#"{"name": "add", "steps": [{"do": "add", "next": "sum"}, {"do": "sum"}]}"#,
+    ),
+    (
+        "embed",
+        r#"{"name": "embed", "steps": [{"do": "embed", "next": "vector"}, {"do": "vector"}]}"#,
+    ),
+    (
+        "classify",
+        r#"{"name": "classify", "steps": [{"do": "classify", "next": "label"}, {"do": "label"}]}"#,
+    ),
+];
+
 fn tmp(name: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
@@ -54,37 +80,90 @@ fn ready(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn sig(action: &str) -> Result<Sig> {
-    let sigs: Vec<Sig> = serde_json::from_str(include_str!("app/signatures.json"))?;
-    let sig = sigs.into_iter().find(|s| s.action == action);
-    sig.ok_or(format!("no sig {action}").into())
+/// Writes the flow files and loads settings naming their folder, once for the process.
+fn settings() -> std::result::Result<(), String> {
+    static DONE: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    let write = || -> Result<()> {
+        let dir = tmp("flows");
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir)?;
+        for (name, flow) in FLOWS {
+            fs::write(dir.join(format!("{name}.json")), flow)?;
+        }
+        let settings = tmp("app.toml");
+        fs::write(&settings, format!("[flow]\ndir = '{}'\n", dir.display()))?;
+        Ok(rannoch_settings::load(&settings)?)
+    };
+    let done = DONE.get_or_init(|| write().map_err(|e| e.to_string()));
+    done.clone()
 }
 
-/// The test app's flows, checked against its `signatures.json` as its build checks them.
-fn flows() -> Result<String> {
-    let mut docs = Vec::new();
-    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/app/flows"))? {
-        let entry = entry?;
-        let doc = serde_json::from_str(&fs::read_to_string(entry.path())?)?;
-        docs.push((entry.file_name().to_string_lossy().into_owned(), doc));
+/// A processor that gives back what it is given: the processor that follows each step here.
+struct Keep<T>(PhantomData<fn(T) -> T>);
+
+impl<T: Serialize + DeserializeOwned + 'static> Processor for Keep<T> {
+    type Input = T;
+    type Output = T;
+    fn up(&self, input: T, _: Uuid) -> std::result::Result<T, String> {
+        Ok(input)
     }
-    docs.sort_by(|a, b| a.0.cmp(&b.0));
-    let sigs: Vec<Sig> = serde_json::from_str(include_str!("app/signatures.json"))?;
-    rannoch_processor::check(&docs, &sigs).map_err(|e| e.join("\n").into())
+    fn down(&self, _: T, _: Uuid) -> std::result::Result<(), String> {
+        Ok(())
+    }
 }
 
-/// The app: its database, the queue's signal, rannoch, the queue, and rannoch-processor.
+/// The model2vec model this build embeds with: the fixture's own, or for the `tract` feature,
+/// which cannot load it, its export to the target dir as `<name>.onnx`.
+#[cfg_attr(
+    not(feature = "tract"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the tract build's export can fail"
+    )
+)]
+fn text_model(name: &str) -> Result<PathBuf> {
+    #[cfg(feature = "tract")]
+    return export(Path::new(MODEL), &tmp(&format!("{name}.onnx")));
+    #[cfg(not(feature = "tract"))]
+    {
+        let _ = name;
+        Ok(Path::new(MODEL).join("onnx/model.onnx"))
+    }
+}
+
+/// The app's processors: add over the Add model; embed, and classify choosing among `labels`,
+/// each over the model2vec model `model`; and the processor that follows each.
+fn registry(model: &Path, labels: &[(&str, &str)]) -> Result<Registry<u16>> {
+    let tokenizer = fs::read_to_string(Path::new(MODEL).join("tokenizer.json"))?;
+    let embed = || -> Result<Embed> { Ok(Embed::new(Model::open(model)?, &tokenizer)?) };
+    let mut registry = Registry::default();
+    registry.register("add", 10, Infer::new(Model::open(Path::new(ADD))?))?;
+    registry.register(
+        "sum",
+        11,
+        Keep::<std::collections::BTreeMap<String, f64>>(PhantomData),
+    )?;
+    registry.register("embed", 20, embed()?)?;
+    registry.register("vector", 21, Keep::<Vector>(PhantomData))?;
+    registry.register("classify", 30, Classify::new(embed()?, labels)?)?;
+    registry.register("label", 31, Keep::<Label>(PhantomData))?;
+    Ok(registry)
+}
+
+/// The app: its database, the queue's signal, rannoch, the queue, and its wired processors.
 struct App(
     Connection,
     UnboundedSender<()>,
     Rannoch<u16, Value>,
     Queue,
-    Arc<Processor<u16, Value>>,
+    Arc<Wired<u16, Value>>,
 );
 
 impl App {
-    /// The app over a fresh store, every migration applied by opening rannoch once.
-    async fn start(name: &str, actions: Vec<Arc<dyn Action>>) -> Result<Self> {
+    /// The app over a fresh store, every migration applied by opening rannoch once; its embed
+    /// and classify over the model2vec model `model`, classify choosing among `labels`.
+    async fn start(name: &str, model: &Path, labels: &[(&str, &str)]) -> Result<Self> {
+        settings()?;
         drop(fs::remove_dir_all(tmp(name)));
         fs::create_dir_all(tmp(name))?;
         let path = tmp(name).join("store.db");
@@ -96,18 +175,23 @@ impl App {
         };
         let migrated = Rannoch::<u16, Value>::open(config(None))?;
         tokio::task::spawn_blocking(move || migrated.shutdown()).await?;
-        let processor = Arc::new(Processor::new(&flows()?, actions, ready(&path)?)?);
+        let wired = Arc::new(Wired::read(registry(model, labels)?)?);
         let (signal, wake) = mpsc::unbounded_channel();
         let events = Events::new(ready(&path)?, signal.clone());
         let rannoch = Rannoch::open(config(Some(Arc::new(events) as Arc<dyn Append<_, _>>)))?;
-        let (flows, settings) = (processor.clone(), Settings::new(Duration::from_millis(100)));
+        let (flows, settings) = (wired.clone(), Settings::new(Duration::from_millis(100)));
         let queue = Queue::start(ready(&path)?, wake, rannoch.sender(), flows, settings);
-        Ok(App(ready(&path)?, signal, rannoch, queue, processor))
+        Ok(App(ready(&path)?, signal, rannoch, queue, wired))
     }
 
     /// The (ty, status, data) of every row about an event of `ty` with `data`, from the app's
-    /// forgr factory, once its flow has sent its 2 or its -1.
-    async fn ran(&self, ty: i64, data: &Value) -> Result<Vec<(i64, i64, Value)>> {
+    /// forgr factory, once `ended` holds of them.
+    async fn ran(
+        &self,
+        ty: i64,
+        data: &Value,
+        ended: impl Fn(&[(i64, i64, Value)]) -> bool,
+    ) -> Result<Vec<(i64, i64, Value)>> {
         let id = clock::new_id().to_string();
         let row = _events::factory().id(id.clone()).ty(ty);
         row.data(data.to_string()).status(0).insert(&self.0)?;
@@ -117,20 +201,25 @@ impl App {
         loop {
             let rows = select.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             let rows: Vec<(i64, i64, String)> = rows.collect::<rusqlite::Result<_>>()?;
-            if rows.iter().any(|r| r.1 == 2 || r.1 == -1) {
-                let row = |r: (i64, i64, String)| Ok((r.0, r.1, serde_json::from_str(&r.2)?));
-                return rows.into_iter().map(row).collect();
+            let row = |r: (i64, i64, String)| Ok((r.0, r.1, serde_json::from_str(&r.2)?));
+            let rows = rows.into_iter().map(row).collect::<Result<Vec<_>>>()?;
+            if ended(&rows) {
+                return Ok(rows);
             }
             assert!(start.elapsed() < Duration::from_secs(10), "{ty} {data} ran");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
-    /// The (ty, data) of every next sent about an event of `ty` with `data` once its flow has
-    /// sent its 2.
+    /// The (ty, data) of every next sent about an event of `ty` with `data` once its step has
+    /// sent its 2, which carries nothing, and the processor that follows it has its event.
     async fn hand(&self, ty: i64, data: &Value) -> Result<Vec<(i64, Value)>> {
-        let rows = self.ran(ty, data).await?;
-        assert!(rows.iter().any(|r| r.1 == 2), "{ty} {data}: {rows:?}");
+        let ended = |r: &(i64, i64, Value)| r.1 == -1 || (r.1 == 0 && r.0 != ty);
+        let rows = self.ran(ty, data, |rows| rows.iter().any(ended)).await?;
+        assert!(
+            rows.iter().any(|r| r.1 == 2 && r.2.is_null()),
+            "{ty} {data}: {rows:?}"
+        );
         Ok(rows
             .into_iter()
             .filter(|r| r.1 == 0)
@@ -138,18 +227,20 @@ impl App {
             .collect())
     }
 
-    /// The data of the -1 the flow for `ty` sends about `data`, which must send no next and no
+    /// The data of the -1 the step for `ty` sends about `data`, which must send no next and no
     /// 2; a row of `ty` at 0 is the queue's retry.
     #[cfg(not(feature = "tract"))]
     async fn failed(&self, ty: i64, data: &Value) -> Result<Value> {
-        let rows = self.ran(ty, data).await?;
+        let rows = self
+            .ran(ty, data, |rows| rows.iter().any(|r| r.1 == -1))
+            .await?;
         let sent = |r: &(i64, i64, Value)| r.1 == 2 || (r.1 == 0 && r.0 != ty);
         assert!(!rows.iter().any(sent), "{ty} {data}: {rows:?}");
         let failed = rows.into_iter().find(|r| r.1 == -1);
         Ok(failed.ok_or("no -1")?.2)
     }
 
-    /// The `field` of the one next the flow for `ty` sends about `text`.
+    /// The `field` of the one next the step for `ty` sends about `text`.
     async fn ask(&self, ty: i64, text: &str, field: &str) -> Result<Value> {
         let next = self.hand(ty, &json!({ "text": text })).await?;
         Ok(next.first().map_or(Value::Null, |n| n.1[field].clone()))
@@ -168,7 +259,7 @@ impl App {
         Ok(())
     }
 
-    /// The `field` of the one next the flow for `ty` sends about each of `texts`, in order.
+    /// The `field` of the one next the step for `ty` sends about each of `texts`, in order.
     async fn ask_each(&self, ty: i64, texts: &[&str], field: &str) -> Result<Vec<Value>> {
         let mut answers = Vec::new();
         for text in texts {
@@ -176,32 +267,6 @@ impl App {
         }
         Ok(answers)
     }
-}
-
-/// The app's embed and classify, each over the model file `model`, classify choosing among
-/// `labels`.
-fn text_actions(
-    model: &Path,
-    tokenizer: &str,
-    labels: &[(&str, &str)],
-) -> Result<Vec<Arc<dyn Action>>> {
-    let embed = || -> Result<_> { Ok(Embed::new(sig("embed")?, Model::open(model)?, tokenizer)?) };
-    let classify = Classify::new(sig("classify")?, embed()?, labels)?;
-    Ok(vec![Arc::new(embed()?), Arc::new(classify)])
-}
-
-/// The app over a fresh store `name`, its embed and classify over the fixture model2vec model,
-/// classify choosing among `labels`. Like c5, it runs without the `tract` feature, which cannot
-/// load the fixture's model.
-#[cfg(not(feature = "tract"))]
-async fn fixture(name: &str, labels: &[(&str, &str)]) -> Result<App> {
-    let model = Path::new(MODEL);
-    let tokenizer = fs::read_to_string(model.join("tokenizer.json"))?;
-    App::start(
-        name,
-        text_actions(&model.join("onnx/model.onnx"), &tokenizer, labels)?,
-    )
-    .await
 }
 
 /// Runs cargo with `args` on the test app of `tests/app`, the workspace's Cargo.lock copied in:
@@ -233,19 +298,25 @@ async fn a_flow_step_runs_a_local_model() -> Result<()> {
     // When the app is built
     // Then the build succeeds
     cargo(&["build", "-q", "-p", "app", "--features", "onnx"])?;
-    let ran = String::from_utf8(Command::new(tmp("app-target/debug/app")).output()?.stdout)?;
-    assert!(ran.lines().any(|l| l == "40 true"), "{ran}");
+    let mut app = Command::new(tmp("app-target/debug/app"));
+    let app = app.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/app"));
+    let ran = String::from_utf8(app.output()?.stdout)?;
+    assert_eq!(
+        ran.lines().collect::<Vec<_>>(),
+        ["20 true", "30 true"],
+        "{ran}"
+    );
 
     // Given an app that enables the onnx feature, built with a flow whose step runs the
     // one-node Add model, kept as a local file
-    let add = Infer::new(sig("add")?, Model::open(Path::new(ADD))?);
-    let app = App::start("runs_a_local_model", vec![Arc::new(add)]).await?;
+    let name = "runs_a_local_model";
+    let app = App::start(name, &text_model(name)?, &LABELS).await?;
     assert!(app.4.flow(10).is_some());
 
     // When the queue hands rannoch-processor an event whose inputs are 2.5 and 4.0
     // Then the step's next carries the sum 6.5
     let nexts = app.hand(10, &json!({ "a": 2.5, "b": 4.0 })).await?;
-    assert_eq!(nexts, [(11, json!({ "sum": 6.5 }))]);
+    assert_eq!(nexts, [(11, json!({ "y": 6.5 }))]);
     app.stop().await
 }
 
@@ -255,14 +326,11 @@ async fn a_flow_embeds_and_classifies_text_with_a_local_model() -> Result<()> {
     // Given an app that enables the onnx feature, built with flows whose steps embed and
     // classify text with the fixture model2vec model, kept as a local file, classify's labels
     // being bug, question and praise, each with a description
-    let model = Path::new(MODEL);
-    let tokenizer = fs::read_to_string(model.join("tokenizer.json"))?;
-    let actions = text_actions(&model.join("onnx/model.onnx"), &tokenizer, &LABELS)?;
-    let app = App::start("embeds_and_classifies", actions).await?;
+    let name = "embeds_and_classifies";
+    let app = App::start(name, &text_model(name)?, &LABELS).await?;
 
     // When the queue hands rannoch-processor an event to embed a text, twice
     // Then each next carries a vector of 8 numbers, identical both times
-    // (the processor checks each next's vector is a list<number>, as embed's sig gives)
     let once = app.ask(20, TEXTS[0], "vector").await?;
     assert_eq!(once.as_array().map(Vec::len), Some(8));
     assert_eq!(app.ask(20, TEXTS[0], "vector").await?, once);
@@ -284,8 +352,8 @@ async fn a_flow_embeds_and_classifies_text_with_a_local_model() -> Result<()> {
 async fn a_local_model_gives_the_same_answers_through_tract_as_through_ort() -> Result<()> {
     // Given an app that enables the onnx feature with the tract feature, built with a flow
     // whose step runs the one-node Add model, kept as a local file
-    let add = Infer::new(sig("add")?, Model::open(Path::new(ADD))?);
-    let app = App::start("same_answers", vec![Arc::new(add)]).await?;
+    let name = "same_answers";
+    let app = App::start(name, &text_model(name)?, &LABELS).await?;
 
     // When the queue hands rannoch-processor events whose inputs are (2.5, 4.0), (-1.0, 0.25),
     // (1e6, 3.0) and (0, 0)
@@ -295,7 +363,7 @@ async fn a_local_model_gives_the_same_answers_through_tract_as_through_ort() -> 
         let nexts = app.hand(10, &json!({ "a": a, "b": b })).await?;
         let by_ort = ort(Path::new(ADD), vec![("a", vec![a]), ("b", vec![b])])?[0];
         assert_eq!(by_ort, a + b, "{a} + {b} through ort");
-        assert_eq!(nexts, [(11, json!({ "sum": by_ort }))], "{a} + {b}");
+        assert_eq!(nexts, [(11, json!({ "y": by_ort }))], "{a} + {b}");
     }
     app.stop().await
 }
@@ -314,12 +382,12 @@ fn ort<T: ort::tensor::PrimitiveTensorElementType + std::fmt::Debug + Clone + 's
 }
 
 /// The model2vec model in `model` as a Loop-free export, written from its `model.safetensors`
-/// with tract-onnx's protobuf types into the target dir: Gather of its embeddings matrix by
-/// `input_ids`, `ReduceMean` over the tokens, then `ReduceL2` and Div, as its config's normalize
-/// asks; opset 13.
+/// with tract-onnx's protobuf types to `path`: Gather of its embeddings matrix by `input_ids`,
+/// `ReduceMean` over the tokens, then `ReduceL2` and Div, as its config's normalize asks; opset
+/// 13.
 #[cfg(feature = "tract")]
 #[expect(clippy::field_reassign_with_default)]
-fn export(model: &Path) -> Result<PathBuf> {
+fn export(model: &Path, path: &Path) -> Result<PathBuf> {
     use tract_onnx::pb::tensor_shape_proto::{Dimension, dimension::Value::DimParam};
     use tract_onnx::pb::{attribute_proto::AttributeType, tensor_proto::DataType, *};
     let bytes = fs::read(model.join("model.safetensors"))?;
@@ -382,9 +450,8 @@ fn export(model: &Path) -> Result<PathBuf> {
         graph: Some(graph),
         ..ModelProto::default()
     };
-    let path = tmp("export.onnx");
-    fs::write(&path, prost::Message::encode_to_vec(&model))?;
-    Ok(path)
+    fs::write(path, prost::Message::encode_to_vec(&model))?;
+    Ok(path.to_owned())
 }
 
 /// The word-piece ids of `text`, as the onnx feature's build feeds them, for the ort reference.
@@ -422,12 +489,12 @@ fn ids(vocab: &Value, text: &str) -> Vec<i64> {
 async fn a_tract_build_runs_the_model_shipped_as_an_export_tract_can_load() -> Result<()> {
     // Given the fixture model2vec model shipped as a Loop-free export, Gather and ReduceMean
     // with the L2 step its config's normalize asks for, kept as a local file
-    let model = Path::new(MODEL);
-    let export = export(model)?;
+    let (model, name) = (Path::new(MODEL), "tract_build");
+    let export = text_model(name)?;
     // And one app built with the onnx feature and one built with the tract feature, each with
     // flows that embed and classify text with that export
     let tokenizer = fs::read_to_string(model.join("tokenizer.json"))?;
-    let app = App::start("tract_build", text_actions(&export, &tokenizer, &LABELS)?).await?;
+    let app = App::start(name, &export, &LABELS).await?;
     let vocab = serde_json::from_str::<Value>(&tokenizer)?["model"]["vocab"].take();
     let unit = |v: Vec<f32>| {
         let n = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
@@ -471,14 +538,16 @@ async fn a_tract_build_runs_the_model_shipped_as_an_export_tract_can_load() -> R
 #[tokio::test(start_paused = true)]
 async fn a_text_that_is_missing_or_not_a_string_fails_its_step() -> Result<()> {
     // Given an app whose flows embed and classify text with the fixture model2vec model
-    let app = fixture("a_text_that_is_missing", &LABELS).await?;
+    let name = "a_text_that_is_missing";
+    let app = App::start(name, &text_model(name)?, &LABELS).await?;
 
     // When an event to embed holds no text, and an event to classify holds a number as its text
-    // Then each one's -1 names text, and no next is sent
+    // Then each one's -1 is serde's message, and no next is sent
     let embed = app.failed(20, &json!({})).await?;
-    assert_eq!(embed, json!("embed takes text, a string"));
+    assert_eq!(embed, json!("missing field `text`"));
     let classify = app.failed(30, &json!({ "text": 5 })).await?;
-    assert_eq!(classify, json!("classify takes text, a string"));
+    let said = "invalid type: integer `5`, expected a string";
+    assert_eq!(classify, json!(said));
     app.stop().await
 }
 
@@ -487,15 +556,14 @@ async fn a_text_that_is_missing_or_not_a_string_fails_its_step() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn a_text_with_no_word_in_the_vocabulary_fails_its_step() -> Result<()> {
     // Given an app whose flows embed and classify text with the fixture model2vec model
-    let app = fixture("a_text_with_no_word", &LABELS).await?;
+    let name = "a_text_with_no_word";
+    let app = App::start(name, &text_model(name)?, &LABELS).await?;
 
     // When an event to embed holds a text none of whose words is in the fixture's vocabulary
     // Then its -1 says so, and no next is sent
     let embed = app.failed(20, &json!({ "text": "zzz qqq" })).await?;
-    assert_eq!(
-        embed,
-        json!("embed: no word of the text is in the vocabulary")
-    );
+    let said = "no word of the text is in the vocabulary";
+    assert_eq!(embed, json!(said));
     app.stop().await
 }
 
@@ -504,7 +572,8 @@ async fn a_text_with_no_word_in_the_vocabulary_fails_its_step() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn classify_with_no_labels_fails_its_step() -> Result<()> {
     // Given an app whose classify, over the fixture model2vec model, has no labels
-    let app = fixture("classify_with_no_labels", &[]).await?;
+    let name = "classify_with_no_labels";
+    let app = App::start(name, &text_model(name)?, &[]).await?;
 
     // When an event to classify a text is handed over
     // Then its -1 says classify has no labels, and no next is sent
@@ -536,7 +605,7 @@ fn sources() -> std::io::Result<Vec<(PathBuf, String)>> {
 async fn rannoch_processor_onnx_calls_no_real_time_function() -> Result<()> {
     // Given rannoch-processor-onnx's code and tests
     let files = sources()?;
-    assert!(files.len() >= 5, "{files:?}");
+    assert!(files.len() >= 4, "{files:?}");
 
     // When they are read for a call to any real-time function; the opening paren is added here,
     // so this list is not itself a call

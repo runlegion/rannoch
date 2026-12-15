@@ -1,19 +1,28 @@
-//! The app: loads the flows its build compiled in and prints each flow's ty and whether it
-//! loaded.
+//! The app: registers embed and classify over the fixture model2vec model, reads its flow files
+//! from `flows` in the folder it runs in, and prints each processor's number and whether the
+//! queue runs it.
 
-#[cfg(feature = "onnx")]
-use rannoch_processor_onnx as _;
-use rannoch_processor::{FlowDoc, Processor};
+use rannoch_flow::Wired;
+use rannoch_processor::Registry;
 use rannoch_queue::Flows;
 use serde_json::Value;
 
-const FLOWS: &str = include_str!(concat!(env!("OUT_DIR"), "/flows.json"));
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let events = rusqlite::Connection::open_in_memory()?;
-    let processor: Processor<u16, Value> = Processor::new(FLOWS, Vec::new(), events)?;
-    for doc in serde_json::from_str::<Vec<FlowDoc>>(FLOWS)? {
-        println!("{} {}", doc.ty, processor.flow(doc.ty).is_some());
+    let mut registry = Registry::<u16>::default();
+    #[cfg(feature = "onnx")]
+    {
+        use rannoch_processor_onnx::{Classify, Embed, Model};
+        let model = std::path::Path::new("../fixtures/model2vec");
+        let tokenizer = std::fs::read_to_string(model.join("tokenizer.json"))?;
+        let embed = || Embed::new(Model::open(&model.join("onnx/model.onnx"))?, &tokenizer);
+        registry.register("embed", 20, embed()?)?;
+        let labels = [("bug", "the app crashed with an error and is broken")];
+        registry.register("classify", 30, Classify::new(embed()?, &labels)?)?;
+    }
+    let tys: Vec<u16> = registry.tys().collect();
+    let wired = Wired::<u16, Value>::read(registry)?;
+    for ty in tys {
+        println!("{ty} {}", wired.flow(ty).is_some());
     }
     Ok(())
 }

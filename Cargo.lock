@@ -1269,6 +1269,7 @@ dependencies = [
  "migratr",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-flow",
  "rannoch-processor",
  "rannoch-queue",
  "rannoch-settings",
@@ -1316,6 +1317,22 @@ dependencies = [
  "log",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-settings",
+ "rannoch-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "rannoch-flow"
+version = "0.3.1"
+dependencies = [
+ "log",
+ "rannoch-core",
+ "rannoch-events",
  "rannoch-processor",
  "rannoch-queue",
  "rannoch-settings",
@@ -1333,8 +1350,6 @@ version = "0.3.1"
 dependencies = [
  "rannoch-core",
  "rannoch-events",
- "rannoch-processor",
- "rannoch-queue",
  "rannoch-settings",
  "rannoch-store",
  "rusqlite",
@@ -1347,13 +1362,6 @@ dependencies = [
 name = "rannoch-processor"
 version = "0.3.1"
 dependencies = [
- "chrono",
- "log",
- "rannoch-core",
- "rannoch-events",
- "rannoch-queue",
- "rannoch-store",
- "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -1366,10 +1374,13 @@ version = "0.3.1"
 dependencies = [
  "rannoch-core",
  "rannoch-events",
+ "rannoch-flow",
  "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
  "rannoch-store",
  "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",
@@ -1383,13 +1394,17 @@ dependencies = [
  "prost",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-flow",
  "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
  "rannoch-store",
  "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
  "tract-onnx",
+ "uuid",
 ]
 
 [[package]]
@@ -1398,10 +1413,13 @@ version = "0.3.1"
 dependencies = [
  "rannoch-core",
  "rannoch-events",
+ "rannoch-flow",
  "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
  "rannoch-store",
  "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",
@@ -1415,6 +1433,7 @@ dependencies = [
  "log",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-flow",
  "rannoch-processor",
  "rannoch-settings",
  "rannoch-store",
@@ -2180,6 +2199,7 @@ checksum = "bed99139f7dac9b5cfe5f17be4d66dc7079a34dee1d74bcc77217119240e267c"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

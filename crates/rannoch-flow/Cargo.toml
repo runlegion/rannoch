@@ -1,0 +1,26 @@
+[package]
+name = "rannoch-flow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4"
+rannoch-core = { path = "../rannoch-core" }
+rannoch-processor = { path = "../rannoch-processor" }
+rannoch-queue = { path = "../rannoch-queue" }
+rannoch-settings = { path = "../rannoch-settings" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = "1"
+
+[dev-dependencies]
+rannoch-core = { path = "../rannoch-core", features = ["testing"] }
+rannoch-events = { path = "../rannoch-events" }
+rannoch-store = { path = "../rannoch-store" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "test-util", "time"] }
+
+[lints]
+workspace = true

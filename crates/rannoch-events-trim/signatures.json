@@ -1,3 +1,0 @@
-[
-  { "action": "trim", "options": { "older_than_ms": "number" } }
-]

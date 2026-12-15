@@ -7,14 +7,19 @@ publish.workspace = true
 
 [dependencies]
 rannoch-processor = { path = "../rannoch-processor" }
+serde = "1"
 serde_json = "1"
+uuid = "1"
 
 [dev-dependencies]
 rannoch-core = { path = "../rannoch-core", features = ["testing"] }
 rannoch-events = { path = "../rannoch-events" }
+rannoch-flow = { path = "../rannoch-flow" }
 rannoch-queue = { path = "../rannoch-queue" }
+rannoch-settings = { path = "../rannoch-settings" }
 rannoch-store = { path = "../rannoch-store" }
 rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "test-util"] }
 uuid = { version = "1", features = ["v7"] }
 

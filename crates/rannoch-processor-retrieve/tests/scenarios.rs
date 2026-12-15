@@ -1,7 +1,7 @@
 //! FR-RANNOCH-122's scenario from `tests/features/lib.feature` (`@criterion-FR-RANNOCH-122-c1`).
 //! The store is the app's database through the real store, events from the app's forgr
-//! factory, handed over by the real queue to rannoch-processor, as in rannoch-processor's
-//! scenarios; the app's source is a stub behind `Source`.
+//! factory, handed over by the real queue to the processors the app registered and wired with a
+//! flow file; the app's source is a stub behind `Source`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,11 +11,13 @@ use std::time::Duration;
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Rannoch, clock};
 use rannoch_events::Events;
-use rannoch_processor::{FlowDoc, Processor, Sig, check};
+use rannoch_flow::Wired;
+use rannoch_processor::{Processor, Registry};
 use rannoch_processor_retrieve::{Retrieve, Source};
 use rannoch_queue::{Queue, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -30,12 +32,36 @@ impl Source for Stub {
     }
 }
 
-const SIG: &str = r#"{ "action": "lookup", "gives": { "email": "string" } }"#;
-const FLOWS: &str = r#"[
-  {"name": "lookup", "ty": 10, "takes": {"user": "any"},
-   "steps": [{"do": "lookup", "next": {"ty": 11, "shape": {"email": "$email"}}}]},
-  {"name": "found", "ty": 11, "takes": {"email": "string"}, "steps": []}
-]"#;
+/// What the source is given: any user.
+#[derive(Serialize, Deserialize)]
+struct User {
+    user: Value,
+}
+
+/// What the source gives: an email, as a string.
+#[derive(Serialize, Deserialize)]
+struct Email {
+    email: String,
+}
+
+/// The processor that follows the lookup: it gives back the email it is given.
+struct Found;
+impl Processor for Found {
+    type Input = Email;
+    type Output = Email;
+    fn up(&self, input: Email, _: Uuid) -> std::result::Result<Email, String> {
+        Ok(input)
+    }
+    fn down(&self, _: Email, _: Uuid) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The app's flow file: the lookup, then found.
+const FLOW: &str = r#"{ "name": "lookup", "steps": [
+  { "do": "lookup", "next": "found" },
+  { "do": "found" }
+] }"#;
 
 fn ready(path: &Path) -> Result<Connection> {
     match rannoch_store::open(path, &rannoch_core::migrator())? {
@@ -56,7 +82,7 @@ async fn until(done: impl Fn() -> bool) -> bool {
     done()
 }
 
-/// The app's store, rannoch, and the queue handing events to rannoch-processor.
+/// The app's store, rannoch, and the queue handing events to its processors.
 struct App(
     PathBuf,
     tokio::sync::mpsc::UnboundedSender<()>,
@@ -64,11 +90,18 @@ struct App(
     Queue,
 );
 
-/// A fresh store for the app, with every migration applied by opening rannoch once.
+/// A fresh store for the app, with every migration applied by opening rannoch once; and the
+/// app's settings loaded, naming the folder its flow file is in.
 async fn migrated() -> Result<PathBuf> {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("retrieve");
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir)?;
+    let flows = dir.join("flows");
+    fs::create_dir_all(&flows)?;
+    fs::write(flows.join("lookup.json"), FLOW)?;
+    let settings = dir.join("app.toml");
+    fs::write(&settings, format!("[flow]\ndir = '{}'\n", flows.display()))?;
+    rannoch_settings::load(&settings)?;
     let path = dir.join("store.db");
     let store = Some(Arc::new(Store::new(path.clone(), rannoch_core::migrator())) as _);
     let rannoch = Rannoch::<u16, Value>::open(Config {
@@ -80,7 +113,7 @@ async fn migrated() -> Result<PathBuf> {
 }
 
 impl App {
-    fn start(path: PathBuf, processor: Processor<u16, Value>) -> Result<Self> {
+    fn start(path: PathBuf, wired: Wired<u16, Value>) -> Result<Self> {
         let store = Arc::new(Store::new(path.clone(), rannoch_core::migrator()));
         let config = || Config::<u16, Value> {
             store: Some(store.clone()),
@@ -94,7 +127,7 @@ impl App {
             attempts: 1,
             ..Settings::new(Duration::from_millis(100))
         };
-        let (conn, sender, flows) = (ready(&path)?, rannoch.sender(), Arc::new(processor));
+        let (conn, sender, flows) = (ready(&path)?, rannoch.sender(), Arc::new(wired));
         let queue = Queue::start(conn, wake, sender, flows, settings);
         Ok(Self(path, signal, rannoch, queue))
     }
@@ -138,18 +171,16 @@ impl App {
 async fn a_flow_step_queries_an_outside_source_the_app_reaches_through_the_retrieve_trait() {
     // Given a test app that implements the retrieve trait with a stub source, declaring that
     // it gives email as a string
-    let sig: Sig = serde_json::from_str(SIG).unwrap();
-    let retrieve = Arc::new(Retrieve::new(sig.clone(), Arc::new(Stub)));
+    let retrieve = Retrieve::<User, Email>::new(Arc::new(Stub));
 
     // And an app built with a flow whose step queries that source
-    let docs: Vec<FlowDoc> = serde_json::from_str(FLOWS).unwrap();
-    let docs: Vec<(String, FlowDoc)> = docs.into_iter().map(|d| (d.name.clone(), d)).collect();
-    let flows = check(&docs, &[sig]).unwrap();
     let path = migrated().await.unwrap();
-    let events = ready(&path).unwrap();
-    let processor: Processor<u16, Value> = Processor::new(&flows, vec![retrieve], events).unwrap();
+    let mut registry = Registry::<u16>::default();
+    registry.register("lookup", 10, retrieve).unwrap();
+    registry.register("found", 11, Found).unwrap();
+    let wired = Wired::read(registry).unwrap();
 
-    let app = App::start(path, processor).unwrap();
+    let app = App::start(path, wired).unwrap();
 
     // When the queue hands rannoch-processor an event the stub answers with an email string
     let found = app.hand(&json!({ "user": "sam@example.com" })).unwrap();
@@ -163,10 +194,11 @@ async fn a_flow_step_queries_an_outside_source_the_app_reaches_through_the_retri
     // When the stub answers an event with email 7
     let wrong = app.hand(&json!({ "user": 7 })).unwrap();
 
-    // Then the step sends a -1 whose data is 'email as number', and no next
+    // Then the step sends a -1 whose data is serde's message, and no next
     assert!(until(|| app.about(wrong).iter().any(|r| r.0 == -1)).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
     let sent = app.about(wrong);
-    assert_eq!(sent, [(1, json!("taken")), (-1, json!("email as number"))]);
+    let said = json!("invalid type: integer `7`, expected a string");
+    assert_eq!(sent, [(1, json!("taken")), (-1, said)]);
     app.stop().await;
 }

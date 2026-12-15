@@ -1,27 +1,29 @@
 //! #108: each failure the queue meets about an event becomes one -1 for that event, whose data
-//! names the reason. Each test runs the real store, rannoch, `Events`, the queue and
-//! rannoch-processor on the built-in steps of rannoch-processor's fixture `tests/built_in.json`,
-//! over `_events` seeded from the app's forgr factory as a crash or a change to the app's `ty`
-//! leaves it. A run that panics, the runs channel closing and a panic on the queue's task have
-//! no test here: no built-in step panics. Every test runs with the clock frozen.
+//! names the reason. Each test runs the real store, rannoch, `Events`, the queue and the app's
+//! one processor, `order`, whose up always fails, wired by rannoch-flow from a flow file; over
+//! `_events` seeded from the app's forgr factory as a crash or a change to the app's `ty` leaves
+//! it. A run that panics, the runs channel closing and a panic on the queue's task have no test
+//! here. Every test runs with the clock frozen.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rannoch_core::clock::new_id;
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Rannoch};
 use rannoch_events::Events;
-use rannoch_processor::{FlowDoc, Processor, check};
+use rannoch_flow::Wired;
+use rannoch_processor::{Processor, Registry};
 use rannoch_queue::{Queue, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use serde_json::Value;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
-/// The app's `ty`: the built-in flows' 80 to 87, and no other.
+/// The app's `ty`: 80 to 87, and no other.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ty(u16);
 impl From<Ty> for u16 {
@@ -42,8 +44,43 @@ impl TryFrom<u16> for Ty {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// The app's one processor, at 87: it fails every order.
+struct Order;
+
+impl Processor for Order {
+    type Input = Value;
+    type Output = Value;
+    fn up(&self, _: Value, _: Uuid) -> std::result::Result<Value, String> {
+        Err("the order failed".to_owned())
+    }
+    fn down(&self, _: Value, _: Uuid) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Writes the app's flow file and loads settings naming its folder, once for the process and
+/// before rannoch opens.
+fn settings() -> std::result::Result<(), String> {
+    static DONE: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    let write = || -> Result<()> {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("failures-flows");
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("order.json"),
+            r#"{"name": "order", "steps": [{"do": "order"}]}"#,
+        )?;
+        let settings = dir.with_extension("toml");
+        fs::write(&settings, format!("[flow]\ndir = '{}'\n", dir.display()))?;
+        Ok(rannoch_settings::load(&settings)?)
+    };
+    DONE.get_or_init(|| write().map_err(|e| e.to_string()))
+        .clone()
+}
+
 /// A migrated store in a fresh directory `name`, applied by opening rannoch once.
 async fn store(name: &str) -> Result<PathBuf> {
+    settings()?;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
@@ -88,7 +125,7 @@ fn seed(path: &Path, rows: &[Seed<'_>]) -> Result<()> {
 }
 
 /// The app: rannoch over the store with `Events` as its append, and the queue handing each event
-/// to rannoch-processor on the built-in flows.
+/// to its processor.
 struct App {
     signal: mpsc::UnboundedSender<()>,
     rannoch: Rannoch<Ty, Value>,
@@ -97,12 +134,11 @@ struct App {
 
 impl App {
     fn start(path: &Path, settings: Settings) -> Result<Self> {
-        let built_in = include_str!("../../rannoch-processor/tests/built_in.json");
-        let docs: Vec<(String, FlowDoc)> = serde_json::from_str(built_in)?;
-        let flows = check(&docs, &[]).map_err(|errors| errors.join("\n"))?;
-        let processor = Arc::new(Processor::new(&flows, Vec::new(), ready(path)?)?);
+        let mut registry = Registry::default();
+        registry.register("order", Ty(87), Order)?;
+        let processor = Arc::new(Wired::read(registry)?);
         let (signal, wake) = mpsc::unbounded_channel();
-        let events = Events::new(ready(path)?, signal.clone()).with_writes(processor.writes());
+        let events = Events::new(ready(path)?, signal.clone());
         let rannoch = Rannoch::open(Config {
             store: Some(Arc::new(Store::new(
                 path.to_owned(),
@@ -203,7 +239,7 @@ async fn a_failed_run_whose_retry_wait_overflows_gets_a_minus_1_and_no_retry() -
 
     let rows = [
         (1, 87, said("taken")),
-        (-1, 87, said("store: no such table: nope")),
+        (-1, 87, said("the order failed")),
         (-1, 87, said("its retry's wait overflows")),
     ];
     assert_eq!(about(&path, &event)?, rows);

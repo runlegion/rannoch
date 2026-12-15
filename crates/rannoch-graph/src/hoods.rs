@@ -38,11 +38,19 @@ fn text(value: &Value) -> String {
 }
 
 /// A walk's options, parsed: its via tables, its hops and its cap.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn parse(options: &Value) -> Result<(Vec<Via>, i64, usize), String> {
     Ok((vias(options)?, hops(options)?, cap(options)?))
 }
 
 /// The nodes `(id, hops)` in the order a walk gives them: nearest first, then by id.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn nearest(mut nodes: Vec<(&str, i64)>) -> Vec<(&str, i64)> {
     nodes.sort_unstable_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
     nodes
@@ -50,6 +58,10 @@ fn nearest(mut nodes: Vec<(&str, i64)>) -> Vec<(&str, i64)> {
 
 /// What a walk gives: its `nodes` and whether the cap `cut` it. Each value is built whole, not
 /// serialized, which is most of what a warm call costs.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 fn walked(nodes: &[(&str, i64)], cut: bool) -> Value {
     let node = |(id, hops): &(&str, i64)| {
         let mut node = Map::new();
@@ -67,6 +79,10 @@ fn walked(nodes: &[(&str, i64)], cut: bool) -> Value {
 }
 
 /// A walk's own node, via tables, hops, cap and time: what a hood is asked.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+)]
 struct Ask<'a> {
     root: &'a str,
     via: &'a [Via],
@@ -243,6 +259,10 @@ impl Hood {
     }
 
     /// What the hood's own walk gives.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+    )]
     fn result(&self) -> Value {
         let nodes = self.order.iter().filter(|(_, node)| *node != self.root);
         let nodes: Vec<(&str, i64)> = nodes
@@ -256,6 +276,10 @@ impl Hood {
     /// walk's node, its via tables are the walk's, neither has a time, the walk goes no farther
     /// than the hood has left from that node, and the cap did not cut the hood. The nodes
     /// reached along the hood's edges, each at its fewest hops from the walk's node.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+    )]
     fn inside(&self, ask: &Ask<'_>) -> Option<Value> {
         if self.cut || self.at.is_some() || ask.at.is_some() || self.via != ask.via {
             return None;
@@ -306,6 +330,10 @@ impl Kept {
 
     /// What the hood a walk reads gives: the one of its own key, else the first that answers it
     /// from inside; none that is idle is read. The hood read is used at `now`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+    )]
     fn answer(&self, key: &str, ask: &Ask<'_>, now: u64) -> Option<Value> {
         let live = |hood: &&Hood| !hood.idle(now, self.decay);
         let own = self.hoods.get(key).filter(live);
@@ -319,6 +347,10 @@ impl Kept {
     }
 
     /// Keeps `hood` under `key`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+    )]
     fn keep(&mut self, key: String, hood: Hood) {
         self.next = hood.id + 1;
         self.hoods.insert(key, hood);
@@ -416,6 +448,10 @@ impl Hoods {
     /// store is read on `open`'s connection, with the hoods locked so no fold passes the read
     /// by, and the walk is kept as a hood of its own. Hoods unused for the decay time are not
     /// read, and are released.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
+    )]
     pub(crate) fn walk(
         &self,
         options: &Value,
@@ -636,11 +672,10 @@ mod tests {
 
     use rannoch_core::{Append, Error, Event, Status};
     use rannoch_events::Writes;
-    use rannoch_processor::Action;
 
     use super::{Hoods, Looked, Warm, nearest, parse, walked};
     use crate::tests::{DOCS, store};
-    use crate::{Step, walk};
+    use crate::walk;
 
     /// The process has one store, so the tests that make it take turns.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1649,7 +1684,7 @@ mod tests {
         assert_eq!(nodes, [("c", 1), ("d", 1), ("a", 2), ("b", 2)]);
     }
 
-    /// Each option or input that does not parse fails its step with the reason.
+    /// Each walk option that does not parse gives the reason.
     #[tokio::test(start_paused = true)]
     async fn an_option_that_does_not_parse_fails_with_the_reason() {
         let fails = |options: Value| parse(&options).unwrap_err();
@@ -1666,31 +1701,6 @@ mod tests {
         assert_eq!(
             fails(json!({ "via": via, "hops": 2, "cap": -1 })),
             "cap is not a whole number"
-        );
-
-        let run = |step, options: Value, input: Value| {
-            let input = input.as_object().unwrap().clone();
-            Step(step, Hoods::default())
-                .run(&options, &input)
-                .unwrap_err()
-        };
-        let as_of = json!({ "table": "doc_titles", "key": "doc", "time": "written" });
-        assert_eq!(
-            run(0, as_of.clone(), json!({ "node": "d1" })),
-            "as_of: at is not a whole number of ms"
-        );
-        assert_eq!(
-            run(0, json!({ "table": 7 }), json!({ "node": "d1", "at": 1 })),
-            "as_of: table is not a name"
-        );
-        assert_eq!(run(1, json!({}), json!({})), "why: node is not a string");
-        assert_eq!(
-            run(2, json!({}), json!({ "node": "d1", "at": "now" })),
-            "walk: at is not a whole number of ms"
-        );
-        assert_eq!(
-            run(3, json!({}), json!({ "node": "d1" })),
-            "edges: at is not a whole number of ms"
         );
     }
 }
