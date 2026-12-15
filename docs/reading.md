@@ -8,15 +8,15 @@ The outputs on this page were printed by one run of the worked example below aga
 
 Four things, each in a place the app already has.
 
-**1. A lane for reads, in the settings file.** A lane with `events = false` carries queries. List in its `tys` the `ty` of every read:
+**1. A lane for reads, in the settings file.** A lane with `bypass = true` carries queries. List in its `tys` the `ty` of every read:
 
 ```toml
 [lane.reads]
 tys = [81]
-events = false
+bypass = true
 ```
 
-Each query runs as a blocking task of its own on rannoch's tokio runtime, so a query whose steps are slow holds up no other query's steps (but see "Why the second read is fast" for walks that read the store). The lane's `memory_limit_bytes`, `heartbeat_ms`, `workers`, `events_log` and `events_trim` do nothing on it. The default lane and the scheduled lane always carry events; giving either `events = false` fails `Rannoch::open` with `Error::Config`.
+Each query runs as a blocking task of its own on rannoch's tokio runtime, so a query whose steps are slow holds up no other query's steps (but see "Why the second read is fast" for walks that read the store). The lane's `memory_limit_bytes`, `heartbeat_ms`, `workers`, `events_log` and `events_trim` do nothing on it. The default lane and the scheduled lane are never query lanes; giving either `bypass = true` fails `Rannoch::open` with `Error::Config`, as does an `events` key left in any lane's section.
 
 **2. A flow for each read, with no `next`.** A read's flow calls rannoch-graph's steps, or any of the app's actions, and stops; its values go back to the caller, so it sends nothing on:
 
@@ -91,7 +91,7 @@ let answer = rannoch.sender().query(81, json!({ "node": "a" }))?;
 match answer.await {
     Ok(Ok(values)) => { /* the flow's values */ }
     Ok(Err(reason)) => { /* the query failed, and says why */ }
-    Err(_) => { /* the flow panicked: no answer will come */ }
+    Err(_) => { /* the answer was dropped: an `Ask` other than rannoch-flow's `Wired` panicked */ }
 }
 ```
 
@@ -99,10 +99,10 @@ There are four outcomes, at two different moments:
 
 | When | What | Why |
 |---|---|---|
-| `query` returns | `Err(Error::Config)` | the `ty` is not listed in a lane with `events = false`, or the `Config` has no `asks` |
+| `query` returns | `Err(Error::Config)` | the `ty` is not listed in a lane with `bypass = true`, or the `Config` has no `asks` |
 | `query` returns | `Err(Error::Closed)` | rannoch is shutting down |
 | the receiver resolves | `Ok(Err(reason))` | the query failed; "How a read fails" lists each reason |
-| the receiver resolves | `Err(RecvError)` | the flow panicked and dropped its answer |
+| the receiver resolves | `Err(RecvError)` | an `Ask` other than rannoch-flow's `Wired` panicked and dropped its answer; with `Wired`, a panic is the reply, `Ok(Err(reason))` |
 
 Outside async code, `answer.blocking_recv()` waits for the same result.
 
@@ -199,7 +199,7 @@ A hood nobody reads for `hood_decay_ms` (in `[graph]`, 30,000 by default) is rel
 
 At `query`, at once:
 
-- **`Err(Error::Config)`:** the `ty` is not listed in a lane with `events = false`, which includes every event's `ty` (asking `link` above gave `Err(Config)`), or the `Config` has no `asks`.
+- **`Err(Error::Config)`:** the `ty` is not listed in a lane with `bypass = true`, which includes every event's `ty` (asking `link` above gave `Err(Config)`), or the `Config` has no `asks`.
 - **`Err(Error::Closed)`:** rannoch is shutting down. A query already running finishes, its rows written and its events accepted, and `shutdown` returns after it.
 
 On the receiver, as `Ok(Err(reason))`:
@@ -210,10 +210,7 @@ On the receiver, as `Ok(Err(reason))`:
 - **Data that is not a JSON object:** `a query's data is not an object`.
 - **A row the table refuses:** `store: ` and SQLite's message, as `store: NOT NULL constraint failed: links.weight`. A query's rows are written in one transaction, so none of them is written, and since rows go first, none of its events is sent.
 - **A `next` or `wait` that is refused:** `the configuration does not make sense`. A `wait` in a query's flow is always refused: it is sent as an event of the flow's own `ty`, and a lane that carries queries takes no events. A `next` that names a query's `ty` is refused the same way. The query's rows, and the events sent before the refused one, stay.
-
-On the receiver, as `Err(RecvError)`:
-
-- **A flow that panics** drops its answer.
+- **A query processor that panics:** `the run panicked: ` and its message, as `the run panicked: boom`. The app gets the panic as its reply.
 
 A query's `next` that is not refused is sent as an event with no `source`, so a `why` chain from it stops there. An event's flow whose `next` names a query's `ty` logs `could not send about <id>` at `error` and carries on.
 

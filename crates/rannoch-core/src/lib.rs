@@ -17,10 +17,10 @@
 //! a `[lane.default]` or `[lane.scheduled]` section sets that lane's limit and heartbeat. A `ty`
 //! listed in two lanes, or one that is not the app's, fails open with [`Error::Config`].
 //!
-//! A lane with `events = false` carries queries, not events: [`Sender::query`] runs the flow for
+//! A lane with `bypass = true` carries queries, not events: [`Sender::query`] runs the flow for
 //! a `ty` that lane lists, through the [`Ask`] in the [`Config`], with no event behind the run.
-//! The default lane and the scheduled lane always carry events; `events = false` on either fails
-//! open with [`Error::Config`].
+//! The default lane and the scheduled lane are never query lanes; `bypass = true` on either fails
+//! open with [`Error::Config`], as does an `events` key left in any lane's section.
 //!
 //! ```toml
 //! [lane.default]

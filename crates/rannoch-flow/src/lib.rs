@@ -30,7 +30,17 @@
 //! not read; when a `do` or a `next` names a processor that is not registered; when a processor
 //! is named in two steps, in one file or in two, for a processor has one place; and when a `next`
 //! list is empty, or an entry but the last has no `if`, or the last has one, so a step's result
-//! always matches an entry.
+//! always matches an entry. A query's flow has no `next` and no `if`, so it refuses a flow with a
+//! `next` that names a query processor, in a `do` or a `next`; and it refuses a query lane, a
+//! `[lane.<name>]` section with `bypass = true`, that lists a `ty` whose processor is not a query.
+//!
+//! # A query
+//!
+//! [`Wired`] is also rannoch-core's [`Ask`]: a query of a `ty` a query lane lists runs that
+//! processor's up on the query's data, handed the nil id, for a query has none, and the app gets
+//! its result. Data that does not read into the processor's input gets serde's message, and the up
+//! is not run; an up that fails gives its failure, and one that panics `the run panicked: ` and
+//! its message. A query sends no event and stores nothing.
 //!
 //! # A run
 //!
@@ -48,16 +58,17 @@
 //! the process dies before its batch commits: the step keeps its 2, nothing follows it, and the
 //! record shows where the run stopped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rannoch_core::{Event, Sender, Status};
+use rannoch_core::{Ask, Event, LaneSettings, Sender, Status};
 use rannoch_processor::Registry;
 use rannoch_queue::{Flow, Flows, Row};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -115,6 +126,10 @@ struct Entry {
 /// What follows one step: each entry's test, a top-level field of the result and its value, or
 /// none for the last entry; with the `ty` of the processor that follows. Empty at the end.
 type Route<T> = Vec<(Option<(String, Value)>, T)>;
+
+/// The registry and the route after each step, by its processor's number, which every flow and
+/// every query share.
+type Shared<T> = Arc<(Registry<T>, HashMap<u16, Route<T>>)>;
 
 /// Why the flow files were refused at start: every reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +201,55 @@ fn route<T: Copy + Into<u16>>(
     route
 }
 
+/// Each reason a query lane of `lanes`, one with `bypass = true`, lists a `ty` whose processor in
+/// `registry` is not a query.
+fn query_lanes<T: Copy + Into<u16>>(registry: &Registry<T>, lanes: &[LaneSettings]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for lane in lanes.iter().filter(|lane| lane.bypass) {
+        for &ty in &lane.tys {
+            if registry.query(ty) == Some(false) {
+                errors.push(format!(
+                    "lane {} has bypass = true and lists ty {ty}, whose processor is not a query",
+                    lane.name
+                ));
+            }
+        }
+    }
+    errors
+}
+
+/// A query's flow has no `next` and no `if`: when `doc` has a `next`, each query processor it
+/// names, in a `do` or a `next`, puts a reason on `errors`.
+fn query_flow<T: Copy + Into<u16>>(
+    registry: &Registry<T>,
+    doc: &Document,
+    errors: &mut Vec<String>,
+) {
+    if doc.steps.iter().all(|step| step.next.is_none()) {
+        return;
+    }
+    let mut names = BTreeSet::new();
+    for step in &doc.steps {
+        names.insert(step.processor.as_str());
+        match &step.next {
+            None => {}
+            Some(Next::Name(name)) => {
+                names.insert(name.as_str());
+            }
+            Some(Next::List(list)) => names.extend(list.iter().map(|entry| entry.next.as_str())),
+        }
+    }
+    for name in names {
+        let ty = registry.ty(name);
+        if ty.is_some_and(|ty| registry.query(ty.into()) == Some(true)) {
+            let flow = &doc.name;
+            errors.push(format!(
+                "flow {flow}: {name} is a query, and a query's flow has no next and no if"
+            ));
+        }
+    }
+}
+
 /// Every file in `dir`, each read as one flow and checked against `registry`: the route after
 /// each step, by its processor's number; or every reason the files cannot be followed.
 fn routes<T: Copy + Into<u16>>(
@@ -227,6 +291,7 @@ fn routes<T: Copy + Into<u16>>(
                 routes.insert(ty.into(), route);
             }
         }
+        query_flow(registry, &doc, &mut errors);
     }
     if errors.is_empty() {
         Ok(routes)
@@ -303,9 +368,11 @@ where
     Ok(())
 }
 
-/// The app's registered processors, wired by its flow files: the queue's [`Flows`].
+/// The app's registered processors, wired by its flow files: the queue's [`Flows`], and the
+/// [`Ask`] that answers the app's queries.
 pub struct Wired<T, D> {
     flows: HashMap<u16, Arc<Flow<T, D>>>,
+    wired: Shared<T>,
 }
 
 impl<T, D> fmt::Debug for Wired<T, D> {
@@ -322,12 +389,24 @@ where
     /// Reads every flow file in the folder the settings' `[flow] dir` names and wires
     /// `registry`'s processors by them, so the queue runs each registered processor's events.
     ///
+    /// The app loads its settings file with `rannoch_settings::load` before it calls this, for
+    /// this reads `[flow] dir` and the lanes: called before the settings are loaded, it sees the
+    /// default folder and no query lane, so it checks no lane.
+    ///
     /// # Errors
     ///
-    /// Every reason the files cannot be followed.
+    /// Every reason the files cannot be followed, and every `ty` a query lane of the settings
+    /// lists whose processor is not a query.
     pub fn read(registry: Registry<T>) -> Result<Self, Refused> {
         let section: Section = rannoch_settings::section("flow");
-        let routes = routes(&section.dir, &registry).map_err(Refused)?;
+        let mut errors = query_lanes(&registry, &rannoch_core::lane_settings());
+        let routes = routes(&section.dir, &registry).unwrap_or_else(|more| {
+            errors.extend(more);
+            HashMap::new()
+        });
+        if !errors.is_empty() {
+            return Err(Refused(errors));
+        }
         let wired = Arc::new((registry, routes));
         let flows = wired.0.tys().map(|ty| {
             let wired = Arc::clone(&wired);
@@ -339,13 +418,35 @@ where
             (ty.into(), flow)
         });
         let flows = flows.collect();
-        Ok(Self { flows })
+        Ok(Self { flows, wired })
     }
 }
 
-impl<T, D> Flows<T, D> for Wired<T, D> {
+impl<T: Send + Sync, D> Flows<T, D> for Wired<T, D> {
     fn flow(&self, ty: u16) -> Option<Arc<Flow<T, D>>> {
         self.flows.get(&ty).cloned()
+    }
+}
+
+impl<T, D> Ask<T, D> for Wired<T, D>
+where
+    T: Copy + Into<u16> + Send + Sync,
+    D: Serialize + From<Value>,
+{
+    /// Answers the query with the up of the processor numbered `ty` on `data`, handed the nil id,
+    /// for a query has none; it sends and stores nothing.
+    fn ask(&self, ty: T, data: D, _: &Sender<T, D>) -> Result<D, String> {
+        let payload = serde_json::to_string(&data).map_err(|e| e.to_string())?;
+        let (registry, _) = &*self.wired;
+        let up = || registry.up(ty.into(), &payload, Uuid::nil());
+        match panic::catch_unwind(AssertUnwindSafe(up)) {
+            Ok(answer) => answer.map(D::from),
+            Err(panicked) => {
+                let what = panicked.downcast_ref::<String>().map(String::as_str);
+                let what = what.or_else(|| panicked.downcast_ref::<&str>().copied());
+                Err(format!("the run panicked: {}", what.unwrap_or_default()))
+            }
+        }
     }
 }
 

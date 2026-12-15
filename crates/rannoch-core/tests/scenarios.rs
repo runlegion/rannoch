@@ -627,7 +627,7 @@ async fn the_default_and_the_scheduled_lane_always_carry_events() -> Result<()> 
     // the scheduled lane so
     for lane in ["default", "scheduled"] {
         let name = format!("the_{lane}_lane_carries_events");
-        let settings = settings_file(&name, &format!("[lane.{lane}]\nevents = false\n"))?;
+        let settings = settings_file(&name, &format!("[lane.{lane}]\nbypass = true\n"))?;
         with_settings(
             "the_default_and_the_scheduled_lane_always_carry_events",
             &settings,
