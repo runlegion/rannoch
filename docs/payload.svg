@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 800" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">
+  <title id="t">The payload at each step of one run</title>
+  <desc id="d">One run of the intake flow is three events. The app sends the first, for read, with a path as its payload. Read's result is the payload of the second event, for check. Check's result has ok true, so it is the payload of the third event, for accept. The 2s of the first two events say only that they ran. Accept has nothing after it, so its 2 carries its result, and the run ends. Below, a failure: an event for check whose payload has no text field does not fit check's input, so the processor is not run and the event gets a -1 with serde's reason. Last, walking back: when check has used all its attempts, its down runs on the payload its up was given, then read's down runs on the payload read's up was given. Each down's run is an event like any other.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0d6b60"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9c5410"/></marker>
+  </defs>
+  <style>
+    .bg { fill: #ffffff; }
+    .r { fill: #e6f3f0; stroke: #0d6b60; stroke-width: 1.25; }
+    .p { fill: #f7e8d4; stroke: #9c5410; stroke-width: 1.25; }
+    .i { fill: #ffffff; stroke: #0d6b60; stroke-width: 1; }
+    .h { font-weight: 600; font-size: 14px; fill: #18211d; }
+    .t { fill: #18211d; }
+    .d { fill: #5a6962; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; fill: #18211d; }
+    .s { font-weight: 600; font-size: 12px; letter-spacing: .06em; fill: #5a6962; }
+    .le { fill: none; stroke: #0d6b60; stroke-width: 1.8; }
+    .lp { fill: none; stroke: #9c5410; stroke-width: 1.8; }
+    .te { fill: #0d6b60; }
+    .tp { fill: #9c5410; }
+  </style>
+  <rect class="bg" width="960" height="800"/>
+
+  <text class="s" x="20" y="34">ONE RUN: THREE EVENTS, EACH STEP'S RESULT THE NEXT EVENT'S PAYLOAD</text>
+
+  <!-- event 1 -->
+  <rect class="r" x="20" y="52" width="270" height="150" rx="4"/>
+  <text class="h" x="32" y="76">Event 1, for <tspan class="m" font-size="13.5">read</tspan></text>
+  <text class="d" x="32" y="98">sent by the app; no source</text>
+  <text class="s" x="32" y="126">PAYLOAD</text>
+  <rect class="i" x="32" y="134" width="246" height="26" rx="3"/>
+  <text class="m" x="40" y="151">{"path": "notes/a.md"}</text>
+  <text class="s" x="32" y="186">ITS 2</text>
+  <text class="d" x="84" y="186">says only that it ran</text>
+
+  <!-- event 2 -->
+  <rect class="r" x="345" y="52" width="270" height="150" rx="4"/>
+  <text class="h" x="357" y="76">Event 2, for <tspan class="m" font-size="13.5">check</tspan></text>
+  <text class="d" x="357" y="98">source: event 1</text>
+  <text class="s" x="357" y="126">PAYLOAD</text>
+  <rect class="i" x="357" y="134" width="246" height="26" rx="3"/>
+  <text class="m" x="365" y="151">{"text": "..."}</text>
+  <text class="s" x="357" y="186">ITS 2</text>
+  <text class="d" x="409" y="186">says only that it ran</text>
+
+  <!-- event 3 -->
+  <rect class="r" x="670" y="52" width="270" height="150" rx="4"/>
+  <text class="h" x="682" y="76">Event 3, for <tspan class="m" font-size="13.5">accept</tspan></text>
+  <text class="d" x="682" y="98">source: event 2</text>
+  <text class="s" x="682" y="126">PAYLOAD</text>
+  <rect class="i" x="682" y="134" width="246" height="26" rx="3"/>
+  <text class="m" x="690" y="151">{"text": "...", "ok": true}</text>
+  <text class="s" x="682" y="186">ITS 2</text>
+  <text class="m" x="734" y="186">{"accepted": true}</text>
+
+  <!-- pipes -->
+  <path class="le" d="M290 147 H343" marker-end="url(#a)"/>
+  <path class="le" d="M615 147 H668" marker-end="url(#a)"/>
+
+  <text class="m te" x="317" y="236" text-anchor="middle">read's result</text>
+  <path class="le" d="M317 220 V160" stroke-dasharray="3 3"/>
+  <text class="m te" x="642" y="236" text-anchor="middle">check's result</text>
+  <path class="le" d="M642 220 V160" stroke-dasharray="3 3"/>
+  <text class="d" x="642" y="254" text-anchor="middle">ok is true, so accept follows</text>
+
+  <text class="d" x="940" y="222" text-anchor="end">accept's result; nothing follows: the end</text>
+
+  <text class="d" x="20" y="290">The payload is bare data: what the next step needs, with no step number, no history and no metrics.</text>
+  <text class="d" x="20" y="308">The record is the replay: each payload is a step's input, statuses and ids give the timing, and source gives the chain.</text>
+
+  <text class="s" x="20" y="366">A FAILURE: THE PAYLOAD DOES NOT FIT THE INPUT</text>
+
+  <rect class="p" x="20" y="384" width="270" height="150" rx="4"/>
+  <text class="h" x="32" y="408">An event for <tspan class="m" font-size="13.5">check</tspan></text>
+  <text class="d" x="32" y="430">its payload has no text field</text>
+  <text class="s" x="32" y="458">PAYLOAD</text>
+  <rect class="i" x="32" y="466" width="246" height="26" rx="3" style="stroke:#9c5410"/>
+  <text class="m" x="40" y="483">{"txt": "..."}</text>
+
+  <rect class="p" x="345" y="384" width="270" height="150" rx="4"/>
+  <text class="h" x="357" y="408">Read into check's input</text>
+  <text class="d" x="357" y="430">with serde, before the step runs;</text>
+  <text class="d" x="357" y="446">it does not fit, so check is not run</text>
+
+  <rect class="p" x="670" y="384" width="270" height="150" rx="4"/>
+  <text class="h" x="682" y="408">The event's -1</text>
+  <text class="d" x="682" y="430">its data is serde's reason</text>
+  <rect class="i" x="682" y="466" width="246" height="26" rx="3" style="stroke:#9c5410"/>
+  <text class="m" x="690" y="483">missing field `text`</text>
+  <text class="d" x="682" y="518">nothing is sent on</text>
+
+  <path class="lp" d="M290 459 H343" marker-end="url(#b)"/>
+  <path class="lp" d="M615 459 H668" marker-end="url(#b)"/>
+
+  <text class="s" x="20" y="586">WHEN A STEP HAS USED ALL ITS ATTEMPTS: THE FLOW WALKS BACK</text>
+
+  <rect class="p" x="670" y="604" width="270" height="130" rx="4"/>
+  <text class="h" x="682" y="628">The last -1 for <tspan class="m" font-size="13.5">check</tspan></text>
+  <text class="d" x="682" y="650">its chain of sources holds every</text>
+  <text class="d" x="682" y="666">step that ran, and its payload</text>
+
+  <rect class="p" x="345" y="604" width="270" height="130" rx="4"/>
+  <text class="h" x="357" y="628">The down of <tspan class="m" font-size="13.5">check</tspan></text>
+  <text class="d" x="357" y="650">down, with what its up was given</text>
+  <rect class="i" x="357" y="664" width="246" height="26" rx="3" style="stroke:#9c5410"/>
+  <text class="m" x="365" y="681">{"down": {"text": "..."}}</text>
+  <text class="d" x="357" y="716">an event like any other</text>
+
+  <rect class="p" x="20" y="604" width="270" height="130" rx="4"/>
+  <text class="h" x="32" y="628">The down of <tspan class="m" font-size="13.5">read</tspan></text>
+  <text class="d" x="32" y="650">down, with what its up was given</text>
+  <rect class="i" x="32" y="664" width="246" height="26" rx="3" style="stroke:#9c5410"/>
+  <text class="m" x="40" y="681">{"down": {"path": "notes/a.md"}}</text>
+  <text class="d" x="32" y="716">an event like any other</text>
+
+  <path class="lp" d="M670 669 H617" marker-end="url(#b)"/>
+  <path class="lp" d="M345 669 H292" marker-end="url(#b)"/>
+
+  <text class="d" x="20" y="768">Before each retry, the failed step's own down runs first: down, then up, is a clean second run.</text>
+</svg>

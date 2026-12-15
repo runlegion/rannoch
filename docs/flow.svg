@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">
+  <title id="t">A flow as wiring between registered processors</title>
+  <desc id="d">The flow document intake wires four processors by name: read is followed by check; check is followed by accept when the field ok of its result is true, and by reject otherwise. Below, the base's list holds each processor's name and number, given by the app at build. The queue reaches a processor through the list by an event's ty. The flow document reaches the same processor by name.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0d6b60"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9c5410"/></marker>
+  </defs>
+  <style>
+    .bg { fill: #ffffff; }
+    .r { fill: #e6f3f0; stroke: #0d6b60; stroke-width: 1.25; }
+    .p { fill: #f7e8d4; stroke: #9c5410; stroke-width: 1.25; }
+    .i { fill: #ffffff; stroke: #0d6b60; stroke-width: 1; }
+    .h { font-weight: 600; font-size: 14px; fill: #18211d; }
+    .t { fill: #18211d; }
+    .d { fill: #5a6962; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; fill: #18211d; }
+    .s { font-weight: 600; font-size: 12px; letter-spacing: .06em; fill: #5a6962; }
+    .le { fill: none; stroke: #0d6b60; stroke-width: 1.8; }
+    .lp { fill: none; stroke: #9c5410; stroke-width: 1.8; }
+    .te { fill: #0d6b60; }
+    .tp { fill: #9c5410; }
+  </style>
+  <rect class="bg" width="960" height="520"/>
+
+  <text class="s" x="20" y="34">THE FLOW DOCUMENT: WIRING, BY NAME, READ AT START</text>
+
+  <rect class="r" x="20" y="96" width="180" height="72" rx="4"/>
+  <text class="m" x="32" y="120" font-size="13.5">read</text>
+  <text class="d" x="32" y="144">a step: one processor</text>
+
+  <rect class="r" x="320" y="96" width="180" height="72" rx="4"/>
+  <text class="m" x="332" y="120" font-size="13.5">check</text>
+  <text class="d" x="332" y="144">its result has a field ok</text>
+
+  <rect class="r" x="700" y="52" width="180" height="72" rx="4"/>
+  <text class="m" x="712" y="76" font-size="13.5">accept</text>
+  <text class="d" x="712" y="100">no next: the end</text>
+
+  <rect class="r" x="700" y="148" width="180" height="72" rx="4"/>
+  <text class="m" x="712" y="172" font-size="13.5">reject</text>
+  <text class="d" x="712" y="196">no next: the end</text>
+
+  <path class="le" d="M200 132 H318" marker-end="url(#a)"/>
+  <text class="m te" x="240" y="124">next</text>
+
+  <path class="le" d="M500 120 C580 120 600 88 698 88" marker-end="url(#a)"/>
+  <text class="m te" x="530" y="84">if ok = true</text>
+
+  <path class="le" d="M500 144 C580 144 600 184 698 184" marker-end="url(#a)"/>
+  <text class="m te" x="530" y="196">no if: the else</text>
+
+  <text class="s" x="20" y="274">THE BASE'S LIST: NAME, NUMBER AND PROCESSOR, GIVEN BY THE APP AT BUILD</text>
+
+  <rect class="p" x="20" y="316" width="220" height="112" rx="4"/>
+  <text class="h" x="32" y="340">The queue</text>
+  <text class="d" x="32" y="364">has an event with a ty,</text>
+  <text class="d" x="32" y="380">and runs the processor</text>
+  <text class="d" x="32" y="396">the list gives for it</text>
+
+  <rect class="i" x="330" y="292" width="300" height="160" rx="4"/>
+  <text class="s" x="346" y="316">NAME</text>
+  <text class="s" x="446" y="316">TY</text>
+  <text class="s" x="506" y="316">PROCESSOR</text>
+  <path d="M330 326 H630" stroke="#0d6b60" stroke-width="1"/>
+  <text class="m" x="346" y="350">read</text>
+  <text class="m" x="446" y="350">41</text>
+  <text class="d" x="506" y="350">the app's code</text>
+  <text class="m" x="346" y="378">check</text>
+  <text class="m" x="446" y="378">42</text>
+  <text class="d" x="506" y="378">the app's code</text>
+  <text class="m" x="346" y="406">accept</text>
+  <text class="m" x="446" y="406">43</text>
+  <text class="d" x="506" y="406">the app's code</text>
+  <text class="m" x="346" y="434">reject</text>
+  <text class="m" x="446" y="434">44</text>
+  <text class="d" x="506" y="434">the app's code</text>
+
+  <rect class="r" x="720" y="316" width="220" height="112" rx="4"/>
+  <text class="h" x="732" y="340">The flow document</text>
+  <text class="d" x="732" y="364">names each processor,</text>
+  <text class="d" x="732" y="380">and never names a ty</text>
+
+  <path class="lp" d="M240 372 H328" marker-end="url(#b)"/>
+  <text class="m tp" x="258" y="364">by ty</text>
+
+  <path class="le" d="M720 372 H632" marker-end="url(#a)"/>
+  <text class="m te" x="644" y="364">by name</text>
+
+  <text class="d" x="20" y="492">The base refuses a name or a number given twice. The numbers here are examples: the app chooses its own.</text>
+</svg>
