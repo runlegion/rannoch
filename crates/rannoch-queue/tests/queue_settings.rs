@@ -13,7 +13,7 @@ use rannoch_core::clock::{self, new_id};
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Event, Rannoch, Sender, Status, Storage};
 use rannoch_events::Events;
-use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
+use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -52,18 +52,20 @@ impl Flows<Ty, String> for Failing {
 
 fn failing() -> Failing {
     Failing(Arc::new(Flow {
-        run: Box::new(|event: &Row, _: &Row, sender: &Sender<Ty, String>| {
-            let failure = format!("failed {}", event.id);
-            let _ = sender.send(Event {
-                id: Uuid::nil(),
-                source: Some(event.id),
-                ty: Ty(event.ty),
-                data: failure.clone(),
-                run_at: None,
-                status: Status::Binned,
-            });
-            Err(failure)
-        }),
+        run: Box::new(
+            |event: &Row, _: &Row, sender: &Sender<Ty, String>, _: bool, _: &Chain<'_>| {
+                let failure = format!("failed {}", event.id);
+                let _ = sender.send(Event {
+                    id: Uuid::nil(),
+                    source: Some(event.id),
+                    ty: Ty(event.ty),
+                    data: failure.clone(),
+                    run_at: None,
+                    status: Status::Binned,
+                });
+                Err(failure)
+            },
+        ),
     }))
 }
 

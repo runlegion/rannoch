@@ -3,11 +3,19 @@
 //! is not running. With nothing to read it waits for the append's signal. Its cursor is in memory
 //! and begins at the nil id, so its first read passes its finished events and takes the first
 //! that is not; a read that finds nothing left to do moves the cursor to the last event it
-//! passed, so the next goes on from there. The scheduled lane reads its events in id order after
-//! its cursor and keeps each one's id and `run_at` until it is due.
+//! passed, so the next goes on from there; before it sends the 1 of an event a stop left with a 1
+//! and no result, it reads that the event has one, and tells the run it was cut short. The
+//! scheduled lane reads its events in id order after its cursor and keeps each one's id and
+//! `run_at` until it is due. A retry and its failed attempt's -1 reach disk from different lanes,
+//! in either order: the scheduled lane runs a retry once that -1 is on disk, and until then puts
+//! it back `first_wait` later, once its pass has gone on to the events due after it. An event
+//! with no result whose retry is on disk, whether its 1 is on disk or not, was not cut short: its
+//! run failed and its -1 was lost. Its lane sends that -1, with the reason the retry carries, and
+//! does not run it.
 
 use std::collections::BTreeSet;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +27,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::{
-    Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, read, root, row_of, send,
+    Chain, Flow, Flows, Row, Settings, attempt, lock, not_the_apps, queries, read, root, row_of,
+    send,
 };
 
 /// Which of `_events`' rows a lane reads, by the rule the broker puts each event in its lane:
@@ -69,6 +78,8 @@ pub(crate) struct Context<T, D> {
     pub(crate) sender: Sender<T, D>,
     pub(crate) flows: Arc<dyn Flows<T, D>>,
     pub(crate) settings: Settings,
+    /// Set once a lane stops reading: its wake closed or rannoch refused a 1.
+    pub(crate) stopping: Arc<AtomicBool>,
 }
 
 impl<T, D> Clone for Context<T, D> {
@@ -78,12 +89,13 @@ impl<T, D> Clone for Context<T, D> {
             sender: self.sender.clone(),
             flows: Arc::clone(&self.flows),
             settings: self.settings,
+            stopping: Arc::clone(&self.stopping),
         }
     }
 }
 
-/// An event ready to run: its flow, the event, its root, the failed attempts before it and its
-/// `ty`.
+/// An event ready to run: its flow, the event, its root, the failed attempts before it, its `ty`,
+/// and whether it was cut short.
 struct Ready<T, D> {
     flow: Arc<Flow<T, D>>,
     row: Row,
@@ -91,6 +103,9 @@ struct Ready<T, D> {
     root: Option<Row>,
     before: u32,
     ty: T,
+    /// The event had a 1 on disk before the lane sent this one: a run of it started and rannoch
+    /// stopped before its result.
+    cut_short: bool,
 }
 
 /// What preparing an event came to.
@@ -99,14 +114,22 @@ enum Prepared<T, D> {
     Ready(Ready<T, D>),
     /// It is done with: binned or passed over.
     Done,
+    /// Its -1 is sent and it is not retried: the lane calls [`Flows::ended`] with it on a thread
+    /// of its own.
+    Ended(Row),
+    /// A retry whose failed attempt's 2 or -1 is not on disk yet: the scheduled lane puts it back
+    /// `first_wait` later, once its pass ends.
+    Waiting,
     /// The store failed a read: the lane reads again after `first_wait`, its cursor where it was.
     Failed,
     /// Rannoch refused its 1: rannoch is shut down, and the lane stops.
     Refused,
 }
 
-/// Prepares `row` to run: the -1 when its `ty` is not the app's, its chain back to its root, its
-/// 1, and the -1 when its `ty` has no flow.
+/// Prepares `row` to run: the -1 when its `ty` is not the app's, whether it waits for its failed
+/// attempt's result, the -1 a crash lost when its retry is on disk, its chain back to its root,
+/// whether it already has a 1, its 1, and the -1 when its `ty` has no flow. The first and last -1
+/// end it.
 fn prepare<T, D>(ctx: &Context<T, D>, row: Row) -> Prepared<T, D>
 where
     T: TryFrom<u16> + Copy + PartialEq,
@@ -114,8 +137,39 @@ where
 {
     let Ok(ty) = T::try_from(row.ty) else {
         not_the_apps(&lock(&ctx.conn), row.id, row.ty);
-        return Prepared::Done;
+        return Prepared::Ended(row);
     };
+    match waits(&lock(&ctx.conn), &row) {
+        Ok(false) => {}
+        Ok(true) => return Prepared::Waiting,
+        Err(err) => {
+            log::error!("the queue could not read the chain of {}: {err}", row.id);
+            return Prepared::Failed;
+        }
+    }
+    // A retry on disk is the record of a run that failed, whose -1 was lost with the process.
+    let retry = lock(&ctx.conn)
+        .query_row(queries::RETRY, params![row.id.to_string(), row.ty], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional();
+    match retry {
+        Ok(None) => {}
+        Ok(Some(reason)) => {
+            return if send(&ctx.sender, row.id, ty, &reason, Status::Binned) {
+                Prepared::Done
+            } else {
+                Prepared::Refused
+            };
+        }
+        Err(err) => {
+            log::error!(
+                "the queue could not read whether {} has a retry: {err}",
+                row.id
+            );
+            return Prepared::Failed;
+        }
+    }
     let chain = root(&lock(&ctx.conn), row.clone());
     let (root, before) = match chain {
         Ok(Some(found)) => found,
@@ -125,12 +179,23 @@ where
             return Prepared::Failed;
         }
     };
+    // Read before this run's 1 is sent. A 1 that never reached disk cannot be told from none.
+    let started = lock(&ctx.conn).query_row(queries::STARTED, [row.id.to_string()], |r| {
+        r.get::<_, bool>(0)
+    });
+    let cut_short = match started {
+        Ok(started) => started,
+        Err(err) => {
+            log::error!("the queue could not read whether {} has a 1: {err}", row.id);
+            return Prepared::Failed;
+        }
+    };
     if !send(&ctx.sender, row.id, ty, "taken", Status::InProgress) {
         return Prepared::Refused;
     }
     let Some(flow) = ctx.flows.flow(row.ty) else {
         send(&ctx.sender, row.id, ty, "no processor", Status::Binned);
-        return Prepared::Done;
+        return Prepared::Ended(row);
     };
     let root = (root.id != row.id).then_some(root);
     Prepared::Ready(Ready {
@@ -139,7 +204,24 @@ where
         root,
         before,
         ty,
+        cut_short,
     })
+}
+
+/// Whether `row` is a retry whose failed attempt's 2 or -1 is not on disk yet: it has a `run_at`,
+/// as every retry does, and its source is an event of its own `ty` with no 2 and no -1. A retry
+/// is sent after its failed attempt's -1, but each is written with its own lane's batch.
+fn waits(conn: &Connection, row: &Row) -> rusqlite::Result<bool> {
+    let (Some(source), Some(_)) = (row.source, row.run_at) else {
+        return Ok(false);
+    };
+    let Some(before) = read(conn, queries::EVENT, [source.to_string()])?.pop() else {
+        return Ok(false);
+    };
+    if before.ty != row.ty {
+        return Ok(false);
+    }
+    conn.query_row(queries::UNFINISHED, [source.to_string()], |r| r.get(0))
 }
 
 /// The `ty`s the lane reads: its own, and, for the default lane, each `ty` of an event at
@@ -176,13 +258,25 @@ where
         root,
         before,
         ty,
+        cut_short,
     } = ready;
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {
         let root = root.as_ref().unwrap_or(&row);
-        attempt(&flow, &row, root, before, ty, &ctx.sender, ctx.settings);
+        attempt(&flow, &row, root, before, ty, cut_short, ctx);
     }));
     if ran.is_err() {
         log::error!("the run of {} panicked outside its flow", row.id);
+    }
+}
+
+/// Calls [`Flows::ended`] with `row`, whose -1 the lane sent, with a panic logged, not unwound.
+fn ended<T, D>(ctx: &Context<T, D>, row: &Row) {
+    let chain = Chain::new(ctx);
+    let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+        ctx.flows.ended(row, &chain, &ctx.sender);
+    }));
+    if ran.is_err() {
+        log::error!("the end of {} panicked", row.id);
     }
 }
 
@@ -201,8 +295,11 @@ fn head<R>(rows: &mut Rows<'_>, of: Of<R>) -> rusqlite::Result<Option<Read<R>>> 
     }
 }
 
+/// A scheduled event's `run_at` and id.
+type Due = (Option<DateTime<Utc>>, Uuid);
+
 /// The `run_at` and id of a row of the scheduled lane's read.
-fn due_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<(Option<DateTime<Utc>>, Uuid)>> {
+fn due_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Due>> {
     let (id, run_at) = (r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?);
     let (Ok(id), Ok(run_at)) = (id.parse(), run_at.map(|t| t.parse()).transpose()) else {
         return Ok(None);
@@ -302,7 +399,7 @@ struct Loop<T, D> {
     cursor: String,
     /// The scheduled lane's events read and not yet run, each its `run_at` and id, in the order
     /// they come due; an event with no `run_at` is due at once.
-    due: BTreeSet<(Option<DateTime<Utc>>, Uuid)>,
+    due: BTreeSet<Due>,
     /// The runs going.
     running: JoinSet<()>,
 }
@@ -342,6 +439,9 @@ where
                 _ => {}
             }
         }
+        if !open {
+            lane.ctx.stopping.store(true, Ordering::SeqCst);
+        }
         if !open && lane.running.is_empty() {
             return;
         }
@@ -370,8 +470,9 @@ where
     D: From<String> + Send + 'static,
 {
     /// Reads the scheduled lane's new events, then starts runs while a worker is free and an
-    /// event is ready, a scheduled event when it is due at `now`. `Failed` when the store failed
-    /// a read, `Refused` when rannoch refused a 1, else `None`.
+    /// event is ready, a scheduled event when it is due at `now`. The retries it puts back are
+    /// due again only once the pass ends, so a pass takes each event once. `Failed` when the
+    /// store failed a read, `Refused` when rannoch refused a 1, else `None`.
     fn fill(&mut self, now: DateTime<Utc>) -> Option<Prepared<T, D>> {
         if self.lane.scheduled
             && let Err(err) = self.read_scheduled()
@@ -379,27 +480,40 @@ where
             log::error!("lane {} could not read its events: {err}", self.lane.name);
             return Some(Prepared::Failed);
         }
+        let mut put_back = Vec::new();
+        let mut stopped = None;
         while self.running.len() < self.lane.workers {
-            match self.take(now)? {
+            let Some(prepared) = self.take(now, &mut put_back) else {
+                break;
+            };
+            match prepared {
                 Prepared::Ready(ready) => {
                     log::debug!("lane {} started {}", self.lane.name, ready.row.id);
                     let ctx = self.ctx.clone();
                     self.running.spawn_blocking(move || run_ready(&ctx, ready));
                 }
+                Prepared::Ended(row) => {
+                    let ctx = self.ctx.clone();
+                    self.running.spawn_blocking(move || ended(&ctx, &row));
+                }
                 Prepared::Done => {}
-                stop => return Some(stop),
+                stop => {
+                    stopped = Some(stop);
+                    break;
+                }
             }
         }
-        None
+        self.due.extend(put_back);
+        stopped
     }
 
     /// The lane's next event, prepared, or `None` when it has none to run now: the scheduled
     /// lane's earliest event due at `now`, else the next event after the cursor. The cursor moves
     /// past the event unless the store failed a read; when the read finds nothing left to do, it
     /// moves to the last of the lane's events the read passed.
-    fn take(&mut self, now: DateTime<Utc>) -> Option<Prepared<T, D>> {
+    fn take(&mut self, now: DateTime<Utc>, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
         if self.lane.scheduled {
-            return self.take_due(now);
+            return self.take_due(now, put_back);
         }
         let found = read_lane(&lock(&self.ctx.conn), &self.lane, &self.cursor, 1, row_of);
         let (id, row) = match found {
@@ -427,15 +541,15 @@ where
             );
             Prepared::Done
         };
-        if !matches!(prepared, Prepared::Failed) {
+        if !matches!(prepared, Prepared::Failed | Prepared::Waiting) {
             self.cursor = id;
         }
         Some(prepared)
     }
 
     /// The scheduled lane's earliest event when it is due at `now`, read from the store and
-    /// prepared.
-    fn take_due(&mut self, now: DateTime<Utc>) -> Option<Prepared<T, D>> {
+    /// prepared. A retry that waits leaves `due` for `put_back`, `first_wait` after `now`.
+    fn take_due(&mut self, now: DateTime<Utc>, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
         let &(at, id) = self.due.first()?;
         if at.is_some_and(|at| at > now) {
             return None;
@@ -450,8 +564,18 @@ where
                 Prepared::Failed
             }
         };
-        if !matches!(prepared, Prepared::Failed) {
-            self.due.pop_first();
+        match prepared {
+            Prepared::Failed => {}
+            Prepared::Waiting => {
+                self.due.pop_first();
+                let first = TimeDelta::from_std(self.ctx.settings.first_wait).ok();
+                let later = first.and_then(|first| now.checked_add_signed(first));
+                put_back.push((Some(later.unwrap_or(DateTime::<Utc>::MAX_UTC)), id));
+                return Some(Prepared::Done);
+            }
+            _ => {
+                self.due.pop_first();
+            }
         }
         Some(prepared)
     }
@@ -485,12 +609,14 @@ where
         Ok(())
     }
 
-    /// How long from `now` until the scheduled lane's earliest event comes due, when it is not
-    /// yet due at `now`; `None` for one already due, which runs when a worker is free.
+    /// How long from `now` until the earliest of the scheduled lane's events not yet due at `now`
+    /// comes due. One already due runs when a worker is free, or, put back, when the lane next
+    /// wakes.
     fn until_due(&self, now: DateTime<Utc>) -> Option<Duration> {
-        let at = self.due.first()?.0?;
-        let wait = (at - now).to_std().ok()?;
-        (!wait.is_zero()).then_some(wait)
+        self.due
+            .iter()
+            .find_map(|&(at, _)| at.filter(|at| *at > now))
+            .and_then(|at| (at - now).to_std().ok())
     }
 }
 
@@ -504,6 +630,7 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     use uuid::Uuid;
 
     /// A lane of `tys` that is neither the default nor the scheduled lane.
@@ -715,12 +842,14 @@ mod tests {
         store
     }
 
-    /// The store's steps `f` takes on a new connection to `path`, counted from every statement
-    /// it runs as each finishes, and what `f` gave.
-    fn steps_of<R>(path: &Path, f: impl FnOnce(&Connection) -> R) -> (i64, R) {
+    /// Each statement's steps since it was prepared, by its SQL: the connection caches each.
+    type Seen = Arc<Mutex<HashMap<String, i32>>>;
+
+    /// A new connection to `path`, and the steps of every statement it runs, noted as each
+    /// finishes.
+    fn traced(path: &Path) -> (Connection, Seen) {
         let mut conn = Connection::open(path).unwrap();
-        // Each statement's steps since it was prepared, by its SQL: the connection caches each.
-        let seen: Arc<Mutex<HashMap<String, i32>>> = Arc::default();
+        let seen: Seen = Arc::default();
         let notes = Arc::clone(&seen);
         let note = move |event: TraceEvent<'_>| {
             if let TraceEvent::Profile(stmt, _) = event {
@@ -730,9 +859,20 @@ mod tests {
         };
         conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(note))
             .unwrap();
+        (conn, seen)
+    }
+
+    /// The steps `seen` noted, summed.
+    fn total(seen: &Seen) -> i64 {
+        seen.lock().unwrap().values().map(|n| i64::from(*n)).sum()
+    }
+
+    /// The store's steps `f` takes on a new connection to `path`, counted from every statement
+    /// it runs as each finishes, and what `f` gave.
+    fn steps_of<R>(path: &Path, f: impl FnOnce(&Connection) -> R) -> (i64, R) {
+        let (conn, seen) = traced(path);
         let gave = f(&conn);
-        let steps = seen.lock().unwrap().values().map(|n| i64::from(*n)).sum();
-        (steps, gave)
+        (total(&seen), gave)
     }
 
     /// The id of the lane's next event after `cursor` on `conn`.
@@ -881,5 +1021,91 @@ mod tests {
             };
             assert_eq!(of(10_000), of(100_000), "{}", lane.name);
         }
+    }
+
+    /// A store of `finished` events of `ty` 2 on a file at `path`, each with its 1 and, in turn, a
+    /// 2 or a -1; then a first attempt with its 1 and its -1, and its retry, due. The retry.
+    fn failed_history(path: &Path, finished: i64) -> crate::Row {
+        let file = path.to_string_lossy();
+        let empty = rannoch_core::forgr::empty_store();
+        empty.execute("VACUUM INTO ?1", [&file]).unwrap();
+        let store = Connection::open(path).unwrap();
+        let rows =
+            "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n < ?1 - 1),
+            k(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM k WHERE k < 2)
+            INSERT INTO _events (id, source, ty, data, run_at, status)
+            SELECT printf('00000000-0000-7000-8000-%012x', 3 * n + k),
+              CASE k WHEN 0 THEN NULL ELSE printf('00000000-0000-7000-8000-%012x', 3 * n) END,
+              2, CASE k WHEN 0 THEN '{}' WHEN 1 THEN '\"taken\"' ELSE 'null' END, NULL,
+              CASE k WHEN 2 THEN CASE n % 2 WHEN 0 THEN 2 ELSE -1 END ELSE k END
+            FROM c CROSS JOIN k";
+        store.execute(rows, [finished]).unwrap();
+        let first = 3 * finished;
+        let chain = "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES
+            (?1, NULL, 2, '{}', NULL, 0), (?2, ?1, 2, '\"taken\"', NULL, 1),
+            (?3, ?1, 2, '\"it failed\"', NULL, -1),
+            (?4, ?1, 2, '\"it failed\"', '2026-01-01T00:00:00Z', 0)";
+        let ids = params![id(first), id(first + 1), id(first + 2), id(first + 3)];
+        store.execute(chain, ids).unwrap();
+        crate::read(&store, queries::EVENT, [id(first + 3)])
+            .unwrap()
+            .pop()
+            .unwrap()
+    }
+
+    /// Flows that run every `ty`, doing nothing.
+    struct Every;
+
+    impl crate::Flows<u16, String> for Every {
+        fn flow(&self, _: u16) -> Option<Arc<crate::Flow<u16, String>>> {
+            let run: crate::Processor<u16, String> = Box::new(|_, _, _, _, _| Ok(()));
+            Some(Arc::new(crate::Flow { run }))
+        }
+    }
+
+    /// FR-RANNOCH-153's "After a lane's first read, what its read costs, counted in the store's
+    /// steps, does not grow with the events the record holds", for preparing an event: a retry,
+    /// so every statement preparing runs is counted (its first attempt read twice, whether that
+    /// has a result, whether the retry has a retry of its own, the chain's -1s, and whether the
+    /// retry has a 1).
+    #[tokio::test(start_paused = true)]
+    async fn preparing_an_event_takes_the_same_store_steps_whatever_the_history() {
+        let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.toml");
+        std::fs::write(&settings, "").unwrap();
+        let rannoch = rannoch_core::Rannoch::<u16, String>::open(rannoch_core::Config {
+            settings: Some(settings),
+            ..rannoch_core::Config::default()
+        })
+        .unwrap();
+        let flows: Arc<dyn crate::Flows<u16, String>> = Arc::new(Every);
+        let mut costs = Vec::new();
+        for finished in [1_000_i64, 10_000] {
+            let path = dir.join(format!("{finished}.db"));
+            let retry = failed_history(&path, finished);
+            let (conn, seen) = traced(&path);
+            let ctx = super::Context {
+                conn: Arc::new(Mutex::new(conn)),
+                sender: rannoch.sender(),
+                flows: Arc::clone(&flows),
+                settings: crate::Settings::new(Duration::from_millis(100)),
+                stopping: Arc::default(),
+            };
+
+            let prepared = super::prepare(&ctx, retry);
+
+            assert!(matches!(prepared, super::Prepared::Ready(_)));
+            let mut each: Vec<(String, i32)> = seen.lock().unwrap().clone().into_iter().collect();
+            each.sort();
+            println!("{finished} finished: {} steps, {each:?}", total(&seen));
+            costs.push(total(&seen));
+        }
+        tokio::task::spawn_blocking(move || rannoch.shutdown())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(costs[0], costs[1]);
     }
 }
