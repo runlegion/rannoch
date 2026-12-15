@@ -355,7 +355,7 @@ async fn a_read_of_the_chain_the_store_fails_is_logged_and_tried_again() -> Resu
             .clone()
     };
     let step = || ran().first().map(|h| h.1);
-    let failed = || step().map(errors_about).unwrap_or_default();
+    let failed = || step().map_or_default(errors_about);
     advance_until(|| !failed().is_empty()).await?;
     let failed_reads = failed();
     let back = "ALTER TABLE _events_away RENAME TO _events";
