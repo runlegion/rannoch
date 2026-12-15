@@ -1,14 +1,16 @@
-//! What rannoch-flow's test binaries share: the app's processors, the settings file (loaded once
-//! a process), flow files on disk, the app over the real store and queue, and reads of `_events`.
+//! What rannoch-flow's test binaries share: the app's processors and the knowledge they add to,
+//! the settings file (loaded once a process), flow files on disk, the app over the real store and
+//! queue, rows written to `_events` by hand, reads of `_events`, and the lines logged at `error`.
 #![allow(dead_code, reason = "each test binary uses its own part")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rannoch_core::clock::new_id;
+use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Event, Rannoch, Status, Storage};
 use rannoch_events::Events;
 use rannoch_flow::Wired;
@@ -54,7 +56,10 @@ pub(crate) const BRANCH: &str = r#"{
 /// Read, alone.
 pub(crate) const ONE: &str = r#"{ "name": "one", "steps": [ { "do": "read" } ] }"#;
 
-/// The app's `ty`: any number.
+/// A number that is not one of the app's `ty`s.
+pub(crate) const NOT_THE_APPS: u16 = 77;
+
+/// The app's `ty`: any number but [`NOT_THE_APPS`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Ty(pub(crate) u16);
 
@@ -64,9 +69,14 @@ impl From<Ty> for u16 {
     }
 }
 
-impl From<u16> for Ty {
-    fn from(n: u16) -> Ty {
-        Ty(n)
+impl TryFrom<u16> for Ty {
+    type Error = ();
+    fn try_from(n: u16) -> std::result::Result<Ty, ()> {
+        if n == NOT_THE_APPS {
+            Err(())
+        } else {
+            Ok(Ty(n))
+        }
     }
 }
 
@@ -74,18 +84,90 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The app's knowledge, a stand-in the test owns: it keeps what each up sends it, and gives up
+/// whatever of a payload it holds when a down takes it back.
+#[derive(Debug, Default)]
+pub(crate) struct Ontology {
+    held: Mutex<Vec<(&'static str, Value)>>,
+    log: Mutex<Vec<(&'static str, &'static str, Value)>>,
+}
+
+impl Ontology {
+    fn send(&self, from: &'static str, data: Value) {
+        lock(&self.held).push((from, data.clone()));
+        lock(&self.log).push(("send", from, data));
+    }
+
+    /// Takes back whatever of `data` from `from` it holds, which may be nothing.
+    fn take_back(&self, from: &'static str, data: &Value) {
+        lock(&self.held).retain(|(f, d)| !(*f == from && d == data));
+        lock(&self.log).push(("take back", from, data.clone()));
+    }
+}
+
 /// What the test makes the processors do, and what they did.
 #[derive(Debug, Default)]
 pub(crate) struct Script {
     failing: Mutex<HashMap<&'static str, u32>>,
+    failing_downs: Mutex<HashMap<&'static str, u32>>,
+    panicking: Mutex<HashSet<&'static str>>,
+    downs_off: Mutex<bool>,
     entered: Mutex<Vec<(&'static str, Uuid)>>,
+    ran: Mutex<Vec<(&'static str, &'static str, Uuid)>>,
     outputs: Mutex<Vec<(&'static str, Value)>>,
+    ontology: Ontology,
 }
 
 impl Script {
-    /// `name`'s next `times` ups fail.
+    /// `name`'s next `times` ups fail, after sending their input to the knowledge.
     pub(crate) fn fail_ups(&self, name: &'static str, times: u32) {
         lock(&self.failing).insert(name, times);
+    }
+
+    /// `name`'s next `times` downs fail, taking nothing back.
+    pub(crate) fn fail_downs(&self, name: &'static str, times: u32) {
+        lock(&self.failing_downs).insert(name, times);
+    }
+
+    /// `name`'s ups panic, after sending their input to the knowledge.
+    pub(crate) fn panic_ups(&self, name: &'static str) {
+        lock(&self.panicking).insert(name);
+    }
+
+    /// The knowledge holds `data` from `from`, as an up sent it before its process stopped.
+    pub(crate) fn sent_before(&self, from: &'static str, data: Value) {
+        lock(&self.ontology.held).push((from, data));
+    }
+
+    /// Every down takes nothing back: the control of a down that runs.
+    pub(crate) fn downs_off(&self) {
+        *lock(&self.downs_off) = true;
+    }
+
+    /// Each time an up or a down was entered, in order: its processor's name, `up` or `down`,
+    /// and the step's id it was handed.
+    pub(crate) fn ran(&self) -> Vec<(&'static str, &'static str, Uuid)> {
+        lock(&self.ran).clone()
+    }
+
+    /// Each up and down entered, in order: its processor's name, and `up` or `down`.
+    pub(crate) fn parts(&self) -> Vec<(&'static str, &'static str)> {
+        self.ran()
+            .into_iter()
+            .map(|(n, what, _)| (n, what))
+            .collect()
+    }
+
+    /// What the knowledge holds: each payload an up sent and no down took back, with the name of
+    /// the processor that sent it.
+    pub(crate) fn held(&self) -> Vec<(&'static str, Value)> {
+        lock(&self.ontology.held).clone()
+    }
+
+    /// Each send to the knowledge and each take back, in order: `send` or `take back`, the
+    /// processor's name, and the payload.
+    pub(crate) fn knowledge_log(&self) -> Vec<(&'static str, &'static str, Value)> {
+        lock(&self.ontology.log).clone()
     }
 
     /// Each time an up was entered: its processor's name and the step's id it was handed.
@@ -106,10 +188,15 @@ pub(crate) struct Hands {
 }
 
 impl Hands {
-    /// The up's part every processor shares: notes it was entered with `step`, then fails when
-    /// the script says so.
-    fn up(&self, step: Uuid) -> std::result::Result<(), String> {
+    /// The up's part every processor shares: notes it was entered with `step`, sends `input` to
+    /// the knowledge, then panics or fails when the script says so.
+    fn up<I: Serialize>(&self, input: &I, step: Uuid) -> std::result::Result<(), String> {
         lock(&self.script.entered).push((self.name, step));
+        lock(&self.script.ran).push((self.name, "up", step));
+        let data = serde_json::to_value(input).map_err(|e| e.to_string())?;
+        self.script.ontology.send(self.name, data);
+        let panics = lock(&self.script.panicking).contains(self.name);
+        assert!(!panics, "{} panicked", self.name);
         let mut failing = lock(&self.script.failing);
         if let Some(times) = failing.get_mut(self.name)
             && *times > 0
@@ -124,6 +211,26 @@ impl Hands {
         let data = serde_json::to_value(&output).map_err(|e| e.to_string())?;
         lock(&self.script.outputs).push((self.name, data));
         Ok(output)
+    }
+
+    /// The down every processor shares: notes it was entered with `step`, fails when the script
+    /// says so, else takes `input` back from the knowledge, whatever of it is there.
+    fn down<I: Serialize>(&self, input: &I, step: Uuid) -> std::result::Result<(), String> {
+        lock(&self.script.ran).push((self.name, "down", step));
+        let mut failing = lock(&self.script.failing_downs);
+        if let Some(times) = failing.get_mut(self.name)
+            && *times > 0
+        {
+            *times -= 1;
+            return Err(format!("{}'s down failed", self.name));
+        }
+        drop(failing);
+        if *lock(&self.script.downs_off) {
+            return Ok(());
+        }
+        let data = serde_json::to_value(input).map_err(|e| e.to_string())?;
+        self.script.ontology.take_back(self.name, &data);
+        Ok(())
     }
 }
 
@@ -163,15 +270,15 @@ impl Processor for Read {
     type Input = Text;
     type Output = Measured;
     fn up(&self, input: Text, step: Uuid) -> std::result::Result<Measured, String> {
-        self.0.up(step)?;
+        self.0.up(&input, step)?;
         let length = input.text.chars().count();
         self.0.output(Measured {
             text: input.text,
             length,
         })
     }
-    fn down(&self, _: Text, _: Uuid) -> std::result::Result<(), String> {
-        Ok(())
+    fn down(&self, input: Text, step: Uuid) -> std::result::Result<(), String> {
+        self.0.down(&input, step)
     }
 }
 
@@ -179,14 +286,14 @@ impl Processor for Check {
     type Input = Measured;
     type Output = Checked;
     fn up(&self, input: Measured, step: Uuid) -> std::result::Result<Checked, String> {
-        self.0.up(step)?;
+        self.0.up(&input, step)?;
         self.0.output(Checked {
             ok: input.length > 3,
             text: input.text,
         })
     }
-    fn down(&self, _: Measured, _: Uuid) -> std::result::Result<(), String> {
-        Ok(())
+    fn down(&self, input: Measured, step: Uuid) -> std::result::Result<(), String> {
+        self.0.down(&input, step)
     }
 }
 
@@ -194,13 +301,13 @@ impl Processor for Accept {
     type Input = Text;
     type Output = Accepted;
     fn up(&self, input: Text, step: Uuid) -> std::result::Result<Accepted, String> {
-        self.0.up(step)?;
+        self.0.up(&input, step)?;
         self.0.output(Accepted {
             accepted: input.text,
         })
     }
-    fn down(&self, _: Text, _: Uuid) -> std::result::Result<(), String> {
-        Ok(())
+    fn down(&self, input: Text, step: Uuid) -> std::result::Result<(), String> {
+        self.0.down(&input, step)
     }
 }
 
@@ -208,13 +315,13 @@ impl Processor for Reject {
     type Input = Text;
     type Output = Rejected;
     fn up(&self, input: Text, step: Uuid) -> std::result::Result<Rejected, String> {
-        self.0.up(step)?;
+        self.0.up(&input, step)?;
         self.0.output(Rejected {
             rejected: input.text,
         })
     }
-    fn down(&self, _: Text, _: Uuid) -> std::result::Result<(), String> {
-        Ok(())
+    fn down(&self, input: Text, step: Uuid) -> std::result::Result<(), String> {
+        self.0.down(&input, step)
     }
 }
 
@@ -339,6 +446,16 @@ impl App {
         registry: Registry<Ty>,
         append: impl FnOnce(Events) -> Arc<dyn Append<Ty, Value>>,
     ) -> Result<Self> {
+        Self::start_queue(db, registry, append, queue())
+    }
+
+    /// As `start_with`, the queue's settings `settings`.
+    pub(crate) fn start_queue(
+        db: &Path,
+        registry: Registry<Ty>,
+        append: impl FnOnce(Events) -> Arc<dyn Append<Ty, Value>>,
+        settings: rannoch_queue::Settings,
+    ) -> Result<Self> {
         let wired = Arc::new(Wired::<Ty, Value>::read(registry)?);
         let store = Arc::new(Store::new(db.to_owned(), rannoch_core::migrator()));
         if store.pending()? {
@@ -351,7 +468,7 @@ impl App {
             append: Some(append(events)),
             ..Config::default()
         })?;
-        let queue = Queue::start(ready(db)?, wake, rannoch.sender(), wired, queue());
+        let queue = Queue::start(ready(db)?, wake, rannoch.sender(), wired, settings);
         Ok(Self { rannoch, queue })
     }
 
@@ -405,6 +522,50 @@ impl World {
     pub(crate) fn start(&self) -> Result<App> {
         App::start(&self.db, registry(&self.script)?)
     }
+
+    /// As `start`, the queue's settings `settings`.
+    pub(crate) fn start_queue(&self, settings: rannoch_queue::Settings) -> Result<App> {
+        let registry = registry(&self.script)?;
+        App::start_queue(&self.db, registry, |events| Arc::new(events), settings)
+    }
+
+    /// Makes the world's store, as an app's start does, with nothing in it.
+    pub(crate) fn migrate(&self) -> Result<()> {
+        let store = Store::new(self.db.clone(), rannoch_core::migrator());
+        if store.pending()? {
+            store.apply()?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes a row to `_events` at `db` by hand, as a process that has since stopped wrote it, with
+/// a new id; the id.
+pub(crate) fn put(
+    db: &Path,
+    source: Option<Uuid>,
+    ty: u16,
+    data: &Value,
+    status: i64,
+) -> Result<Uuid> {
+    let id = new_id();
+    let row = _events::factory()
+        .id(id.to_string())
+        .ty(i64::from(ty))
+        .data(data.to_string())
+        .status(status);
+    match source {
+        Some(source) => row.source(source.to_string()),
+        None => row,
+    }
+    .insert(&ready(db)?)?;
+    Ok(id)
+}
+
+/// A second of the frozen clock: rows written by hand before it are stamped below any id rannoch
+/// stamps after it, which a single frozen millisecond would not promise.
+pub(crate) async fn a_second_later() {
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 /// A row of `_events`.
@@ -443,6 +604,14 @@ pub(crate) fn rows(db: &Path) -> Result<Vec<Record>> {
         });
     }
     Ok(out)
+}
+
+/// Whether `r` is a down's event: at status 0, its data an object whose one field is `down`.
+pub(crate) fn is_down(r: &Record) -> bool {
+    r.status == 0
+        && r.data
+            .as_object()
+            .is_some_and(|o| o.len() == 1 && o.contains_key("down"))
 }
 
 /// The events: rows at status 0.
@@ -513,4 +682,41 @@ pub(crate) fn show(rows: &[Record]) {
             r.data
         );
     }
+}
+
+/// Every line logged at `error` in this process.
+struct Lines(Mutex<Vec<String>>);
+
+impl log::Log for Lines {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() == log::Level::Error
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            lock(&self.0).push(record.args().to_string());
+        }
+    }
+    fn flush(&self) {}
+}
+
+static LINES: Lines = Lines(Mutex::new(Vec::new()));
+
+/// Starts keeping every line logged at `error`, once a process.
+pub(crate) fn keep_errors() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if log::set_logger(&LINES).is_ok() {
+            log::set_max_level(log::LevelFilter::Error);
+        }
+    });
+}
+
+/// The lines logged at `error` so far that name `id`.
+pub(crate) fn errors_about(id: Uuid) -> Vec<String> {
+    let id = id.to_string();
+    lock(&LINES.0)
+        .iter()
+        .filter(|line| line.contains(&id))
+        .cloned()
+        .collect()
 }

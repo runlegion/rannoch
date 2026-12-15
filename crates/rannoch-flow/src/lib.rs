@@ -50,13 +50,39 @@
 //! attempt, the root the queue found on a retry. When a `next` follows the step, the step's 2
 //! carries nothing, and an event for the processor that follows is sent with the step's result
 //! as its payload and nothing else, and the step's event as its source; it goes on the lane that
-//! lists its `ty`. When nothing follows, the step's 2 carries its result. A payload that does not
-//! read into the processor's input, and an up that fails, give the event a -1 whose data is the
-//! reason, and nothing follows; the queue retries it while its chain has attempts left.
+//! lists its `ty`. When nothing follows, the step's 2 carries its result. An up that fails gives
+//! the event a -1 whose data is the reason, and nothing follows; the queue retries it while its
+//! chain has attempts left. A payload that does not read into the processor's input gives the
+//! event a -1 whose data is serde's message, and it is not retried.
+//!
+//! A retry, and an event the queue says was cut short, run the step's down and then its up, in
+//! one run, each on the payload of the step's first attempt and handed its id. When the down
+//! fails, the event gets a -1 whose data is the reason, the up is not run, and the attempt is
+//! spent as any failed attempt is.
 //!
 //! The 2 is sent before the event that follows. That event is lost as any event on a heap is when
 //! the process dies before its batch commits: the step keeps its 2, nothing follows it, and the
-//! record shows where the run stopped.
+//! record shows where the run stopped. A take-back has the same window: each down's event is
+//! sent after a status, the 2 or -1 of the down before it, or the -1 that ended the step. A
+//! process that dies before that event's batch commits loses it, and the take-back ends there for
+//! good: nothing resumes it, and the record shows the last step taken back.
+//!
+//! # Taking a flow back
+//!
+//! When a step has ended for good, its chain having used its attempts or its -1 being one that is
+//! not retried, every step of the run is taken back, from that step to the first: the step itself
+//! when its up was run, and then each step before it. A step is taken back by a down's event: an
+//! event of the step's `ty` whose payload is `{ "down": <the payload its up was given> }` and
+//! whose source is the step's event. Its run runs the step's down, handed the id of the step's
+//! first attempt, then sends the down's event of the step before. The steps and their payloads are
+//! read from the chain of sources in `_events` alone, through the queue's [`Chain`], so a branch
+//! the run did not take gets no down; an event a lane's trim has deleted is not in the chain, and
+//! the take-back stops at it. A step whose `ty` is not the app's, or whose payload is not JSON,
+//! cannot be taken back: it gets an error line, and the take-back goes on with the step before
+//! it. A down that fails gets a -1 whose data is the reason and an error line, is not retried,
+//! and the downs of the steps before it still run. A down's event the queue says was cut short
+//! runs its down again, as any down's event runs. A read of the chain the store fails is tried
+//! again, as the queue's [`Chain`] says.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -66,10 +92,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rannoch_core::{Ask, Event, LaneSettings, Sender, Status};
-use rannoch_processor::Registry;
-use rannoch_queue::{Flow, Flows, Row};
+use rannoch_processor::{Failure, Registry};
+use rannoch_queue::{Chain, Flow, Flows, Row, Stopping};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 /// The `[flow]` section of the app's settings.
@@ -331,31 +357,141 @@ fn send<T: PartialEq, D: From<Value>>(
     }
 }
 
+/// A down's event's payload: one field, `down`, the payload the step's up was given.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Down {
+    down: Value,
+}
+
+/// The payload the step's up was given, when `data` is a down's event's payload.
+fn down_of(data: &str) -> Option<Value> {
+    serde_json::from_str::<Down>(data).ok().map(|d| d.down)
+}
+
+/// Sends the down's event of the step whose event is `source`: of the step's `ty`, its first
+/// attempt's payload under `down`, both read back through `chain`. Nothing when `_events` does not
+/// hold the step's event, as when a lane's trim has deleted it, or when the queue is stopping:
+/// the take-back stops there. A step whose `ty` is not the app's, or whose payload is not JSON,
+/// cannot be taken back: it is logged at `error`, and the take-back goes on with the step before.
+fn take_back<T, D>(chain: &Chain<'_>, sender: &Sender<T, D>, source: Uuid)
+where
+    T: TryFrom<u16> + PartialEq,
+    D: From<Value>,
+{
+    let Ok(Some(first)) = chain.first_attempt(source) else {
+        return;
+    };
+    let payload = serde_json::from_str::<Value>(&first.data);
+    let (Ok(payload), Ok(ty)) = (payload, T::try_from(first.ty)) else {
+        log::error!(
+            "the step of {source}, ty {}, cannot be taken back",
+            first.ty
+        );
+        take_back_before(chain, sender, &first);
+        return;
+    };
+    send(
+        sender,
+        source,
+        ty,
+        json!({ "down": payload }),
+        Status::Added,
+    );
+}
+
+/// Sends the down's event of the step before the one whose first attempt is `first`: the step
+/// whose event sent it. Nothing at the first step.
+fn take_back_before<T, D>(chain: &Chain<'_>, sender: &Sender<T, D>, first: &Row)
+where
+    T: TryFrom<u16> + PartialEq,
+    D: From<Value>,
+{
+    if let Some(before) = first.source {
+        take_back(chain, sender, before);
+    }
+}
+
+/// Runs the down's event `event`, of the processor `ty`: the down on `given`, the payload the
+/// step's up was given, handed the id of the step's first attempt, read back from the event's
+/// source; a 2, or a -1 with the reason and an error line; then the down's event of the step
+/// before. A down's event with no source, which the app sent itself, is handed its own id. When
+/// the queue is stopping before the source is read, the down's event is left with its 1, to run
+/// again at the next start.
+fn down<T, D>(
+    registry: &Registry<T>,
+    ty: T,
+    (event, given): (&Row, &Value),
+    chain: &Chain<'_>,
+    sender: &Sender<T, D>,
+) where
+    T: Copy + PartialEq + Into<u16> + TryFrom<u16>,
+    D: From<Value>,
+{
+    let failed = |why: String| {
+        log::error!("the down {} failed: {why}", event.id);
+        send(sender, event.id, ty, Value::from(why), Status::Binned);
+    };
+    let first = match event.source {
+        None => None,
+        Some(source) => match chain.first_attempt(source) {
+            Ok(Some(first)) => Some(first),
+            Ok(None) => {
+                failed(format!("its step's event {source} is not in _events"));
+                return;
+            }
+            Err(Stopping) => return,
+        },
+    };
+    let step = first.as_ref().map_or(event.id, |first| first.id);
+    match registry.down(ty.into(), &given.to_string(), step) {
+        Ok(()) => send(sender, event.id, ty, Value::Null, Status::Processed),
+        Err(why) => failed(why.to_string()),
+    }
+    if let Some(first) = first {
+        take_back_before(chain, sender, &first);
+    }
+}
+
 /// Runs the step for `event`, whose processor's `ty` is `ty`: its up on the payload of `root`, the
-/// step's first attempt, handed `root`'s id. Its result is the payload of the event that follows,
-/// after a 2 that carries nothing, or else its 2's data.
+/// step's first attempt, handed `root`'s id, after its down on the same when `event` is a retry or
+/// was cut short. Its result is the payload of the event that follows, after a 2 that carries
+/// nothing, or else its 2's data. A down's event runs [`down`].
 fn step<T, D>(
     registry: &Registry<T>,
     route: Option<&Route<T>>,
     ty: T,
     (event, root): (&Row, &Row),
+    (cut_short, chain): (bool, &Chain<'_>),
     sender: &Sender<T, D>,
 ) -> Result<(), String>
 where
-    T: Copy + PartialEq + Into<u16>,
+    T: Copy + PartialEq + Into<u16> + TryFrom<u16>,
     D: From<Value>,
 {
-    let result = match registry.up(ty.into(), &root.data, root.id) {
+    if let Some(given) = down_of(&event.data) {
+        down(registry, ty, (event, &given), chain, sender);
+        return Ok(());
+    }
+    let number = ty.into();
+    let downed = if cut_short || root.id != event.id {
+        registry.down(number, &root.data, root.id)
+    } else {
+        Ok(())
+    };
+    let result = match downed.and_then(|()| registry.up(number, &root.data, root.id)) {
         Ok(result) => result,
-        Err(why) => {
-            send(
-                sender,
-                event.id,
-                ty,
-                Value::from(why.clone()),
-                Status::Binned,
-            );
-            return Err(why);
+        Err(failure) => {
+            let why = Value::from(failure.to_string());
+            send(sender, event.id, ty, why, Status::Binned);
+            return match failure {
+                // Its up was never run: no retry, and the steps before it are taken back.
+                Failure::NotRun(_) => {
+                    take_back_before(chain, sender, root);
+                    Ok(())
+                }
+                Failure::Ran(why) => Err(why),
+            };
         }
     };
     match route.and_then(|route| follows(route, &result)) {
@@ -383,7 +519,7 @@ impl<T, D> fmt::Debug for Wired<T, D> {
 
 impl<T, D> Wired<T, D>
 where
-    T: Copy + PartialEq + Into<u16> + Send + Sync + 'static,
+    T: Copy + PartialEq + Into<u16> + TryFrom<u16> + Send + Sync + 'static,
     D: From<Value> + 'static,
 {
     /// Reads every flow file in the folder the settings' `[flow] dir` names and wires
@@ -410,9 +546,21 @@ where
         let wired = Arc::new((registry, routes));
         let flows = wired.0.tys().map(|ty| {
             let wired = Arc::clone(&wired);
-            let run = move |event: &Row, root: &Row, sender: &Sender<T, D>| {
+            let run = move |event: &Row,
+                            root: &Row,
+                            sender: &Sender<T, D>,
+                            cut_short: bool,
+                            chain: &Chain<'_>| {
                 let (registry, routes) = &*wired;
-                step(registry, routes.get(&ty.into()), ty, (event, root), sender)
+                let route = routes.get(&ty.into());
+                step(
+                    registry,
+                    route,
+                    ty,
+                    (event, root),
+                    (cut_short, chain),
+                    sender,
+                )
             };
             let flow: Arc<Flow<T, D>> = Arc::new(Flow { run: Box::new(run) });
             (ty.into(), flow)
@@ -422,9 +570,30 @@ where
     }
 }
 
-impl<T: Send + Sync, D> Flows<T, D> for Wired<T, D> {
+impl<T, D> Flows<T, D> for Wired<T, D>
+where
+    T: TryFrom<u16> + PartialEq + Send + Sync,
+    D: From<Value>,
+{
     fn flow(&self, ty: u16) -> Option<Arc<Flow<T, D>>> {
         self.flows.get(&ty).cloned()
+    }
+
+    /// Takes back the run of the step `event` ran, which has ended for good: from the step itself
+    /// when its `ty` has a processor, so its up was run, else from the step before. For a down's
+    /// event, logs that the down failed, and goes on with the step before.
+    fn ended(&self, event: &Row, chain: &Chain<'_>, sender: &Sender<T, D>) {
+        if down_of(&event.data).is_some() {
+            log::error!("the down {} failed", event.id);
+            let first = event.source.map(|source| chain.first_attempt(source));
+            if let Some(Ok(Some(first))) = first {
+                take_back_before(chain, sender, &first);
+            }
+        } else if self.flows.contains_key(&event.ty) {
+            take_back(chain, sender, event.id);
+        } else if let Ok(Some(first)) = chain.first_attempt(event.id) {
+            take_back_before(chain, sender, &first);
+        }
     }
 }
 
@@ -440,7 +609,7 @@ where
         let (registry, _) = &*self.wired;
         let up = || registry.up(ty.into(), &payload, Uuid::nil());
         match panic::catch_unwind(AssertUnwindSafe(up)) {
-            Ok(answer) => answer.map(D::from),
+            Ok(answer) => answer.map(D::from).map_err(|failure| failure.to_string()),
             Err(panicked) => {
                 let what = panicked.downcast_ref::<String>().map(String::as_str);
                 let what = what.or_else(|| panicked.downcast_ref::<&str>().copied());
