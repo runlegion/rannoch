@@ -16,7 +16,7 @@ use rannoch_events::Writes;
 use rusqlite::{Connection, ToSql};
 use serde_json::{Map, Value, json};
 
-use crate::{Via, cap, hops, queries, quote, vias, walk};
+use crate::{Via, bound, cap, hops, queries, quote, vias, walk};
 
 /// What the decay time is when the settings give none, in milliseconds.
 const DECAY_MS: u64 = 30_000;
@@ -114,16 +114,18 @@ impl Hood {
     }
 
     /// The far nodes of `node` over every via table, from the store, as of the hood's time for
-    /// a table that names one. A row whose `to` is NULL gives none.
+    /// a table that names one, a text time read as recorded time. A row whose `to` is NULL gives
+    /// none.
     fn edges(&self, conn: &Connection, node: &str) -> Result<Vec<String>, String> {
         let mut far = Vec::new();
+        let bound = self.at.map(bound);
         for (table, from, to, time, weight) in &self.via {
             let (time, weight) = (time.as_deref().map(quote), weight.as_deref().map(quote));
             let (table, from, to) = (quote(table), quote(from), quote(to));
             let sql = queries::hood_edges(&table, &from, &to, time.as_deref(), weight.as_deref());
             let mut st = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-            let args: [&dyn ToSql; 2] = [&node, &self.at];
-            let args = &args[..=usize::from(time.is_some())];
+            let args: [&dyn ToSql; 3] = [&node, &self.at, &bound];
+            let args = &args[..=2 * usize::from(time.is_some())];
             let rows = st.query_map(args, |r| r.get::<_, Option<String>>(0));
             for to in rows.map_err(|e| e.to_string())? {
                 far.extend(to.map_err(|e| e.to_string())?);
@@ -1008,6 +1010,53 @@ mod tests {
         // The walk of now is a hood of its own, and holds the row after `at`.
         let now = hoods.walk(&options, "ada", None, || db.open()).unwrap();
         assert!(ids(&now).contains(&"d3"));
+    }
+
+    /// #285: a walk as of a time over a via whose `time` holds v7 ids follows the rows recorded at
+    /// or before `at`, read fresh and from its hood after a fold, the weights of an ended link
+    /// included; in a column declared TEXT and in one declared with no type.
+    #[tokio::test(start_paused = true)]
+    async fn an_as_of_walk_reads_recorded_time_fresh_and_after_a_fold() {
+        let id = |ms| uuid::Builder::from_unix_timestamp_millis(ms, &[0; 10]).into_uuid();
+        let options = json!({ "via": { "said": { "from": "src", "to": "dst", "time": "event",
+            "weight": "weight" } }, "hops": 2, "cap": 10 });
+        for declared in ["TEXT", ""] {
+            let db = Db::new();
+            run(
+                &db,
+                &format!(
+                    "CREATE TABLE said (src TEXT, dst TEXT, weight INTEGER, event {declared});
+                    INSERT INTO said VALUES ('x', 'y', 1, '{}')",
+                    id(100)
+                ),
+            );
+            let hoods = Hoods::default();
+            let then = hoods.walk(&options, "x", Some(150), || db.open()).unwrap();
+            let later = hoods.walk(&options, "x", Some(500), || db.open()).unwrap();
+            assert_eq!(ids(&then), ["y"], "{declared}");
+            assert_eq!(ids(&later), ["y"], "{declared}");
+
+            // The link from x to y ends at 200, and x links to z at 300.
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO said VALUES ('x', 'y', -1, '{}'), ('x', 'z', 1, '{}')",
+                    id(200),
+                    id(300)
+                ),
+            );
+            let x = [json!({ "store": { "table": "said", "row": { "src": "x" } } })];
+            assert_eq!(fold(&hoods, &x, &|| db.open()), 2, "{declared}");
+            for (at, want) in [(150, vec!["y"]), (250, vec![]), (500, vec!["z"])] {
+                let fresh = cold(&db.conn(), &options, "x", Some(at));
+                assert_eq!(ids(&fresh), want, "{declared} fresh as of {at}");
+            }
+            for at in [150, 500] {
+                let warm = hoods.walk(&options, "x", Some(at), none).unwrap();
+                let fresh = cold(&db.conn(), &options, "x", Some(at));
+                assert_eq!(warm, fresh, "{declared} warm as of {at}");
+            }
+        }
     }
 
     /// A fold whose read of the store fails drops the hood, so its next walk reads the store;
