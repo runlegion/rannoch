@@ -561,6 +561,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// Asserts that `failed` is SQLite's own error naming `column` through the table's alias.
+    fn names(failed: &impl ToString, column: &str) {
+        let failed = failed.to_string();
+        let named = format!("no such column: t.{column} ");
+        assert!(failed.starts_with(&named), "{failed}");
+    }
+
+    /// #264: `as_of` with a column its table lacks, the key and then the time, fails naming it.
+    #[tokio::test(start_paused = true)]
+    async fn as_of_with_a_misnamed_column_fails_naming_it() {
+        let conn = store(DOCS);
+        small(&conn, ["doc_titles", "cites", "wrote"]);
+        let key = as_of(&conn, "doc_titles", "dco", "written", "d1", 1_500);
+        names(&key.unwrap_err(), "dco");
+        let time = as_of(&conn, "doc_titles", "doc", "tme", "d1", 1_500);
+        names(&time.unwrap_err(), "tme");
+    }
+
+    /// #264: `edges` with a `from` its table lacks fails naming it.
+    #[tokio::test(start_paused = true)]
+    async fn edges_with_a_misnamed_column_fails_naming_it() {
+        let conn = store(DOCS);
+        small(&conn, ["doc_titles", "cites", "wrote"]);
+        let from = edges(&conn, "cites", "dco", "written", "d1", 1_500);
+        names(&from.unwrap_err(), "dco");
+    }
+
+    /// #264: `why` with an `event` its table lacks fails naming it.
+    #[tokio::test(start_paused = true)]
+    async fn why_with_a_misnamed_column_fails_naming_it() {
+        let conn = store(DOCS);
+        small(&conn, ["doc_titles", "cites", "wrote"]);
+        let event = why(&conn, "doc_titles", "doc", "evnt", "d1");
+        names(&event.unwrap_err(), "evnt");
+    }
+
+    /// #264: `katz` with a `weight` its table lacks fails naming it.
+    #[tokio::test(start_paused = true)]
+    async fn katz_with_a_misnamed_column_fails_naming_it() {
+        let conn = store(DOCS);
+        small(&conn, ["doc_titles", "cites", "wrote"]);
+        let options = json!({ "via": { "cites": { "from": "doc", "to": "cited",
+            "weight": "wieght" } }, "hops": 2, "beta": 0.5, "cap": 10 });
+        let weight = score(&conn, Scorer::Katz, &options, "d1");
+        names(&weight.unwrap_err(), "wieght");
+    }
+
     /// The toy's xorshift, so the graph below is the toy's.
     struct Rng(u64);
 

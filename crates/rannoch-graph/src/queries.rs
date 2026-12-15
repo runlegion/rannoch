@@ -1,26 +1,31 @@
 //! This crate's SQL, over the tables and columns the app names; each name comes in quoted.
 
 /// The row of `table` whose `key` is `?1` with the greatest `time` at or before `?3` when `time`
-/// is text, else `?2`.
+/// is text, else `?2`. Each column is read through the table's alias, so a column the table
+/// lacks fails and is not read as a string.
 pub(crate) fn as_of(table: &str, key: &str, time: &str) -> String {
     format!(
-        "SELECT * FROM {table} WHERE {key} = ?1
-        AND {time} <= CASE typeof({time}) WHEN 'text' THEN ?3 ELSE ?2 END
-        ORDER BY {time} DESC LIMIT 1"
+        "SELECT * FROM {table} t WHERE t.{key} = ?1
+        AND t.{time} <= CASE typeof(t.{time}) WHEN 'text' THEN ?3 ELSE ?2 END
+        ORDER BY t.{time} DESC LIMIT 1"
     )
 }
 
 /// The rows of `table` whose `from` is `?1` and whose `time` is at or before `?2`, oldest first.
+/// Each column is read through the table's alias, so a column the table lacks fails and is not
+/// read as a string.
 pub(crate) fn edges(table: &str, from: &str, time: &str) -> String {
-    format!("SELECT * FROM {table} WHERE {from} = ?1 AND {time} <= ?2 ORDER BY {time}")
+    format!("SELECT * FROM {table} t WHERE t.{from} = ?1 AND t.{time} <= ?2 ORDER BY t.{time}")
 }
 
 /// The greatest `event` among `table`'s rows whose `key` is `?1`, then its source chain through
-/// `_events`, nearest first.
+/// `_events`, nearest first. Each column of `table` is read through its alias, so a column the
+/// table lacks fails and is not read as a string.
 pub(crate) fn why(table: &str, key: &str, event: &str) -> String {
     format!(
         "WITH RECURSIVE c(id, source, depth) AS (
-        SELECT id, source, 0 FROM _events WHERE id = (SELECT max({event}) FROM {table} WHERE {key} = ?1)
+        SELECT id, source, 0 FROM _events
+            WHERE id = (SELECT max(t.{event}) FROM {table} t WHERE t.{key} = ?1)
         UNION ALL SELECT e.id, e.source, c.depth + 1 FROM _events e JOIN c ON e.id = c.source)
         SELECT id FROM c ORDER BY depth"
     )
@@ -92,11 +97,13 @@ pub(crate) fn walk(steps: &str) -> String {
 }
 
 /// The rows of `table` that hold `?1` in `a` or `b`, read both ways: each row's other node, as
-/// text, and its `weight`, 1 when the table names none and 0 when the weight is NULL.
+/// text, and its `weight`, 1 when the table names none and 0 when the weight is NULL. Each
+/// column is read through the table's alias, so a column the table lacks fails and is not read
+/// as a string.
 pub(crate) fn rows(table: &str, a: &str, b: &str, weight: Option<&str>) -> String {
-    let weight = weight.map_or_else(|| "1.0".to_owned(), |w| format!("coalesce({w}, 0.0)"));
+    let weight = weight.map_or_else(|| "1.0".to_owned(), |w| format!("coalesce(t.{w}, 0.0)"));
     format!(
-        "SELECT CAST({b} AS TEXT), {weight} FROM {table} WHERE {a} = ?1
-            UNION ALL SELECT CAST({a} AS TEXT), {weight} FROM {table} WHERE {b} = ?1"
+        "SELECT CAST(t.{b} AS TEXT), {weight} FROM {table} t WHERE t.{a} = ?1
+            UNION ALL SELECT CAST(t.{a} AS TEXT), {weight} FROM {table} t WHERE t.{b} = ?1"
     )
 }
