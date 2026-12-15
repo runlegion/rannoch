@@ -200,9 +200,11 @@ async fn a_flow_step_calls_an_agent_the_app_reaches_through_the_agent_trait() ->
     // When the stub answers an event without a severity
     let unsure = hand(json!({ "text": "unsure" }))?;
 
-    // Then the step sends a -1 whose data is serde's message, and no next
+    // Then the step sends a -1 whose data is serde's message, and no next; its one attempt used,
+    // the step has ended for good, and its down's event takes it back (FR-RANNOCH-147)
     let failed = json!("missing field `severity`");
-    let rows = [(60, 1, json!("taken")), (60, -1, failed)];
+    let down = (60, 0, json!({ "down": { "text": "unsure" } }));
+    let rows = [(60, 1, json!("taken")), (60, -1, failed), down];
     assert_eq!(ended(&read, unsure, -1).await, rows);
 
     // Shutdown and join block, so they run through `spawn_blocking`.

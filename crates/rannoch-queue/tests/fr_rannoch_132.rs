@@ -19,7 +19,7 @@ use rannoch_core::clock;
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Event, Rannoch, Sender, Status};
 use rannoch_events::Events;
-use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
+use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -138,10 +138,12 @@ impl Flows<Ty, String> for ByTy {
 /// A flow whose run is `run`.
 fn flow(run: impl Fn(&Row) + Send + Sync + 'static) -> Arc<Flow<Ty, String>> {
     Arc::new(Flow {
-        run: Box::new(move |event: &Row, _: &Row, _: &Sender<Ty, String>| {
-            run(event);
-            Ok(())
-        }),
+        run: Box::new(
+            move |event: &Row, _: &Row, _: &Sender<Ty, String>, _: bool, _: &Chain<'_>| {
+                run(event);
+                Ok(())
+            },
+        ),
     })
 }
 
@@ -577,30 +579,34 @@ fn chain(rows: &[Stored], first: &Stored) -> Vec<Stored> {
 /// result when `status` is -1, as a run that fails does.
 fn sends(status: Status, result: &'static str) -> Arc<Flow<Ty, String>> {
     Arc::new(Flow {
-        run: Box::new(move |event: &Row, _: &Row, sender: &Sender<Ty, String>| {
-            let result = format!("{result} {}", event.id);
-            sender
-                .send(Event {
-                    id: Uuid::nil(),
-                    source: Some(event.id),
-                    ty: Ty(event.ty),
-                    data: result.clone(),
-                    run_at: None,
-                    status,
-                })
-                .map_err(|e| e.to_string())?;
-            if status == Status::Binned {
-                return Err(result);
-            }
-            Ok(())
-        }),
+        run: Box::new(
+            move |event: &Row, _: &Row, sender: &Sender<Ty, String>, _: bool, _: &Chain<'_>| {
+                let result = format!("{result} {}", event.id);
+                sender
+                    .send(Event {
+                        id: Uuid::nil(),
+                        source: Some(event.id),
+                        ty: Ty(event.ty),
+                        data: result.clone(),
+                        run_at: None,
+                        status,
+                    })
+                    .map_err(|e| e.to_string())?;
+                if status == Status::Binned {
+                    return Err(result);
+                }
+                Ok(())
+            },
+        ),
     })
 }
 
 /// A flow that panics.
 fn panics() -> Arc<Flow<Ty, String>> {
     Arc::new(Flow {
-        run: Box::new(|_: &Row, _: &Row, _: &Sender<Ty, String>| panic!("boom")),
+        run: Box::new(
+            |_: &Row, _: &Row, _: &Sender<Ty, String>, _: bool, _: &Chain<'_>| panic!("boom"),
+        ),
     })
 }
 

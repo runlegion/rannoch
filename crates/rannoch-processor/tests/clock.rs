@@ -78,6 +78,6 @@ async fn every_rannoch_processor_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 3 in lib.rs and 2 here
-    assert_eq!(runs, 5);
+    // 4 in lib.rs and 2 here
+    assert_eq!(runs, 6);
 }

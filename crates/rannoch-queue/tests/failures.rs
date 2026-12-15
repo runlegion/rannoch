@@ -241,6 +241,9 @@ async fn a_failed_run_whose_retry_wait_overflows_gets_a_minus_1_and_no_retry() -
         (1, 87, said("taken")),
         (-1, 87, said("the order failed")),
         (-1, 87, said("its retry's wait overflows")),
+        // Its -1 is not retried, so the step has ended for good, and its down's event takes it
+        // back (FR-RANNOCH-147).
+        (0, 87, r#"{"down":{"order":"o1"}}"#.to_owned()),
     ];
     assert_eq!(about(&path, &event)?, rows);
     Ok(())

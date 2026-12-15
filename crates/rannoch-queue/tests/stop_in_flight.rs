@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use rannoch_core::{Append, Config, Error, Event, Rannoch, Sender, Status, Storage};
 use rannoch_events::Events;
-use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
+use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -67,8 +67,9 @@ type Answer = std::result::Result<Status, Error>;
 
 /// What the steps did, and the gate every run waits at while it is shut.
 struct Steps {
-    /// Each run, in the order they started: its `ty` and its `n`.
-    ran: Mutex<Vec<(u16, u64)>>,
+    /// Each run, in the order they started: its `ty`, its `n` and whether the queue said it was
+    /// cut short.
+    ran: Mutex<Vec<(u16, u64, bool)>>,
     /// Each 2 a run sent, in the order sent: its event's `n` and what rannoch answered.
     sent: Mutex<Vec<(u64, Answer)>>,
     shut: Mutex<bool>,
@@ -93,8 +94,8 @@ impl Steps {
     }
 
     /// The run of `ty`'s event `n`: noted, and held while the gate is shut.
-    fn run(&self, ty: u16, n: u64) {
-        lock(&self.ran).push((ty, n));
+    fn run(&self, ty: u16, n: u64, cut_short: bool) {
+        lock(&self.ran).push((ty, n, cut_short));
         let mut shut = lock(&self.shut);
         if *shut {
             let _ = self.arrived.send(n);
@@ -114,7 +115,7 @@ impl Steps {
     }
 
     /// Each run, sorted by `ty` and `n`: with several workers, runs start in any order.
-    fn ran(&self) -> Vec<(u16, u64)> {
+    fn ran(&self) -> Vec<(u16, u64, bool)> {
         let mut ran = lock(&self.ran).clone();
         ran.sort_unstable();
         ran
@@ -137,11 +138,15 @@ impl Flows<Ty, Value> for Probe {
         let steps = Arc::clone(&self.0);
         Some(Arc::new(Flow {
             run: Box::new(
-                move |event: &Row, _root: &Row, sender: &Sender<Ty, Value>| {
+                move |event: &Row,
+                      _root: &Row,
+                      sender: &Sender<Ty, Value>,
+                      cut_short: bool,
+                      _: &Chain<'_>| {
                     let data: Value =
                         serde_json::from_str(&event.data).map_err(|e| e.to_string())?;
                     let n = data["n"].as_u64().unwrap_or_default();
-                    steps.run(event.ty, n);
+                    steps.run(event.ty, n, cut_short);
                     let two = Event {
                         id: Uuid::nil(),
                         source: Some(event.id),
@@ -406,7 +411,7 @@ fn left(path: &Path) -> Result<i64> {
 async fn the_readme_stop_under_several_running_steps_leaves_each_with_a_1_and_no_2() -> Result<()> {
     // Lane `many`, of three workers, starts all three events, each step waiting at the gate. The
     // README's stop refuses all three 2s; the record holds the three with a 1 and no 2 or -1. On
-    // restart all three run again, and each gets a second 1 and a 2.
+    // restart all three run again, each told it was cut short, and each gets a second 1 and a 2.
     let path = store("several_in_flight")?;
     let (steps, mut arrived) = Steps::new(true);
     let app = App::start(&path, &steps, Wiring::Direct)?;
@@ -426,7 +431,10 @@ async fn the_readme_stop_under_several_running_steps_leaves_each_with_a_1_and_no
     assert_eq!(one_and_no_result(&path)?, [(MANY, 1), (MANY, 2), (MANY, 3)]);
 
     let again = restart(&path).await?;
-    assert_eq!(again.ran(), [(MANY, 1), (MANY, 2), (MANY, 3)]);
+    assert_eq!(
+        again.ran(),
+        [(MANY, 1, true), (MANY, 2, true), (MANY, 3, true)]
+    );
     let each = (1..=3).map(|n| (n, vec![1, 1, 2])).collect::<Vec<_>>();
     assert_eq!(record(&path, MANY)?, each);
     assert_eq!(one_and_no_result(&path)?, Vec::<(u16, u64)>::new());
@@ -438,8 +446,8 @@ async fn the_readme_stop_leaves_the_events_waiting_behind_a_running_step_at_0() 
     // Lane `one` starts event 1 and its step waits at the gate; events 2 to 5 wait unread behind
     // it. The README's stop refuses 1's 2, and the lane starts nothing more: its next 1 would be
     // refused, and its wake closes once the append drops. The record holds 1 with a 1 and no 2,
-    // and 2 to 5 with no row about them. On restart 1 runs again, then 2 to 5 run for the first
-    // time.
+    // and 2 to 5 with no row about them. On restart 1 runs again, told it was cut short, then 2
+    // to 5 run for the first time.
     let path = store("waiting_behind")?;
     let (steps, mut arrived) = Steps::new(true);
     let app = App::start(&path, &steps, Wiring::Direct)?;
@@ -448,7 +456,7 @@ async fn the_readme_stop_leaves_the_events_waiting_behind_a_running_step_at_0() 
 
     readme_stop(app, &steps).await?;
 
-    assert_eq!(steps.ran(), [(ONE, 1)]);
+    assert_eq!(steps.ran(), [(ONE, 1, false)]);
     assert_eq!(steps.sent(), [(1, Err(Error::Closed))]);
     let mut waiting = vec![(1, vec![1])];
     waiting.extend((2..=5).map(|n| (n, Vec::new())));
@@ -456,7 +464,8 @@ async fn the_readme_stop_leaves_the_events_waiting_behind_a_running_step_at_0() 
     assert_eq!(one_and_no_result(&path)?, [(ONE, 1)]);
 
     let again = restart(&path).await?;
-    let ran: Vec<_> = (1..=5).map(|n| (ONE, n)).collect();
+    let mut ran = vec![(ONE, 1, true)];
+    ran.extend((2..=5).map(|n| (ONE, n, false)));
     assert_eq!(again.ran(), ran);
     let mut done = vec![(1, vec![1, 1, 2])];
     done.extend((2..=5).map(|n| (n, vec![1, 2])));
@@ -472,7 +481,7 @@ async fn closing_the_queues_signal_then_joining_then_shutting_down_writes_the_ru
     // open; lane `one` sees its wake close and reads nothing more, and the join waits for its
     // step. Released, the step's 2 is accepted, and shutdown's last hand-over writes it. The
     // record holds 1 with its 1 and its 2, events 2 to 5 with no row about them, and no event
-    // with a 1 and no result. On restart 2 to 5 run, and 1 does not run again.
+    // with a 1 and no result. On restart 2 to 5 run, none cut short, and 1 does not run again.
     let path = store("relay_one")?;
     let (steps, mut arrived) = Steps::new(true);
     let app = App::start(&path, &steps, Wiring::Relay)?;
@@ -481,7 +490,7 @@ async fn closing_the_queues_signal_then_joining_then_shutting_down_writes_the_ru
 
     relay_stop(app, &steps).await?;
 
-    assert_eq!(steps.ran(), [(ONE, 1)]);
+    assert_eq!(steps.ran(), [(ONE, 1, false)]);
     assert_eq!(steps.sent(), [(1, Ok(Status::Added))]);
     let mut waiting = vec![(1, vec![1, 2])];
     waiting.extend((2..=5).map(|n| (n, Vec::new())));
@@ -489,7 +498,7 @@ async fn closing_the_queues_signal_then_joining_then_shutting_down_writes_the_ru
     assert_eq!(one_and_no_result(&path)?, Vec::<(u16, u64)>::new());
 
     let again = restart(&path).await?;
-    let ran: Vec<_> = (2..=5).map(|n| (ONE, n)).collect();
+    let ran: Vec<_> = (2..=5).map(|n| (ONE, n, false)).collect();
     assert_eq!(again.ran(), ran);
     let each: Vec<_> = (1..=5).map(|n| (n, vec![1, 2])).collect();
     assert_eq!(record(&path, ONE)?, each);
