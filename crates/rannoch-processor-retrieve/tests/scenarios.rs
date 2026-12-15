@@ -194,11 +194,13 @@ async fn a_flow_step_queries_an_outside_source_the_app_reaches_through_the_retri
     // When the stub answers an event with email 7
     let wrong = app.hand(&json!({ "user": 7 })).unwrap();
 
-    // Then the step sends a -1 whose data is serde's message, and no next
+    // Then the step sends a -1 whose data is serde's message, and no next; its one attempt used,
+    // the step has ended for good, and its down's event takes it back (FR-RANNOCH-147)
     assert!(until(|| app.about(wrong).iter().any(|r| r.0 == -1)).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
     let sent = app.about(wrong);
     let said = json!("invalid type: integer `7`, expected a string");
-    assert_eq!(sent, [(1, json!("taken")), (-1, said)]);
+    let down = (0, json!({ "down": { "user": 7 } }));
+    assert_eq!(sent, [(1, json!("taken")), (-1, said), down]);
     app.stop().await;
 }

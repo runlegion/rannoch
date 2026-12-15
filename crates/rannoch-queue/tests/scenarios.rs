@@ -20,7 +20,7 @@ use rannoch_core::clock::{self, new_id};
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Event, Rannoch, Status};
 use rannoch_events::Events;
-use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
+use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -82,35 +82,37 @@ enum Wait {
 /// a job waiting on two runs all finish only when the job runs beside the runs.
 fn processor(job: bool, wait: Wait, ran: Ran) -> Arc<Flow<Ty, String>> {
     Arc::new(Flow {
-        run: Box::new(move |event: &Row, _root: &Row, sender| {
-            let mut state = done(&ran);
-            let start = state.count;
-            state.count += 1;
-            state.job_started |= job;
-            ran.1.notify_all();
-            let mut state = ran
-                .1
-                .wait_while(state, |state| match wait {
-                    Wait::Nothing => false,
-                    Wait::Job => !state.job_started,
-                    Wait::Two => state.times.len() < 2,
-                })
-                .unwrap_or_else(PoisonError::into_inner);
-            let end = state.count;
-            state.count += 1;
-            state.times.insert(event.id, (start, end));
-            ran.1.notify_all();
-            drop(state);
-            let _ = sender.send(Event {
-                id: Uuid::nil(),
-                source: Some(event.id),
-                ty: Ty(event.ty),
-                data: format!("ran {}", event.id),
-                run_at: None,
-                status: Status::Processed,
-            });
-            Ok(())
-        }),
+        run: Box::new(
+            move |event: &Row, _root: &Row, sender, _: bool, _: &Chain<'_>| {
+                let mut state = done(&ran);
+                let start = state.count;
+                state.count += 1;
+                state.job_started |= job;
+                ran.1.notify_all();
+                let mut state = ran
+                    .1
+                    .wait_while(state, |state| match wait {
+                        Wait::Nothing => false,
+                        Wait::Job => !state.job_started,
+                        Wait::Two => state.times.len() < 2,
+                    })
+                    .unwrap_or_else(PoisonError::into_inner);
+                let end = state.count;
+                state.count += 1;
+                state.times.insert(event.id, (start, end));
+                ran.1.notify_all();
+                drop(state);
+                let _ = sender.send(Event {
+                    id: Uuid::nil(),
+                    source: Some(event.id),
+                    ty: Ty(event.ty),
+                    data: format!("ran {}", event.id),
+                    run_at: None,
+                    status: Status::Processed,
+                });
+                Ok(())
+            },
+        ),
     })
 }
 
@@ -392,7 +394,11 @@ async fn an_event_taken_before_its_1_is_kept_is_not_taken_again() {
             1,
             Arc::new(Flow {
                 run: Box::new(
-                    move |_: &Row, _: &Row, _: &rannoch_core::Sender<Ty, String>| {
+                    move |_: &Row,
+                          _: &Row,
+                          _: &rannoch_core::Sender<Ty, String>,
+                          _: bool,
+                          _: &Chain<'_>| {
                         if let Ok(mut n) = count.lock() {
                             *n += 1;
                         }
@@ -453,7 +459,11 @@ async fn a_failing_flow_is_retried_then_binned() {
     let store = migrated(&path).await.unwrap();
     let failing: Arc<Flow<Ty, String>> = Arc::new(Flow {
         run: Box::new(
-            |event: &Row, _: &Row, sender: &rannoch_core::Sender<Ty, String>| {
+            |event: &Row,
+             _: &Row,
+             sender: &rannoch_core::Sender<Ty, String>,
+             _: bool,
+             _: &Chain<'_>| {
                 let failure = format!("failed {}", event.id);
                 let _ = sender.send(Event {
                     id: Uuid::nil(),
@@ -627,8 +637,8 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 9 in the library, its doc example's main, 5 here, 2 in failures.rs, 2 in
-    // queue_settings.rs, 14 in fr_rannoch_132.rs, 2 in fr_rannoch_145.rs, 8 in fr_rannoch_153.rs
-    // and 3 in stop_in_flight.rs
-    assert_eq!(runs, 46);
+    // 10 in the library, its doc example's main, 5 here, 2 in failures.rs, 2 in
+    // queue_settings.rs, 14 in fr_rannoch_132.rs, 2 in fr_rannoch_145.rs, 4 in fr_rannoch_147.rs,
+    // 8 in fr_rannoch_153.rs and 3 in stop_in_flight.rs
+    assert_eq!(runs, 51);
 }

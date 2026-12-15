@@ -23,14 +23,21 @@
 //! finished events and takes the first that is not; a read that finds nothing left to do moves
 //! the cursor to the last of the lane's events it passed, so the next read goes on from there. An
 //! event a stop left with a 1 and no result is read again in its turn, and gets a second 1.
+//! Before it sends that 1 the lane reads whether the event already has one on disk, and hands
+//! the run the answer, whether the event was cut short; a 1 that never reached disk cannot be
+//! told from none. An event whose retry is on disk was not cut short, whether its 1 reached disk
+//! or not: its run failed, and its -1 was lost with the process. Instead of a 1, the lane sends
+//! that -1, with the reason the retry carries, and does not run it; its retry then runs as it
+//! would have. Such an event can end with a -1 and no 1.
 //!
 //! The queue runs as a task on the tokio runtime [`Queue::start`] is called in, or on one it
 //! starts when called outside a runtime, with each lane's loop a task of its own and each run a
 //! blocking thread of its own, so lanes do not wait on each other's runs. The lanes share the
 //! queue's one connection to the store, and each holds it only for a read, or to write the one -1
-//! below that `Sender::send` cannot take; no run holds it. A lane runs `workers`
-//! of its events at once, 1 by default: with one, each event runs to its result before the next
-//! is read, in id order; with more, runs start in id order and may finish in any.
+//! below that `Sender::send` cannot take; a run, and a call of [`Flows::ended`], holds it only
+//! for a read of its [`Chain`]. A lane runs `workers` of its events at once, 1 by default: with
+//! one, each event runs to its result before the next is read, in id order; with more, runs
+//! start in id order and may finish in any.
 //!
 //! The scheduled lane is the same loop for events with a `run_at`: it reads them in id order
 //! after its cursor, whatever their `ty`, and each `ty` its settings list as any lane does, and
@@ -56,7 +63,15 @@
 //! whose data is the failure's result, and whose `run_at` is the backoff from now. The backoff
 //! is [`Settings::first_wait`] for the first retry and doubles for each one after it. A chain
 //! gets [`Settings::attempts`] runs in all, the first included; when the last one fails, the
-//! queue sends nothing more.
+//! queue sends nothing more. The retry, on the scheduled lane, and the failed attempt's -1, on
+//! the failed attempt's lane, are written with their own lanes' batches, in either order; a
+//! retry whose source, an event of its own `ty`, has no 2 and no -1 on disk yet is put back
+//! [`Settings::first_wait`] later, so it always runs with its whole chain behind it.
+//!
+//! When the last attempt fails, and after each -1 the queue sends with no retry, as below, the
+//! queue calls [`Flows::ended`] with the event, on a thread of its own, so the app's flows can
+//! take the run back; rannoch-flow's do, as FR-RANNOCH-147 says. A read of the [`Chain`] the
+//! store fails is logged at `error` and tried again after [`Settings::first_wait`].
 //!
 //! # Failures
 //!
@@ -114,7 +129,7 @@
 //! use rannoch_core::clock::{elapsed, new_id};
 //! use rannoch_core::{Config, Event, Rannoch, Sender, Status, Storage};
 //! use rannoch_events::Events;
-//! use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
+//! use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
 //! use rannoch_store::{Opened, Store};
 //! use rusqlite::Connection;
 //! use uuid::Uuid;
@@ -153,7 +168,7 @@
 //! /// The page flow: a run that sends a 2 about the page it runs.
 //! fn pages() -> Pages {
 //!     Pages(Arc::new(Flow {
-//!         run: Box::new(|event: &Row, _root: &Row, sender: &Sender<Ty, String>| {
+//!         run: Box::new(|event: &Row, _root: &Row, sender: &Sender<Ty, String>, _cut_short: bool, _chain: &Chain<'_>| {
 //!             let done = Event {
 //!                 id: Uuid::nil(),
 //!                 source: Some(event.id),
@@ -246,7 +261,9 @@
 mod lane;
 mod queries;
 
+use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -261,12 +278,77 @@ use uuid::Uuid;
 /// An event as `_events` holds it: `ty` as its `u16`, data as its JSON text.
 pub type Row = Event<u16, String>;
 
-/// A processor: handed the event it runs, that event's root and a sender, it sends its own
-/// result about the event it runs, and tells the queue whether the run failed, with the
-/// failure's result, so the queue can retry it. A run that fails sends its -1 before it returns
-/// `Err`: the queue counts a chain's attempts by its -1s.
+/// A processor: handed the event it runs, that event's root, a sender, whether the event was cut
+/// short and its [`Chain`], it sends its own result about the event it runs, and tells the queue
+/// whether the run failed, with the failure's result, so the queue can retry it. A run that fails
+/// sends its -1 before it returns `Err`: the queue counts a chain's attempts by its -1s. A run
+/// whose -1 is not to be retried returns `Ok`. The event was cut short when it already had a 1
+/// on disk as its lane read it: a run of it started and rannoch stopped before its result.
 pub type Processor<T, D> =
-    Box<dyn Fn(&Row, &Row, &Sender<T, D>) -> Result<(), String> + Send + Sync>;
+    Box<dyn Fn(&Row, &Row, &Sender<T, D>, bool, &Chain<'_>) -> Result<(), String> + Send + Sync>;
+
+/// The chain of sources in `_events`, read through the queue's connection: what a flow reads to
+/// find the steps of a run it takes back. The queue hands one to each run and to each call of
+/// [`Flows::ended`], on a thread of their own.
+#[derive(Debug)]
+pub struct Chain<'a> {
+    conn: &'a Mutex<Connection>,
+    first_wait: Duration,
+    stopping: &'a AtomicBool,
+}
+
+/// The queue is stopping, so a read the store failed is not tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopping;
+
+impl fmt::Display for Stopping {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the queue is stopping")
+    }
+}
+
+impl std::error::Error for Stopping {}
+
+impl<'a> Chain<'a> {
+    pub(crate) fn new<T, D>(ctx: &'a lane::Context<T, D>) -> Self {
+        Self {
+            conn: &ctx.conn,
+            first_wait: ctx.settings.first_wait,
+            stopping: &ctx.stopping,
+        }
+    }
+
+    /// The first attempt of the step the event `id` ran: the event, or back from it through each
+    /// source that has a -1, as a retry's root is found. `Ok(None)` when `_events` does not hold
+    /// the event, as when a lane's trim has deleted it. A read the store fails is logged at
+    /// `error` and tried again after `first_wait`, until it succeeds.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopping`] once the queue has begun to stop with the store still failing the read, or
+    /// when it is called off the threads the queue runs it on.
+    pub fn first_attempt(&self, id: Uuid) -> Result<Option<Row>, Stopping> {
+        loop {
+            let found = {
+                let conn = lock(self.conn);
+                read(&conn, queries::EVENT, [id.to_string()]).and_then(|mut rows| {
+                    rows.pop().map_or(Ok(None), |row| {
+                        root(&conn, row).map(|r| r.map(|(first, _)| first))
+                    })
+                })
+            };
+            match found {
+                Ok(found) => return Ok(found),
+                Err(err) => log::error!("the queue could not read the chain of {id}: {err}"),
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err(Stopping);
+            }
+            let handle = Handle::try_current().map_err(|_| Stopping)?;
+            handle.block_on(tokio::time::sleep(self.first_wait));
+        }
+    }
+}
 
 /// The queue's settings.
 #[derive(Debug, Clone, Copy)]
@@ -323,6 +405,12 @@ impl<T, D> std::fmt::Debug for Flow<T, D> {
 pub trait Flows<T, D>: Send + Sync {
     /// The flow that runs events of `ty`, or `None` when there is none.
     fn flow(&self, ty: u16) -> Option<Arc<Flow<T, D>>>;
+
+    /// Called once the step `event` ran has ended for good, after its -1: its chain has used its
+    /// attempts, or the queue gave it a -1 it does not retry. Nothing by default.
+    fn ended(&self, event: &Row, chain: &Chain<'_>, sender: &Sender<T, D>) {
+        let _ = (event, chain, sender);
+    }
 }
 
 /// The running queue; [`Queue::join`] waits for it to stop, which it does when the events
@@ -420,6 +508,7 @@ where
         sender,
         flows,
         settings,
+        stopping: Arc::new(AtomicBool::new(false)),
     };
     let (mut wakes, mut dispatchers) = (Vec::new(), Vec::new());
     for lane in lane::lanes(rannoch_core::lane_settings()) {
@@ -446,24 +535,29 @@ fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
     conn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs `event`, whose `ty` is the app's `ty`, through its processor. When the run fails and its
-/// chain, with `before` failed attempts behind it, has attempts left, sends a retry: status 0, the
-/// failed attempt as its source, the failure's result as its data, and a `run_at` after the
-/// backoff, which doubles the first wait for each attempt before. A run that panics, and a retry
-/// whose `run_at` the backoff puts past what a time can hold, get a -1 saying so, and no retry.
+/// Runs `event`, whose `ty` is the app's `ty`, through its processor, handed `cut_short` and its
+/// chain. When the run fails and its chain, with `before` failed attempts behind it, has attempts
+/// left, sends a retry: status 0, the failed attempt as its source, the failure's result as its
+/// data, and a `run_at` after the backoff, which doubles the first wait for each attempt before.
+/// A run that panics, and a retry whose `run_at` the backoff puts past what a time can hold, get
+/// a -1 saying so, and no retry. When the run fails with no retry, [`Flows::ended`] is called.
 fn attempt<T, D>(
     flow: &Flow<T, D>,
     event: &Row,
     root: &Row,
     before: u32,
     ty: T,
-    sender: &Sender<T, D>,
-    settings: Settings,
+    cut_short: bool,
+    ctx: &lane::Context<T, D>,
 ) where
     T: PartialEq,
     D: From<String>,
 {
-    let failure = match panic::catch_unwind(AssertUnwindSafe(|| (flow.run)(event, root, sender))) {
+    let (sender, settings) = (&ctx.sender, ctx.settings);
+    let chain = Chain::new(ctx);
+    let ended = || ctx.flows.ended(event, &chain, sender);
+    let run = || (flow.run)(event, root, sender, cut_short, &chain);
+    let failure = match panic::catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => return,
         Ok(Err(failure)) => failure,
         Err(panicked) => {
@@ -471,10 +565,12 @@ fn attempt<T, D>(
             let what = what.or_else(|| panicked.downcast_ref::<&str>().copied());
             let why = format!("the run panicked: {}", what.unwrap_or_default());
             send(sender, event.id, ty, &why, Status::Binned);
+            ended();
             return;
         }
     };
     let Some(wait) = backoff(settings, before) else {
+        ended();
         return;
     };
     let run_at = chrono::TimeDelta::from_std(wait)
@@ -483,6 +579,7 @@ fn attempt<T, D>(
     let Some(run_at) = run_at else {
         let why = "its retry's wait overflows";
         send(sender, event.id, ty, why, Status::Binned);
+        ended();
         return;
     };
     let retry = Event {

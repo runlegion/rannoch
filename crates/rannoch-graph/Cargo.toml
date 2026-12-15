@@ -16,6 +16,10 @@ uuid = "1"
 
 [dev-dependencies]
 rannoch-core = { path = "../rannoch-core", features = ["testing"] }
+rannoch-flow = { path = "../rannoch-flow" }
+rannoch-processor = { path = "../rannoch-processor" }
+rannoch-queue = { path = "../rannoch-queue" }
+serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "test-util"] }
 
 [lints]

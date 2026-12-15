@@ -18,7 +18,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use rannoch_core::{Append, Config, Event, Rannoch, Sender, Status, Storage, clock};
 use rannoch_events::Events;
-use rannoch_queue::{Flow, Flows, Queue, Row, Settings};
+use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
 use rannoch_store::{Opened, Store};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, StatementStatus};
@@ -132,7 +132,11 @@ impl Flows<Ty, Value> for Probe {
         let steps = Arc::clone(&self.0);
         Some(Arc::new(Flow {
             run: Box::new(
-                move |event: &Row, _root: &Row, sender: &Sender<Ty, Value>| {
+                move |event: &Row,
+                      _root: &Row,
+                      sender: &Sender<Ty, Value>,
+                      _: bool,
+                      _: &Chain<'_>| {
                     let data: Value =
                         serde_json::from_str(&event.data).map_err(|e| e.to_string())?;
                     steps.run(event.ty, data["n"].as_u64().unwrap_or_default());

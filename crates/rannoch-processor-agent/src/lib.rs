@@ -15,7 +15,7 @@
 //! use std::sync::Arc;
 //! use std::sync::atomic::{AtomicUsize, Ordering};
 //!
-//! use rannoch_processor::Registry;
+//! use rannoch_processor::{Failure, Registry};
 //! use rannoch_processor_agent::{Agent, AgentProcessor};
 //! use serde::{Deserialize, Serialize};
 //! use serde_json::{Map, Value, json};
@@ -47,7 +47,8 @@
 //!
 //! // A payload that does not fit the input fails without asking the agent.
 //! let failure = "invalid type: integer `5`, expected a string";
-//! assert_eq!(registry.up(10, r#"{"text": 5}"#, Uuid::nil()), Err(failure.to_owned()));
+//! let unfit = registry.up(10, r#"{"text": 5}"#, Uuid::nil());
+//! assert_eq!(unfit, Err(Failure::NotRun(failure.to_owned())));
 //! assert_eq!(rater.0.load(Ordering::SeqCst), 0);
 //!
 //! let rated = registry.up(10, r#"{"text": "it crashed"}"#, Uuid::nil());
@@ -154,6 +155,7 @@ mod tests {
         let classify = AgentProcessor::<Text, Rated>::new(stub.clone());
         registry.register("classify", 60, classify).unwrap();
         let ran = registry.up(60, &payload.to_string(), Uuid::nil());
+        let ran = ran.map_err(|failure| failure.to_string());
         (ran, stub.1.load(Ordering::SeqCst))
     }
 

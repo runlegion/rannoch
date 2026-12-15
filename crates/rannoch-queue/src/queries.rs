@@ -58,6 +58,25 @@ VALUES (?1, ?2, ?3, json_quote(?4), NULL, -1)";
 pub(crate) const EVENT: &str =
     "SELECT id, source, ty, data, run_at, status FROM _events WHERE id = ?1";
 
-/// Whether the event `?1` has a -1.
-pub(crate) const FAILED: &str =
-    "SELECT EXISTS (SELECT 1 FROM _events WHERE source = ?1 AND status = -1)";
+/// Whether the event `?1` has a -1. Read by its source, so it costs the same whatever the record
+/// holds.
+pub(crate) const FAILED: &str = "SELECT EXISTS (SELECT 1 FROM _events INDEXED BY _events_source
+WHERE source = ?1 AND status = -1)";
+
+/// The reason the retry of the event `?1`, of `ty` `?2`, carries, when its retry is on disk: an
+/// event of the same `ty` whose source it is, at 0, with a `run_at`, as the queue sends a retry.
+/// A reason the queue wrote as a JSON string is read back as its text. Read by its source, so
+/// it costs the same whatever the record holds.
+pub(crate) const RETRY: &str =
+    "SELECT CASE json_type(data) WHEN 'text' THEN data ->> '$' ELSE data END
+FROM _events INDEXED BY _events_source
+WHERE source = ?1 AND status = 0 AND ty = ?2 AND run_at IS NOT NULL LIMIT 1";
+
+/// Whether the event `?1` has neither a 2 nor a -1 on disk.
+pub(crate) const UNFINISHED: &str =
+    "SELECT NOT EXISTS (SELECT 1 FROM _events WHERE source = ?1 AND status IN (2, -1))";
+
+/// Whether the event `?1` has a 1 on disk: a run of it started before. Read by its source, so it
+/// costs the same whatever the record holds.
+pub(crate) const STARTED: &str = "SELECT EXISTS (SELECT 1 FROM _events INDEXED BY _events_source
+WHERE source = ?1 AND status = 1)";
