@@ -132,6 +132,7 @@ It also chooses how to take that data back, when a processor's down sends it the
 - **Each weight row names the step that wrote it,** by the step's id, which rannoch gives the up and the down. A retry is a new event with a new id, and so is each down on the way back; keyed by their own ids, none of them would find what the first attempt wrote.
 - **The down sums the rows that step wrote on the link.** That sum is what the step wrote and has not yet cancelled.
 - **When the sum is not zero, the down adds one row that cancels it,** named for the same step. When it is zero, the down adds nothing.
+- **The up adds its weight only when that sum is zero.** An up can run again with no down before it, when a crash lost its event's 1, and it then adds nothing more.
 
 In the ontology crate, with the app's `links` table keyed by the step's id, that is:
 
@@ -140,19 +141,27 @@ use rannoch_processor::wrote;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-/// A link of weight 1 from `from` to `to`, named for the step that wrote it.
+/// What the step `step` wrote on the link from `from` to `to` and has not cancelled.
+fn written(conn: &Connection, from: &str, to: &str, step: Uuid) -> rusqlite::Result<i64> {
+    let sum = "SELECT coalesce(sum(weight), 0) FROM links
+        WHERE step = ?1 AND from_id = ?2 AND to_id = ?3";
+    conn.query_row(sum, params![step.to_string(), from, to], |r| r.get(0))
+}
+
+/// A link of weight 1 from `from` to `to`, named for the step that wrote it, unless that step's
+/// own rows on the link already weigh something.
 pub fn link(conn: &Connection, from: &str, to: &str, step: Uuid) -> rusqlite::Result<()> {
-    let add = "INSERT INTO links (from_id, to_id, weight, step) VALUES (?1, ?2, 1, ?3)";
-    conn.execute(add, params![from, to, step.to_string()])?;
-    wrote("links", "from_id", from);
+    if written(conn, from, to, step)? == 0 {
+        let add = "INSERT INTO links (from_id, to_id, weight, step) VALUES (?1, ?2, 1, ?3)";
+        conn.execute(add, params![from, to, step.to_string()])?;
+        wrote("links", "from_id", from);
+    }
     Ok(())
 }
 
 /// Cancels what the step `step` wrote on the link from `from` to `to`, and nothing more.
 pub fn unlink(conn: &Connection, from: &str, to: &str, step: Uuid) -> rusqlite::Result<()> {
-    let sum = "SELECT coalesce(sum(weight), 0) FROM links
-        WHERE step = ?1 AND from_id = ?2 AND to_id = ?3";
-    let left: i64 = conn.query_row(sum, params![step.to_string(), from, to], |r| r.get(0))?;
+    let left = written(conn, from, to, step)?;
     if left != 0 {
         let add = "INSERT INTO links (from_id, to_id, weight, step) VALUES (?1, ?2, ?3, ?4)";
         conn.execute(add, params![from, to, -left, step.to_string()])?;
@@ -162,7 +171,9 @@ pub fn unlink(conn: &Connection, from: &str, to: &str, step: Uuid) -> rusqlite::
 }
 ```
 
-That down is safe to run twice, after an up that wrote nothing, and after an up that wrote half, and it leaves another step's weight on the same link alone. No row is updated or deleted, so every row the link ever had stays in the store.
+That down is safe to run twice, after an up that wrote nothing, and after an up that wrote half, and it leaves another step's weight on the same link alone. That up is safe to run again with no down before it. No row is updated or deleted, so every row the link ever had stays in the store.
+
+Both key on the step, so they cover every run of one event and of its retries. A payload that reaches the processor in a second event is a new step, with a new id: see [What this asks of your processors](queue.md#what-this-asks-of-your-processors).
 
 The ontology also reports each node it writes to or takes a row back from, so that the hoods holding it are brought up to date, as `link` and `unlink` do:
 

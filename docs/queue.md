@@ -41,7 +41,7 @@ Each lane has its own cursor: the id of the last event it read, or, after a read
 3. **It worked:** the event's 2 is sent. When the flow names a step to follow, an event for it is sent too, its payload this step's result and its source this event. When nothing follows, the 2 carries the result.
 4. **It failed:** the event's -1 is sent, with the reason, and nothing is sent on. A -1 stops the flow at this step; it cannot go on until the step has its 2.
 
-A run that panics gets a -1 from the queue, `the run panicked: ` and its message, and is not retried; its flow is taken back. A payload that does not fit the processor's input is not retried either. [When a step fails](flow.md#when-a-step-fails) says which steps each takes back.
+A run that panics gets a -1 from the queue, `the run panicked: ` and its message, and is not retried; its flow is taken back. [When a step fails](flow.md#when-a-step-fails) lists every failure that is not retried, and which steps each takes back.
 
 ## Retry
 
@@ -67,7 +67,7 @@ This is the whole of what rannoch does, and what it leaves to the app.
 ### What happens at start
 
 1. **Each lane begins at the beginning.** Its cursor is in memory, so it is gone after any stop. The lane reads forward through its events in id order.
-2. **It passes every finished event** and takes the first one that is left to do. This first read grows with the lane's finished events; a lane with `events_trim` keeps it small. Every read after it goes on from the cursor.
+2. **It passes every finished event** and takes the first one that is left to do. This first read grows with the lane's finished events; a lane with `events_trim` keeps it small, for its events that got a 2 are deleted. Every read after it goes on from the cursor.
 3. **Interrupted events run first, with no step to find them.** A lane other than the scheduled lane starts its events in id order, so every event that got a 1 is older than every event that never started. Reading from the beginning reaches them first. The scheduled lane reads all of its events left to do at once, and runs each when it is due.
 4. **New events are taken from the moment rannoch opens.** Nothing is held back while the lane catches up: a new event lands after everything already in the record, and the lane reaches it last.
 
@@ -83,15 +83,15 @@ An event with a 1 and no 2 or -1 was running when rannoch stopped: the process d
 ### What this asks of your processors
 
 - **Any run may happen twice.** A crash, or a shutdown that comes mid-run, runs a step again. A processor must leave the same knowledge behind whether it ran once or twice.
-- **The down is what makes that safe.** Given the payload its up was given, it takes back whatever of it is there: nothing, half, or all. See [A processor](flow.md#a-processor).
-- **A step later in a flow may be handed the same payload twice, by two events.** A step's 2 and the event that follows it are written separately, each with its own lane's batch, so when the two are on different lanes, either can reach disk first. When the process dies after the follow is written and before the step's 2 is, the step has a 1 and no result: it runs again at the next start, down first, and sends its follow a second time. Every step after it then runs twice, and the second run is a new event with a new id, so no down runs between the two. A processor that is not the first in its flow must leave the same knowledge behind whether that payload reached it once or twice.
+- **An up must be safe to run again with no down before it.** When the event's 1 reached disk, the down runs first and takes back whatever the cut-short run left: nothing, half, or all. When the 1 was lost with the process, the up runs again with no down before it, after a run that may have written everything. The step's id, the same on every run of the step's event, its retries and its downs, is how the up knows its own rows: it writes only what that step has not written yet. [What the ontology crate owns](app-crates.md#what-the-ontology-crate-owns) shows a `link` that does.
+- **A step later in a flow may be handed the same payload twice, by two events.** A step's 2 and the event that follows it are written separately, each with its own lane's batch, so when the two are on different lanes, either can reach disk first. When the process dies after the follow is written and before the step's 2 is, the step has a 1 and no result: it runs again at the next start, down first, and sends its follow a second time. Every step after it then runs twice, and the second run is a new event with a new id, so no down runs between the two and the step's id does not tell them apart. A processor that is not the first in its flow must leave the same knowledge behind whether that payload reached it once or twice. So a processor that adds, as `link` adds a weight, decides from what it is adding, not from the step's id: before it adds, it checks whether the same thing is there already, whichever step wrote it.
 
 ### What this asks of your app
 
 - **Shut down properly.** Drop any signal sender the app kept, call `rannoch.shutdown()`, then `queue.join()`, and wait for both. What was on the heaps is written, and no new run starts.
 - **A shutdown does not wait for a run that is going.** Once `shutdown` is called, rannoch refuses every send, a finishing run's 2 among them. That run's event keeps its 1 and no result, and runs again at the next start, down first. To let runs finish first, the app closes the queue's signal itself: it gives the append a signal channel of its own and a task that passes each signal on to the queue; to stop, it ends that task, calls `queue.join()`, which waits for the runs and their results, and then `rannoch.shutdown()`.
 - **Send again what a crash lost.** An event is on disk only once its lane's batch commits. One that was still on a heap when the process died never reached the record, so rannoch cannot know it existed. The app that sent it sends it again.
-- **A run can stop after a step.** When the process dies the other way round, after a step's 2 is written and before its follow is, the step keeps its 2 and nothing follows it: the record shows where the run stopped. Rannoch does not send the follow again. The app sends the run's first event again if it wants the run. A take-back can stop the same way: each down's event is sent after the status before it, and one lost from a heap ends the take-back there for good.
+- **A run can stop after a step.** When the process dies the other way round, after a step's 2 is written and before its follow is, the step keeps its 2 and nothing follows it: the record shows where the run stopped. Rannoch does not send the follow again. The app sends the run's first event again if it wants the run. That is a new event, so every step that had finished runs again on the same payload as a new step, with a new id: each must check what it adds, as [What this asks of your processors](#what-this-asks-of-your-processors) says. A take-back can stop the same way: each down's event is sent after the status before it, and one lost from a heap ends the take-back there for good.
 - **Nothing else.** The app does not check the queue, clear it or repair it at start. Changing a lane's `workers` between runs needs no care either.
 
 ## Queries
@@ -110,7 +110,7 @@ All in the app's settings file.
 | | `workers` | 1 | how many of its events the lane runs at once |
 | | `bypass` | false | the lane is for queries: its `ty`s are answered at once, outside the queue |
 | | `events_log` | true | the lane's events are written to the events log, when the app has one |
-| | `events_trim` | false | each finished event of the lane is deleted, with its statuses, when the app wraps its append in `Trimmed` |
+| | `events_trim` | false | each event of the lane that gets a 2 is deleted, with its statuses, once the batch holding the 2 commits, when the app wraps its append in `Trimmed`. An event with a -1 stays, with its payload |
 | `[queue]` | `attempts` | 10 | runs a chain may have |
 | | `first_wait_ms` | set by the app | the first retry's wait |
 
