@@ -5,9 +5,9 @@
 //! warm hoods and the scoring tools.
 //!
 //! Each util was a step a flow called, through the action layer rannoch-processor no longer has
-//! (FR-RANNOCH-145): the utils below and [`Hoods`]' walks have no entry point now, and the app
-//! reaches none of them. Each reads the one store through rannoch-store's `Store::connection`,
-//! which is only storage.
+//! (FR-RANNOCH-145): the utils below have no entry point now but `walk`, which the app reaches
+//! through [`Hoods::walk_from`]. Each reads the one store through rannoch-store's
+//! `Store::connection`, which is only storage.
 //!
 //! # The steps
 //!
@@ -58,20 +58,24 @@
 //! Hoods are core to rannoch-graph, not an option. A hood is a cluster of an app's facts held
 //! in memory: each node a walk reached with its hop count, and the edges out of every node
 //! inside its last hop. Any number of reads run on a hood without reading the store, and
-//! readers of a hood do not wait on each other. Make one [`Hoods`], and wrap the app's append in
-//! a [`Warm`] with the same hoods and the writes its append commits.
+//! readers of a hood do not wait on each other. The app's hoods are the ones its processor base,
+//! rannoch-processor's `Registry`, holds and folds into.
 //!
-//! `walk` is the only way to a hood; no call asks for one. The first walk of a node over given
-//! tables reads the store and is kept as a hood rooted at that node, and keyed by the walk's
-//! node, options and `at`; a walk with the same three reads the hood. So does a walk of any node
-//! the hood holds, over the same tables, within the depth the hood has left from that node: the
-//! walk has no `at`, the hood has none, its `hops` is at most the hood's less that node's hop
+//! [`Hoods::walk_from`] is the only way to a hood; no call asks for one. The first walk of a node
+//! over given tables reads the store and is kept as a hood rooted at that node, and keyed by the
+//! walk's node, options and `at`; a walk with the same three reads the hood. So does a walk of any
+//! node the hood holds, over the same tables, within the depth the hood has left from that node:
+//! the walk has no `at`, the hood has none, its `hops` is at most the hood's less that node's hop
 //! count, and the hood's cap did not cut it. It gives the nodes that node reaches along the
 //! hood's edges, each at its fewest hops from the walk's node, with the walk's own `cap` and
 //! `cut`. A walk that no hood answers reads the store and is kept as a hood of its own. What
 //! `walk` gives is the same either way.
 //!
-//! A hood is kept current from the rows the append commits, from an event's flow or a query's:
+//! A hood is kept current from what processors write: once an up or a down returns, worked,
+//! failed or panicked, and before its step's 2 or -1 is sent, the processor base folds each node
+//! the ontology reported writing to or taking a row back from in it through [`Hoods::fold`]. A
+//! write the ontology does not report is never folded. A hood is also kept current from the rows
+//! the append commits, from an event's flow or a query's:
 //! after the append the `Warm` wraps commits a batch, and after it writes the rows of a query,
 //! each row into a table a hood walks, from a node the hood holds inside its last hop, has the
 //! hood read that node's edges again from the store, and take in what is new, outward, a node it
@@ -83,16 +87,15 @@
 //! read. A hood the cap cut, or a fold takes past its cap, is read again whole. A hood of a walk
 //! with `at` reads as of `at` in every fold, and follows a table that names no `time` whole. A
 //! fold whose read of the store fails drops the hood, so its next walk reads the store. The fold
-//! reads through `rannoch_store::Store::connection`, the one place rannoch-graph reads the store
-//! outside a step.
+//! and [`Hoods::walk_from`] read through `rannoch_store::Store::connection`.
 //!
 //! A hood is released when it is not read for the decay time: a walk that reads a hood resets it,
 //! and a fold does not. `hood_decay_ms` in the `[graph]` section of the app's settings sets it,
 //! in milliseconds, 30000 when the settings do not give it; [`Hoods::default`] reads it, so an
 //! app that sets it loads its settings before it makes its `Hoods`. An idle hood is not read, and
-//! idle hoods are released at each walk and at each append and run of rows, whether or not its
-//! rows touch a hood. No task is started, so an app that neither walks nor appends keeps its
-//! hoods until it next does.
+//! idle hoods are released at each walk and fold and at each append and run of rows, whether or
+//! not its rows touch a hood. No task is started, so an app that neither walks, folds nor appends
+//! keeps its hoods until it next does.
 
 mod hoods;
 mod queries;
@@ -214,10 +217,6 @@ pub(crate) type Via = (String, String, String, Option<String>, Option<String>);
 
 /// The options' `via` tables, each with its `from` and `to` columns and its `time` and `weight`
 /// columns when it names them.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 pub(crate) fn vias(options: &Value) -> Result<Vec<Via>, String> {
     let via = options["via"].as_object().ok_or("via is not an object")?;
     let via = via.iter().map(|(table, cols)| {
@@ -235,10 +234,6 @@ pub(crate) fn vias(options: &Value) -> Result<Vec<Via>, String> {
 }
 
 /// The options' `hops`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 pub(crate) fn hops(options: &Value) -> Result<i64, String> {
     options["hops"]
         .as_i64()
@@ -246,10 +241,6 @@ pub(crate) fn hops(options: &Value) -> Result<i64, String> {
 }
 
 /// The options' `cap`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 pub(crate) fn cap(options: &Value) -> Result<usize, String> {
     let cap = options["cap"].as_u64().ok_or("cap is not a whole number")?;
     Ok(usize::try_from(cap).unwrap_or(usize::MAX))

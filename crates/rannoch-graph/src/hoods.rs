@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use rannoch_core::{Append, Error, Event, Status, clock};
 use rannoch_events::Writes;
 use rusqlite::{Connection, ToSql};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{Via, cap, hops, queries, quote, vias, walk};
 
@@ -38,19 +38,11 @@ fn text(value: &Value) -> String {
 }
 
 /// A walk's options, parsed: its via tables, its hops and its cap.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 fn parse(options: &Value) -> Result<(Vec<Via>, i64, usize), String> {
     Ok((vias(options)?, hops(options)?, cap(options)?))
 }
 
 /// The nodes `(id, hops)` in the order a walk gives them: nearest first, then by id.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 fn nearest(mut nodes: Vec<(&str, i64)>) -> Vec<(&str, i64)> {
     nodes.sort_unstable_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
     nodes
@@ -58,10 +50,6 @@ fn nearest(mut nodes: Vec<(&str, i64)>) -> Vec<(&str, i64)> {
 
 /// What a walk gives: its `nodes` and whether the cap `cut` it. Each value is built whole, not
 /// serialized, which is most of what a warm call costs.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 fn walked(nodes: &[(&str, i64)], cut: bool) -> Value {
     let node = |(id, hops): &(&str, i64)| {
         let mut node = Map::new();
@@ -79,10 +67,6 @@ fn walked(nodes: &[(&str, i64)], cut: bool) -> Value {
 }
 
 /// A walk's own node, via tables, hops, cap and time: what a hood is asked.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-)]
 struct Ask<'a> {
     root: &'a str,
     via: &'a [Via],
@@ -150,7 +134,9 @@ impl Hood {
 
     /// Takes in the edges of each node of `from`, at its hop count, read again from the store,
     /// and goes outward: a far node that is new, or nearer, and inside the last hop has its own
-    /// edges read in turn, until none is. Whether the hood went past its cap, where it stops.
+    /// edges read in turn, until none is. Whether the hood must be read again whole, where it
+    /// stops: it went past its cap, or a node it read again no longer has an edge the hood held,
+    /// a link ended or a row deleted, which taking in what is new cannot drop.
     fn expand(&mut self, conn: &Connection, from: Vec<(String, i64)>) -> Result<bool, String> {
         let mut queue = VecDeque::from(from);
         while let Some((node, d)) = queue.pop_front() {
@@ -158,6 +144,12 @@ impl Hood {
                 continue;
             }
             let far = self.edges(conn, &node)?;
+            if let Some(held) = self.out.get(&node) {
+                let now: HashSet<&str> = far.iter().map(String::as_str).collect();
+                if held.iter().any(|to| !now.contains(to.as_str())) {
+                    return Ok(true);
+                }
+            }
             for to in &far {
                 if self.depth.get(to).is_none_or(|have| *have > d + 1) {
                     self.hold(to.clone(), d + 1);
@@ -182,7 +174,8 @@ impl Hood {
         self.cut = false;
         self.hold(self.root.clone(), 0);
         let (hops, cap, at) = (self.hops, self.cap, self.at);
-        // A walk of no hops reads nothing, but the store still answers for a table it lacks.
+        // A walk of no hops reads nothing, but the store still answers for a table it lacks. The
+        // expand starts with no edge held, so only the cap stops it.
         if hops <= 0 {
             walk(&conn, &self.via, &self.root, hops, cap, at).map_err(|e| e.to_string())?;
         } else if self.expand(&conn, vec![(self.root.clone(), 0)])? {
@@ -200,23 +193,9 @@ impl Hood {
         Ok(())
     }
 
-    /// Whether a link `node` holds an edge over is gone from the store: a row has made its
-    /// rows' weights sum to zero. Taking in what is new cannot drop it, so the hood is read
-    /// again whole. Only a via table that names a weight can end a link.
-    fn ends_a_link(&self, conn: &Connection, node: &str) -> Result<bool, String> {
-        let Some(held) = self.out.get(node) else {
-            return Ok(false);
-        };
-        if self.via.iter().all(|(.., weight)| weight.is_none()) {
-            return Ok(false);
-        }
-        let now: HashSet<String> = self.edges(conn, node)?.into_iter().collect();
-        Ok(held.iter().any(|to| !now.contains(to)))
-    }
-
     /// Reads the edges of `node` again, a node the hood holds inside its last hop, and takes in
-    /// what is new. A hood the cap cut, or this taking past its cap, is read again whole; then
-    /// true.
+    /// what is new. A hood the cap cut, or one this finds past its cap or with a held edge gone,
+    /// is read again whole; then true.
     fn fold(&mut self, conn: &Connection, node: &str) -> Result<bool, String> {
         let held = self.depth.get(node).copied();
         let Some(d) = held.filter(|d| *d < self.hops) else {
@@ -229,15 +208,10 @@ impl Hood {
         Ok(false)
     }
 
-    /// Folds each of `nodes`, until one reads the hood whole, which has the rest. A link of any
-    /// of them that has ended is looked for first, for taking in what is new from one node can
-    /// read another's edges again, and then no held edge of it would be gone.
+    /// Folds each of `nodes`, until one reads the hood whole, which has the rest. Every node
+    /// whose edges are read again, touched or reached from one, is checked for a held edge gone,
+    /// so a fold that reads another run's ended link first still reads the hood whole.
     fn fold_all(&mut self, conn: &Connection, nodes: &BTreeSet<String>) -> Result<(), String> {
-        for node in nodes {
-            if self.ends_a_link(conn, node)? {
-                return self.seed(conn);
-            }
-        }
         for node in nodes {
             if self.fold(conn, node)? {
                 break;
@@ -259,10 +233,6 @@ impl Hood {
     }
 
     /// What the hood's own walk gives.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-    )]
     fn result(&self) -> Value {
         let nodes = self.order.iter().filter(|(_, node)| *node != self.root);
         let nodes: Vec<(&str, i64)> = nodes
@@ -276,10 +246,6 @@ impl Hood {
     /// walk's node, its via tables are the walk's, neither has a time, the walk goes no farther
     /// than the hood has left from that node, and the cap did not cut the hood. The nodes
     /// reached along the hood's edges, each at its fewest hops from the walk's node.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-    )]
     fn inside(&self, ask: &Ask<'_>) -> Option<Value> {
         if self.cut || self.at.is_some() || ask.at.is_some() || self.via != ask.via {
             return None;
@@ -330,10 +296,6 @@ impl Kept {
 
     /// What the hood a walk reads gives: the one of its own key, else the first that answers it
     /// from inside; none that is idle is read. The hood read is used at `now`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-    )]
     fn answer(&self, key: &str, ask: &Ask<'_>, now: u64) -> Option<Value> {
         let live = |hood: &&Hood| !hood.idle(now, self.decay);
         let own = self.hoods.get(key).filter(live);
@@ -347,10 +309,6 @@ impl Kept {
     }
 
     /// Keeps `hood` under `key`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-    )]
     fn keep(&mut self, key: String, hood: Hood) {
         self.next = hood.id + 1;
         self.hoods.insert(key, hood);
@@ -400,11 +358,12 @@ pub(crate) struct Looked {
     since: Option<u64>,
 }
 
-/// The warm hoods: the `walk` step reads through them, and a [`Warm`] append keeps them
-/// current from the rows it commits. A hood is released after it goes unused for the decay
-/// time, `hood_decay_ms` in the `[graph]` section of the app's settings, in milliseconds, and
-/// 30000 when it does not set it. [`Hoods::default`] reads it, so an app that sets it loads its
-/// settings before it makes its `Hoods`. Clones share the hoods.
+/// The warm hoods: [`Hoods::walk_from`] reads through them, [`Hoods::fold`] keeps them current
+/// from what an up or a down wrote, and a [`Warm`] append from the rows it commits. A hood is
+/// released after it goes unused for the decay time, `hood_decay_ms` in the `[graph]` section of
+/// the app's settings, in milliseconds, and 30000 when it does not set it. [`Hoods::default`]
+/// reads it, so an app that sets it loads its settings before it makes its `Hoods`. Clones share
+/// the hoods.
 #[derive(Debug, Clone)]
 pub struct Hoods(Arc<RwLock<Kept>>);
 
@@ -443,15 +402,53 @@ impl Hoods {
         }
     }
 
+    /// The walk from `node` by `options`, the `walk` options the crate docs give, with no `at`,
+    /// which is refused: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`. A warm hood answers it,
+    /// and the store is not read, when it is the walk's own or the walk is from a node inside it;
+    /// else the one store, `rannoch_store::Store::connection`, is read, and the walk is kept as a
+    /// hood of its own. Hoods unused for the decay time are not read, and are released.
+    ///
+    /// # Errors
+    ///
+    /// An option that does not parse, an `at`, or the store's reason.
+    pub fn walk_from(&self, options: &Value, node: &str) -> Result<Value, String> {
+        if options.get("at").is_some() {
+            return Err("at is not taken: walk_from reads the store as it is now".to_owned());
+        }
+        self.walk(options, node, None, store)
+    }
+
+    /// Folds into the hoods each node an up or a down wrote to or took a row back from, as the
+    /// ontology reported it, `(table, column, node)`, once its writes are committed, through the
+    /// look and the fold a [`Warm`] append's rows go through. Hoods unused for the decay time are
+    /// released; then each hood that walks `table` from `column`, and holds `node` inside its
+    /// last hop, reads that node's edges again from the one store. With no hood warm, nothing is
+    /// read. It is the link from rannoch-processor's base, which calls it; an app does not.
+    #[doc(hidden)]
+    pub fn fold(&self, wrote: &[(String, String, String)]) {
+        self.release_idle();
+        let rows: Vec<Value> = wrote
+            .iter()
+            .map(|(table, column, node)| {
+                let mut row = Map::new();
+                row.insert(column.clone(), Value::from(node.as_str()));
+                json!({ "store": { "table": table, "row": row } })
+            })
+            .collect();
+        let looked = self.look(rows.iter());
+        // Committed already: a hood made since had them.
+        let looked = Looked {
+            since: None,
+            ..looked
+        };
+        self.cool(&looked, &store);
+    }
+
     /// The walk from `root` by `options` as of `at`. A hood answers it, and its use is
     /// recorded, when it is the walk's own or the walk is from a node inside it; else the
     /// store is read on `open`'s connection, with the hoods locked so no fold passes the read
     /// by, and the walk is kept as a hood of its own. Hoods unused for the decay time are not
     /// read, and are released.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, the walk action, is gone (#270)")
-    )]
     pub(crate) fn walk(
         &self,
         options: &Value,
@@ -1439,6 +1436,65 @@ mod tests {
         let warm = hoods.walk(&options, "c", None, none).unwrap();
         assert_eq!(hopped(&warm), [("a", 1), ("n", 1)]);
         assert_eq!(warm, cold(&db.conn(), &options, "c", None));
+    }
+
+    /// FR-RANNOCH-154, 01a276bc-bf04-70a0-bca4-a715dd8f16ca: two runs that overlap. One's down
+    /// has committed the row ending b->c and not yet returned when the other's up commits a->b,
+    /// which brings b nearer. After both report and fold, in either order, the hood equals the
+    /// walk read fresh.
+    #[tokio::test(start_paused = true)]
+    async fn two_overlapping_runs_leave_the_hood_equal_to_the_store_in_either_order_of_folds() {
+        let _one = ONE.lock().await;
+        for up_first in [true, false] {
+            let db = Db::new();
+            let _store = the_store(&db);
+            run(
+                &db,
+                "CREATE TABLE ties (src TEXT, dst TEXT, weight INTEGER);
+                INSERT INTO ties VALUES ('a', 'm', 1), ('m', 'b', 1), ('b', 'c', 1)",
+            );
+            let options = json!({ "via": { "ties": { "from": "src", "to": "dst",
+                "weight": "weight" } }, "hops": 4, "cap": 100 });
+            let hoods = Hoods::default();
+            let before = hoods.walk(&options, "a", None, || db.open()).unwrap();
+            assert_eq!(hopped(&before), [("m", 1), ("b", 2), ("c", 3)]);
+
+            // The down's row, then the up's; neither run has folded yet.
+            run(&db, "INSERT INTO ties VALUES ('b', 'c', -1)");
+            run(&db, "INSERT INTO ties VALUES ('a', 'b', 1)");
+            let (up, down) = (("ties", "src", "a"), ("ties", "src", "b"));
+            let folds = if up_first { [up, down] } else { [down, up] };
+            for (table, column, node) in folds {
+                hoods.fold(&[(table.to_owned(), column.to_owned(), node.to_owned())]);
+            }
+            let warm = hoods.walk(&options, "a", None, none).unwrap();
+            assert_eq!(hopped(&warm), [("b", 1), ("m", 1)], "up first: {up_first}");
+            assert_eq!(warm, cold(&db.conn(), &options, "a", None));
+        }
+    }
+
+    /// FR-RANNOCH-154, 01a276bc-bf04-70a0-bca4-a715dd8f16ca, with FR-RANNOCH-147's "the ontology
+    /// chooses how to take it back": a row the hood holds an edge over, deleted from a via table
+    /// that names no weight and reported, is folded, and the hood equals the walk read fresh.
+    #[tokio::test(start_paused = true)]
+    async fn a_reported_delete_from_a_table_with_no_weight_is_folded() {
+        let _one = ONE.lock().await;
+        let db = Db::new();
+        let _store = the_store(&db);
+        run(
+            &db,
+            "INSERT INTO cites (doc, cited) VALUES ('d1', 'd2'), ('d2', 'd3')",
+        );
+        let options = cites(3, 10);
+        let hoods = Hoods::default();
+        let before = hoods.walk(&options, "d1", None, || db.open()).unwrap();
+        assert_eq!(hopped(&before), [("d2", 1), ("d3", 2)]);
+
+        run(&db, "DELETE FROM cites WHERE doc = 'd2'");
+        hoods.fold(&[("cites".to_owned(), "doc".to_owned(), "d2".to_owned())]);
+        let warm = hoods.walk(&options, "d1", None, none).unwrap();
+        assert_eq!(hopped(&warm), [("d2", 1)]);
+        assert_eq!(warm, cold(&db.conn(), &options, "d1", None));
     }
 
     /// An event whose source is `source`, at `status`.

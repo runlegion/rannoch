@@ -29,7 +29,7 @@ Each query runs as a blocking task of its own on rannoch's tokio runtime, so a q
 
 The flow doc sits in the app's flows directory with its other flows. The app build-depends on `rannoch-graph` and adds `rannoch_graph::SIGNATURES` to the signatures its `build.rs` hands `compile`, which checks the flow and writes every flow to `$OUT_DIR/flows.json`; the app compiles that file in as `FLOWS`. [`docs/app-crates.md`](app-crates.md), "The app's build", shows both.
 
-**3. rannoch-graph's actions, its hoods, its append and the store.** Make one `Hoods`, hand it to `rannoch_graph::actions`, and wrap the app's append in a `Warm` with the same hoods, so the rows the app's events write keep every warm read current. rannoch-graph's steps read through `rannoch_store::Store::connection`, the process's one store, which `Store::new` sets: without it every step fails, as `walk: the store failed`.
+**3. rannoch-graph's actions, its hoods, its append and the store.** Take the registry's hoods, `registry.hoods().clone()`, before `Wired::read` consumes the registry: they are the hoods the processor base folds what processors report into, and a `Hoods` the app makes itself is folded by nothing. Hand them to `rannoch_graph::actions`, and wrap the app's append in a `Warm` with the same hoods, so the rows the app's events write keep every warm read current. rannoch-graph's steps read through `rannoch_store::Store::connection`, the process's one store, which `Store::new` sets: without it every step fails, as `walk: the store failed`.
 
 **4. The processor as `asks`.** The `Config` rannoch opens with carries the processor twice over: the queue runs events through it, and `asks` runs queries through it. With no `asks`, every query fails with `Error::Config`.
 
@@ -39,13 +39,13 @@ Put together, following the README's "Starting rannoch in an app":
 use std::{path::Path, sync::Arc, time::Duration};
 use rannoch_core::{Append, Ask, Config, Rannoch, Storage};
 use rannoch_events::Events;
-use rannoch_graph::{Hoods, Warm};
+use rannoch_graph::Warm;
 use rannoch_processor::Processor;
 use rannoch_queue::{Queue, Settings};
 use rannoch_store::Store;
 use serde_json::Value;
 
-// Step 0: load the settings first. Hoods::default reads [graph] when it is made.
+// Step 0: load the settings first. Registry::default makes the hoods, which read [graph].
 rannoch_settings::load(Path::new("app.toml"))?;
 
 // Step 1: make the store once, and apply its pending migrations. migrator() is the
@@ -59,7 +59,8 @@ if store.pending()? {
 // Step 2: each conn_for_* is its own rannoch_store::open(&path, &migrator()),
 // which gives Opened::Ready(conn) now that nothing is pending.
 
-let hoods = Hoods::default();
+// The registry's hoods, cloned before Wired::read consumes the registry.
+let hoods = registry.hoods().clone();
 let mut actions = rannoch_graph::actions(&hoods);
 actions.extend(my_app::actions());
 let processor: Processor<u16, Value> = Processor::new(FLOWS, actions, conn_for_processor)?;

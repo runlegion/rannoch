@@ -6,6 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+log = "0.4"
+rannoch-graph = { path = "../rannoch-graph" }
 serde = "1"
 serde_json = "1"
 uuid = "1"
