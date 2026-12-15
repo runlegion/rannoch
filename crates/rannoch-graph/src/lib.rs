@@ -30,6 +30,13 @@
 //! a number as valid time, and a via table with no `time` whole. Node ids are read as text. A
 //! column holding a blob is read as a list of its bytes.
 //!
+//! A time column's type matters to a reader. Declare valid time INTEGER: a number kept in a TEXT
+//! column is stored as text, so it is read as recorded time, compared with an event id, and
+//! matches no `at` before the year 2527. Keep one kind of time in a column: each row is read by
+//! what it holds, so a column holding both is read by two clocks at once. A row whose time is
+//! NULL is in no as-of read, though a walk with no `at` follows it. A via that does not name its
+//! `time`, or names it under another key, as `tiem`, is followed whole, whatever the `at`.
+//!
 //! # Ending a link
 //!
 //! A link is the rows of one via table with one `from` and one `to`. An app says a link is no

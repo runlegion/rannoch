@@ -407,10 +407,10 @@ impl Hoods {
     /// The walk from `node` by `options`, the `walk` options the crate docs give:
     /// `{"nodes": [{"id", "hops"}, ..], "cut": bool}`. With `at`, a whole number of ms, in its
     /// options, the walk is as of `at`; with none, it reads the store as it is now. A warm hood
-    /// answers it, and the store is not read, when it is the walk's own or the walk is from a
-    /// node inside it; else the one store, `rannoch_store::Store::connection`, is read, and the
-    /// walk is kept as a hood of its own. Hoods unused for the decay time are not read, and are
-    /// released.
+    /// answers it, and the store is not read, when it is the walk's own or, for a walk with no
+    /// `at`, when the walk is from a node inside it: a walk with an `at` is answered only by its
+    /// own hood. Else the one store, `rannoch_store::Store::connection`, is read, and the walk is
+    /// kept as a hood of its own. Hoods unused for the decay time are not read, and are released.
     ///
     /// # Errors
     ///

@@ -182,7 +182,12 @@ An app that keeps when each fact was true, and when it learned it, reads a fact 
 - **Valid time,** a number of ms: when the fact became true, as the app writes it.
 - **Recorded time,** the id of the event that wrote the row, a v7 id as text: when the app learned it.
 
-`as_of` tells them apart by what the column holds, and gives the row with the greatest time at or before `at`, or null when there is none. `edges`, and a walk whose options give `at`, read a time column the same way.
+`as_of` tells them apart by what the column holds, and gives the row with the greatest time at or before `at`, or null when there is none. `edges`, and a walk whose options give `at`, read a time column the same way. So the column's type matters to a reader:
+
+- **Declare valid time `INTEGER`.** A number kept in a `TEXT` column is stored as text, so it is read as recorded time, compared with an event id, and matches no `at` before the year 2527.
+- **Keep one kind of time in a column.** Each row is read by what it holds, so a column holding both is read by two clocks at once.
+- **A row whose time is NULL is in no as-of read,** though a walk with no `at` follows it.
+- **A via that does not name its `time`,** or names it under another key, as `tiem`, is followed whole, whatever the `at`.
 
 The app's `doc_titles` table has a `doc`, a `title`, its `valid` time and its `event`. A title written at 2,000 and valid from 1,500 was true as of 1,700, but not yet known then:
 
@@ -213,7 +218,7 @@ A hood is what a walk reached, kept in memory so that later walks do not read th
 **How a hood is made and read**
 
 - **The first walk of a node reads the store and is kept,** as a hood rooted at that node. A later walk of the same node with the same options reads the hood and no store.
-- **A walk from inside a hood reads the hood too:** a walk of any node the hood holds, over the same tables and within the depth the hood has left from that node, when the hood's cap did not cut it. It gives what the same walk read fresh would.
+- **A walk from inside a hood reads the hood too:** a walk of any node the hood holds, over the same tables and within the depth the hood has left from that node, when the hood's cap did not cut it and neither the walk nor the hood has an `at`. It gives what the same walk read fresh would. A walk with an `at` reads only its own hood.
 - **Any number of callers walk a warm hood at once.** Readers do not wait on each other.
 - **A walk that no hood answers reads the store with every hood held,** so other walks wait for it.
 - **Only walks are answered from memory.** A processor's own SQL reads the store.
