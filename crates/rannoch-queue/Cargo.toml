@@ -18,6 +18,7 @@ uuid = { version = "1", features = ["v7"] }
 [dev-dependencies]
 rannoch-core = { path = "../rannoch-core", features = ["testing"] }
 rannoch-events = { path = "../rannoch-events" }
+rannoch-events-trim = { path = "../rannoch-events-trim" }
 rannoch-flow = { path = "../rannoch-flow" }
 rannoch-processor = { path = "../rannoch-processor" }
 rannoch-store = { path = "../rannoch-store" }

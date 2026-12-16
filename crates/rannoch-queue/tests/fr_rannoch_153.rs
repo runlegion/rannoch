@@ -3,16 +3,17 @@
 //! read it counts; one that a lane's read is one snapshot of the store, for "A lane with one
 //! worker runs its events in id order"; one that a lane's read after finding nothing left to
 //! do goes on from the last event it passed, for "a lane's start": "Every read after it goes on
-//! from the cursor and does not grow"; and four at a batch of 64, for what `toys/lane-batch`
-//! proved a batch keeps: id order across a lane's `ty`s, an event that lands while a batch is
-//! held running in its turn, and a stop mid-batch of either kind. The lanes are this binary's
-//! settings file, loaded once for the process: lanes `a` and `b` of one worker each, lane `long`
-//! of four, lane `cd`, of two `ty`s and one worker, lane `eight`, of one worker and a batch of
-//! 8, and lane `wide`, of two `ty`s, one worker and a batch of 64, beside the default lane, whose
-//! `ty` here is 40. Each test runs the real store, rannoch, `Events` and the queue over a
-//! file of its own, and reads the record from `_events`. Every test runs with the clock frozen;
-//! while a step waits at its gate, tokio does not move the clock on its own, so a test holding
-//! one moves it by hand.
+//! from the cursor and does not grow"; one that with 30 `ty`s in the store a lane that has
+//! started prepares no statement of its read again, for #290; and four at a batch of 64, for
+//! what `toys/lane-batch` proved a batch keeps: id order across a lane's `ty`s, an event that
+//! lands while a batch is held running in its turn, and a stop mid-batch of either kind. The
+//! lanes are this binary's settings file, loaded once for the process: lanes `a` and `b` of one
+//! worker each, lane `long` of four, lane `cd`, of two `ty`s and one worker, lane `eight`, of one
+//! worker and a batch of 8, and lane `wide`, of two `ty`s, one worker and a batch of 64, beside
+//! the default lane, whose `ty` here is 40. Each test runs the real store, rannoch, `Events` and
+//! the queue over a file of its own, and reads the record from `_events`. Every test runs with
+//! the clock frozen; while a step waits at its gate, tokio does not move the clock on its own, so
+//! a test holding one moves it by hand.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -691,10 +692,7 @@ async fn two_empty_reads(name: &str, finished: i64) -> Result<(Vec<i32>, Vec<i32
             FROM c CROSS JOIN k";
         conn.execute(rows, [finished])?;
         // Each statement's steps count from when it was prepared, so a run's own steps are the
-        // count less the runs before it. Every lane of this binary reads at each wake, and their
-        // statements are more than the 16 a connection caches by default, so the cache is made
-        // room enough that no range is prepared again between its reads.
-        conn.set_prepared_statement_cache_capacity(64);
+        // count less the runs before it: the queue prepares no range again between its reads.
         let note = |runs: &Mutex<Vec<i32>>, steps: i32| {
             let mut runs = lock(runs);
             let before: i32 = runs.iter().sum();
@@ -743,6 +741,58 @@ async fn a_lane_that_found_nothing_left_to_do_goes_on_from_the_last_event_it_pas
 
     // Then each lane's next read takes the same store steps on both
     assert_eq!(next[0], next[1]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_30_tys_in_the_store_a_lane_that_has_started_prepares_no_statement_again() -> Result<()>
+{
+    // Given the queue's connection, traced for each statement of a lane's read as it finishes:
+    // each range, the last event a range passed, and the step through the store's `ty`s. A
+    // statement's run count starts at 1 when it is prepared, so a read whose statement ran before
+    // and counts 1 again was prepared again.
+    let path = store("thirty_tys")?;
+    let (steps, _) = Steps::new(None);
+    let (reads, again) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (read, prepared_again) = (Arc::clone(&reads), Arc::clone(&again));
+    let app = App::start_with(&path, &steps, move |conn| {
+        let mut seen = std::collections::HashSet::new();
+        let hook = move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                let sql = stmt.sql();
+                let of_a_read = ["SELECT e.id, ", "SELECT max(e.id)", "SELECT ty FROM"]
+                    .iter()
+                    .any(|start| sql.starts_with(start));
+                if !of_a_read {
+                    return;
+                }
+                read.fetch_add(1, Ordering::SeqCst);
+                let first_run = stmt.get_status(StatementStatus::Run) == 1;
+                if !seen.insert(sql.into_owned()) && first_run {
+                    prepared_again.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        };
+        conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(hook))?;
+        Ok(())
+    })?;
+
+    // When two events of each of 30 `ty`s that no lane lists, 60 to 89, are sent after the queue
+    // has started, and the default lane finds each `ty` in the store and runs its events
+    let tys: Vec<u16> = (60..90).collect();
+    for &ty in &tys {
+        send(&app.rannoch, ty, 1..=2)?;
+    }
+    let twos =
+        |p: &Path| -> Result<usize> { Ok(about_all(p, &tys)?.iter().filter(|s| s.0 == 2).count()) };
+    until(&path, false, |p| Ok(twos(p)? == 60)).await?;
+    app.stop().await?;
+
+    // Then its reads, and every other lane's, prepared no statement again
+    let (reads, again) = (reads.load(Ordering::SeqCst), again.load(Ordering::SeqCst));
+    println!("{reads} statements of the lanes' reads ran, {again} of them prepared again");
+    assert!(reads >= 60, "{reads}");
+    assert_eq!(again, 0);
     Ok(())
 }
 

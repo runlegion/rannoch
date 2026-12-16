@@ -1440,6 +1440,7 @@ dependencies = [
  "log",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-events-trim",
  "rannoch-flow",
  "rannoch-processor",
  "rannoch-settings",
