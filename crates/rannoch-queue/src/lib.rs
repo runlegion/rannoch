@@ -36,12 +36,17 @@
 //! blocking thread of its own, so lanes do not wait on each other's runs. The lanes share the
 //! queue's one connection to the store, and each holds it only for a read, or to write the one -1
 //! below that `Sender::send` cannot take; a run, and a call of [`Flows::ended`], holds it only
-//! for a read of its [`Chain`]. The queue keeps every statement of the lanes' reads prepared on
-//! that connection: its statement cache has room for each `ty` the settings list and each the
-//! default lane finds in the store. A lane runs `workers` of its events at once, 1 by default:
-//! with one, each event runs to its result before the next starts, in id order; with more, runs
-//! start in id order and may finish in any. A larger `batch` holds the connection longer for its
-//! read, and holds in memory each event it has picked up and not run.
+//! for a read of its [`Chain`]. The queue keeps the statements of the lanes' reads prepared on
+//! that connection: its statement cache has room for each `ty` the settings list and the most
+//! the default lane has found in the store at once, never less than rusqlite's default of 16,
+//! and the room never shrinks while the queue runs. A statement is then prepared again only when
+//! the lanes have read more `ty`s, counted once each, than that: a trimmed default lane can read
+//! more, one after another, than it ever finds at once. The room replaces any capacity the app
+//! set on the connection, which rusqlite gives no way to read. A lane runs `workers` of its
+//! events at once, 1 by default: with one, each event runs to its result before the next
+//! starts, in id order; with more, runs start in id order and may finish in any. A larger
+//! `batch` holds the connection longer for its read, and holds in memory each event it has
+//! picked up and not run.
 //!
 //! The scheduled lane is the same loop for events with a `run_at`: it reads them in id order
 //! after its cursor, whatever their `ty`, and each `ty` its settings list as any lane does, and

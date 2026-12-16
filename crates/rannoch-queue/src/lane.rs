@@ -15,6 +15,7 @@
 //! run failed and its -1 was lost. Its lane sends that -1, with the reason the retry carries, and
 //! does not run it.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +49,9 @@ pub(crate) struct Lane {
     tys: Vec<u16>,
     /// The default lane: it also reads the `ty`s the store holds that no lane lists.
     default: bool,
+    /// The most `ty`s no lane lists that the default lane has found in the store at once, so the
+    /// [`room`] it makes for them never shrinks.
+    found: Cell<usize>,
     /// Every lane's `tys`.
     listed: Vec<u16>,
     /// How many of its events the lane runs at once.
@@ -68,6 +72,7 @@ pub(crate) fn lanes(settings: Vec<LaneSettings>) -> Vec<Lane> {
         .map(|lane| Lane {
             scheduled: lane.name == "scheduled",
             default: lane.name == "default",
+            found: Cell::new(0),
             listed: listed.clone(),
             tys: lane.tys,
             workers: lane.workers.max(1),
@@ -251,12 +256,21 @@ fn tys_of(conn: &Connection, lane: &Lane) -> rusqlite::Result<Vec<u16>> {
     Ok(tys)
 }
 
+/// The statements a connection caches by rusqlite's default.
+const CACHED: usize = 16;
+
 /// Makes room in the statement cache of the queue's connection for every statement the lanes
-/// read with `tys` `ty`s among them, so none is prepared again: each `ty`'s range and the last
-/// event it passed, the scheduled lane's `run_at` range and its last, the step through the
-/// store's `ty`s and the read of one event.
+/// read with `tys` `ty`s among them: each `ty`'s range and the last event it passed, the
+/// scheduled lane's `run_at` range and its last, the step through the store's `ty`s and the read
+/// of one event; never less than rusqlite's default of 16. The queue calls it as it takes the
+/// connection, with the `ty`s the settings list, and again only as the most the default lane has
+/// found at once grows, so the room never shrinks while the queue runs. A statement of a lane's
+/// read is then prepared again only when the lanes have read more `ty`s, counted once each, than
+/// it has room for: a trimmed default lane can read more, one after another, than it ever finds
+/// at once. rusqlite gives no way to read a connection's capacity, so this one replaces any the
+/// app set.
 pub(crate) fn room(conn: &Connection, tys: usize) {
-    conn.set_prepared_statement_cache_capacity(2 * (tys + 1) + 2);
+    conn.set_prepared_statement_cache_capacity((2 * (tys + 1) + 2).max(CACHED));
 }
 
 /// Runs `ready`: its flow, with a panic outside the flow's own handling logged, not unwound.
@@ -331,8 +345,8 @@ type Found<R> = (Vec<Read<R>>, Option<String>);
 /// transaction, so the lane's `ty`s and every range are read in one snapshot of the store: a
 /// lane's events are written in id order, so an event of one range written before an event
 /// another range reads is read too. When it finds nothing left to do, it gives the last of the
-/// lane's events it passed, each of them finished. The default lane makes [`room`] for the `ty`s
-/// it found beside every lane's listed ones.
+/// lane's events it passed, each of them finished. When the default lane finds more `ty`s than
+/// it has before, it makes [`room`] for them beside every lane's listed ones.
 fn read_lane<R>(
     conn: &Connection,
     lane: &Lane,
@@ -360,8 +374,10 @@ fn read_ranges<R>(
         ranges.push(None);
     }
     let tys = tys_of(conn, lane)?;
-    if lane.default {
-        room(conn, lane.listed.len() + tys.len() - lane.tys.len());
+    let found = tys.len() - lane.tys.len();
+    if lane.default && found > lane.found.get() {
+        lane.found.set(found);
+        room(conn, lane.listed.len() + found);
     }
     ranges.extend(tys.into_iter().map(Some));
     let mut selects = Vec::new();
@@ -675,6 +691,7 @@ mod tests {
             name: "items".to_owned(),
             scheduled: false,
             default: false,
+            found: std::cell::Cell::default(),
             listed: tys.clone(),
             tys,
             workers: 1,
