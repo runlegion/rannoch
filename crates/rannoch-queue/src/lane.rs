@@ -251,6 +251,14 @@ fn tys_of(conn: &Connection, lane: &Lane) -> rusqlite::Result<Vec<u16>> {
     Ok(tys)
 }
 
+/// Makes room in the statement cache of the queue's connection for every statement the lanes
+/// read with `tys` `ty`s among them, so none is prepared again: each `ty`'s range and the last
+/// event it passed, the scheduled lane's `run_at` range and its last, the step through the
+/// store's `ty`s and the read of one event.
+pub(crate) fn room(conn: &Connection, tys: usize) {
+    conn.set_prepared_statement_cache_capacity(2 * (tys + 1) + 2);
+}
+
 /// Runs `ready`: its flow, with a panic outside the flow's own handling logged, not unwound.
 fn run_ready<T, D>(ctx: &Context<T, D>, ready: Ready<T, D>)
 where
@@ -323,7 +331,8 @@ type Found<R> = (Vec<Read<R>>, Option<String>);
 /// transaction, so the lane's `ty`s and every range are read in one snapshot of the store: a
 /// lane's events are written in id order, so an event of one range written before an event
 /// another range reads is read too. When it finds nothing left to do, it gives the last of the
-/// lane's events it passed, each of them finished.
+/// lane's events it passed, each of them finished. The default lane makes [`room`] for the `ty`s
+/// it found beside every lane's listed ones.
 fn read_lane<R>(
     conn: &Connection,
     lane: &Lane,
@@ -350,7 +359,11 @@ fn read_ranges<R>(
     if lane.scheduled {
         ranges.push(None);
     }
-    ranges.extend(tys_of(conn, lane)?.into_iter().map(Some));
+    let tys = tys_of(conn, lane)?;
+    if lane.default {
+        room(conn, lane.listed.len() + tys.len() - lane.tys.len());
+    }
+    ranges.extend(tys.into_iter().map(Some));
     let mut selects = Vec::new();
     for &range in &ranges {
         let sql = match range {

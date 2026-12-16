@@ -36,8 +36,10 @@
 //! blocking thread of its own, so lanes do not wait on each other's runs. The lanes share the
 //! queue's one connection to the store, and each holds it only for a read, or to write the one -1
 //! below that `Sender::send` cannot take; a run, and a call of [`Flows::ended`], holds it only
-//! for a read of its [`Chain`]. A lane runs `workers` of its events at once, 1 by default: with
-//! one, each event runs to its result before the next starts, in id order; with more, runs
+//! for a read of its [`Chain`]. The queue keeps every statement of the lanes' reads prepared on
+//! that connection: its statement cache has room for each `ty` the settings list and each the
+//! default lane finds in the store. A lane runs `workers` of its events at once, 1 by default:
+//! with one, each event runs to its result before the next starts, in id order; with more, runs
 //! start in id order and may finish in any. A larger `batch` holds the connection longer for its
 //! read, and holds in memory each event it has picked up and not run.
 //!
@@ -493,9 +495,9 @@ impl Queue {
     }
 }
 
-/// The queue's task: one loop for each lane the settings give, each woken by every signal.
-/// Once the signal closes, it closes each loop's wake and waits for them; whether none
-/// panicked.
+/// The queue's task: one loop for each lane the settings give, each woken by every signal, over
+/// `conn` with room in its statement cache for the `ty`s the settings list. Once the signal
+/// closes, it closes each loop's wake and waits for them; whether none panicked.
 async fn run<T, D>(
     conn: Connection,
     mut signal: UnboundedReceiver<()>,
@@ -507,6 +509,8 @@ where
     T: TryFrom<u16> + Copy + PartialEq + Send + 'static,
     D: From<String> + Send + 'static,
 {
+    let lanes = rannoch_core::lane_settings();
+    lane::room(&conn, lanes.iter().map(|lane| lane.tys.len()).sum());
     let ctx = lane::Context {
         conn: Arc::new(Mutex::new(conn)),
         sender,
@@ -515,7 +519,7 @@ where
         stopping: Arc::new(AtomicBool::new(false)),
     };
     let (mut wakes, mut dispatchers) = (Vec::new(), Vec::new());
-    for lane in lane::lanes(rannoch_core::lane_settings()) {
+    for lane in lane::lanes(lanes) {
         let (wake, woken) = mpsc::unbounded_channel();
         wakes.push(wake);
         dispatchers.push(tokio::spawn(lane::dispatch(lane, ctx.clone(), woken)));
