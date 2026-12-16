@@ -6,7 +6,7 @@ The name means walled garden: rannoch is the app's safe space. Each app has its 
 
 ## Status
 
-Version 0.4.1, tagged `v0.4.1`.
+Version 0.4.2, tagged `v0.4.2`.
 
 - A library only: no CLI, no UI, no network service.
 - Not for use in wasm.
