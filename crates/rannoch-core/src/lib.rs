@@ -12,7 +12,8 @@
 //!
 //! The lanes come from the settings file, one `[lane.<name>]` section each: the `tys` it holds,
 //! its `memory_limit_bytes` (8 MB by default), its `heartbeat_ms` (20 by default) and its
-//! `workers` (1 by default), how many of its events rannoch-queue runs at once. A `ty` no
+//! `workers` (1 by default), how many of its events rannoch-queue runs at once, and its `batch`
+//! (1 by default), how many of its events rannoch-queue picks up in one read. A `ty` no
 //! lane lists goes to the default lane, and an event with a `run_at` goes to the scheduled lane;
 //! a `[lane.default]` or `[lane.scheduled]` section sets that lane's limit and heartbeat. A `ty`
 //! listed in two lanes, or one that is not the app's, fails open with [`Error::Config`].

@@ -119,6 +119,9 @@ pub struct LaneSettings {
     pub heartbeat_ms: u64,
     /// How many of the lane's events its dispatcher runs at once: 1 by default, a serial lane.
     pub workers: usize,
+    /// How many of the lane's events rannoch-queue picks up in one read: 1 by default. The
+    /// scheduled lane takes no batch.
+    pub batch: usize,
     /// Whether the lane is a query lane: false by default. A lane with `bypass = true` carries
     /// queries, not events, and its other settings do nothing; the default lane and the
     /// scheduled lane are never query lanes.
@@ -133,6 +136,7 @@ impl Default for LaneSettings {
             memory_limit_bytes: 8 * 1024 * 1024,
             heartbeat_ms: 20,
             workers: 1,
+            batch: 1,
             bypass: false,
         }
     }
@@ -754,6 +758,29 @@ mod tests {
         assert_eq!(
             lanes,
             [("default", 1), ("scheduled", 1), ("assets", 1), ("long", 4)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lane_settings_give_each_lanes_batch_one_by_default() {
+        let mut sections = assets(&["assets"]);
+        sections.insert(
+            "short".to_owned(),
+            LaneSettings {
+                batch: 8,
+                ..LaneSettings::default()
+            },
+        );
+        let made = settings_of(sections);
+        let lanes: Vec<(&str, usize)> = made.iter().map(|l| (l.name.as_str(), l.batch)).collect();
+        assert_eq!(
+            lanes,
+            [
+                ("default", 1),
+                ("scheduled", 1),
+                ("assets", 1),
+                ("short", 8)
+            ]
         );
     }
 
