@@ -170,9 +170,42 @@ It reads the graph and formats the answer. It writes nothing: a query sends no e
 
 - **It walks through the registry's hoods.** `Hoods::walk_from(options, node)` walks from `node` and gives `{"nodes": [{"id", "hops"}, ..], "cut": bool}`: each node reached, the root left out, once with its fewest hops, nearest first and then by id, at most `cap` of them, and whether the cap cut the walk.
 - **The app's hoods are its registry's.** The app takes them with `registry.hoods().clone()` before `Wired::read` takes the registry, and gives a clone to each processor that walks; clones share the hoods. The registry folds what processors write into them. A `Hoods` the app makes itself is folded by nothing.
-- **The options name the app's tables and columns:** `{"via": {T: {"from": F, "to": D, "weight": X}, ..}, "hops": n, "cap": m}`. The walk follows each table T from its column F to its column D, at most n hops. To follow a table the other way, swap its `from` and `to`. `weight` is optional: see "Links that end". Node ids are read as text.
-- **It reads the store as it is now.** `walk_from` refuses an `at`. It reads through `rannoch_store::Store::connection`, the one store, which `Store::new` sets. An option that does not parse, or a store that cannot answer, fails the walk with the reason.
-- **Its own SQL** lives in its crate's `queries.rs`, for what a walk does not give, and returns the answer as its output struct.
+- **The options name the app's tables and columns:** `{"via": {T: {"from": F, "to": D, "time": W, "weight": X}, ..}, "hops": n, "cap": m, "at": t}`. The walk follows each table T from its column F to its column D, at most n hops. To follow a table the other way, swap its `from` and `to`. `weight` is optional: see "Links that end". `time` and `at` are optional: see "Reading as of a time". Node ids are read as text.
+- **It walks as of a time when its options give `at`,** a whole number of ms, and reads the store as it is now when they give none. It reads through `rannoch_store::Store::connection`, the one store, which `Store::new` sets. An `at` that is not a whole number, an option that does not parse, or a store that cannot answer, fails the walk with the reason.
+- **It reads with rannoch-graph's other utils** for what a walk does not give: functions it calls on a connection it opens with `rannoch_store::Store::connection()`. `as_of(conn, table, key, time, node, at)` reads a row as of a time; `edges(conn, table, from, time, node, at)` reads a node's rows as of a time; `why(conn, table, key, event, node)` gives the event that wrote a row, then its source chain; `score(conn, scorer, options, node)` scores the nodes near a node by a `Scorer`: `Katz`, `PageRank`, `Shared` or `Learned`. rannoch-graph's crate docs give each one's options and answer. An ontology crate calls them the same way.
+- **Its own SQL** lives in its crate's `queries.rs`, for what neither gives, and returns the answer as its output struct.
+
+## Reading as of a time
+
+An app that keeps when each fact was true, and when it learned it, reads a fact as of a time with `as_of`. Its time column holds one of two times:
+
+- **Valid time,** a number of ms: when the fact became true, as the app writes it.
+- **Recorded time,** the id of the event that wrote the row, a v7 id as text: when the app learned it.
+
+`as_of` tells them apart by what the column holds, and gives the row with the greatest time at or before `at`, or null when there is none. `edges`, and a walk whose options give `at`, read a time column the same way. So the column's type matters to a reader:
+
+- **Declare valid time `INTEGER`.** A number kept in a `TEXT` column is stored as text, so it is read as recorded time, compared with an event id, and the read gives no rows or the wrong ones, with no error.
+- **Keep one kind of time in a column.** Each row is read by what it holds, so a column holding both is read by two clocks at once.
+- **A row whose time is NULL is in no as-of read,** though a walk with no `at` follows it.
+- **A via that does not name its `time`,** or names it under another key, as `tiem`, is followed whole, whatever the `at`.
+
+The app's `doc_titles` table has a `doc`, a `title`, its `valid` time and its `event`. A title written at 2,000 and valid from 1,500 was true as of 1,700, but not yet known then:
+
+```rust
+use rannoch_graph::as_of;
+use rannoch_store::Store;
+use serde_json::{Value, json};
+
+/// The title of `doc` as of `at` ms: the one true then, by valid time, and the one the app had
+/// recorded by then, by recorded time.
+fn title_at(doc: &str, at: i64) -> Result<Value, String> {
+    let conn = Store::connection().map_err(|e| e.to_string())?;
+    let read = |time| as_of(&conn, "doc_titles", "doc", time, doc, at).map_err(|e| e.to_string());
+    let valid = read("valid")?;
+    let recorded = read("event")?;
+    Ok(json!({ "true": valid["title"], "known": recorded["title"] }))
+}
+```
 
 ## Links that end
 
@@ -185,7 +218,7 @@ A hood is what a walk reached, kept in memory so that later walks do not read th
 **How a hood is made and read**
 
 - **The first walk of a node reads the store and is kept,** as a hood rooted at that node. A later walk of the same node with the same options reads the hood and no store.
-- **A walk from inside a hood reads the hood too:** a walk of any node the hood holds, over the same tables and within the depth the hood has left from that node, when the hood's cap did not cut it. It gives what the same walk read fresh would.
+- **A walk from inside a hood reads the hood too:** a walk of any node the hood holds, over the same tables and within the depth the hood has left from that node, when the hood's cap did not cut it and neither the walk nor the hood has an `at`. It gives what the same walk read fresh would. A walk with an `at` reads only its own hood.
 - **Any number of callers walk a warm hood at once.** Readers do not wait on each other.
 - **A walk that no hood answers reads the store with every hood held,** so other walks wait for it.
 - **Only walks are answered from memory.** A processor's own SQL reads the store.

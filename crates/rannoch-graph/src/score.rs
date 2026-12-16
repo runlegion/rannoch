@@ -9,12 +9,17 @@ use serde_json::{Value, json};
 
 use crate::{Via, cap, hops, queries, quote, vias};
 
-/// The scorers, in the order of their steps: `katz`, `pagerank`, `shared` and `learned`.
+/// The scorers [`score`] scores by, each with the options the crate docs give it.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Scorer {
+pub enum Scorer {
+    /// Katz: the sum over walks of 1 to `hops` rows of `beta` to the walk's length.
     Katz,
+    /// Personalized page rank: a random walk that restarts at the root with chance `restart`,
+    /// run `hops` hops.
     PageRank,
+    /// Shared neighbours; with `rare`, each counts 1 over the log of its degree (Adamic-Adar).
     Shared,
+    /// Learned weight: the sum of the weights of the rows between the root and the node.
     Learned,
 }
 
@@ -52,9 +57,14 @@ fn parse(scorer: Scorer, options: &Value) -> Result<(Vec<Via>, Tuned, usize), St
     Ok((via, tuned, cap(options)?))
 }
 
-/// The scores of the nodes near `root` by `scorer` and its `options`, as the step gives them:
-/// `{"nodes": [{"id", "score"}, ..], "cut": bool}`.
-pub(crate) fn score(
+/// The scores of the nodes near `root` by `scorer` and its `options`:
+/// `{"nodes": [{"id", "score"}, ..], "cut": bool}`, `root` left out, highest first, then by
+/// id, at most `cap` of them, and whether the cap cut them.
+///
+/// # Errors
+///
+/// The reason an option does not parse, or the store's reason.
+pub fn score(
     conn: &Connection,
     scorer: Scorer,
     options: &Value,

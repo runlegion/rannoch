@@ -16,7 +16,7 @@ use rannoch_events::Writes;
 use rusqlite::{Connection, ToSql};
 use serde_json::{Map, Value, json};
 
-use crate::{Via, cap, hops, queries, quote, vias, walk};
+use crate::{Via, bound, cap, hops, queries, quote, vias, walk};
 
 /// What the decay time is when the settings give none, in milliseconds.
 const DECAY_MS: u64 = 30_000;
@@ -114,16 +114,18 @@ impl Hood {
     }
 
     /// The far nodes of `node` over every via table, from the store, as of the hood's time for
-    /// a table that names one. A row whose `to` is NULL gives none.
+    /// a table that names one, a text time read as recorded time. A row whose `to` is NULL gives
+    /// none.
     fn edges(&self, conn: &Connection, node: &str) -> Result<Vec<String>, String> {
         let mut far = Vec::new();
+        let bound = self.at.map(bound);
         for (table, from, to, time, weight) in &self.via {
             let (time, weight) = (time.as_deref().map(quote), weight.as_deref().map(quote));
             let (table, from, to) = (quote(table), quote(from), quote(to));
             let sql = queries::hood_edges(&table, &from, &to, time.as_deref(), weight.as_deref());
             let mut st = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-            let args: [&dyn ToSql; 2] = [&node, &self.at];
-            let args = &args[..=usize::from(time.is_some())];
+            let args: [&dyn ToSql; 3] = [&node, &self.at, &bound];
+            let args = &args[..=2 * usize::from(time.is_some())];
             let rows = st.query_map(args, |r| r.get::<_, Option<String>>(0));
             for to in rows.map_err(|e| e.to_string())? {
                 far.extend(to.map_err(|e| e.to_string())?);
@@ -402,20 +404,23 @@ impl Hoods {
         }
     }
 
-    /// The walk from `node` by `options`, the `walk` options the crate docs give, with no `at`,
-    /// which is refused: `{"nodes": [{"id", "hops"}, ..], "cut": bool}`. A warm hood answers it,
-    /// and the store is not read, when it is the walk's own or the walk is from a node inside it;
-    /// else the one store, `rannoch_store::Store::connection`, is read, and the walk is kept as a
-    /// hood of its own. Hoods unused for the decay time are not read, and are released.
+    /// The walk from `node` by `options`, the `walk` options the crate docs give:
+    /// `{"nodes": [{"id", "hops"}, ..], "cut": bool}`. With `at`, a whole number of ms, in its
+    /// options, the walk is as of `at`; with none, it reads the store as it is now. A warm hood
+    /// answers it, and the store is not read, when it is the walk's own or, for a walk with no
+    /// `at`, when the walk is from a node inside it: a walk with an `at` is answered only by its
+    /// own hood. Else the one store, `rannoch_store::Store::connection`, is read, and the walk is
+    /// kept as a hood of its own. Hoods unused for the decay time are not read, and are released.
     ///
     /// # Errors
     ///
-    /// An option that does not parse, an `at`, or the store's reason.
+    /// An option that does not parse, an `at` that is not a whole number, or the store's reason.
     pub fn walk_from(&self, options: &Value, node: &str) -> Result<Value, String> {
-        if options.get("at").is_some() {
-            return Err("at is not taken: walk_from reads the store as it is now".to_owned());
-        }
-        self.walk(options, node, None, store)
+        let at = match options.get("at") {
+            None => None,
+            Some(at) => Some(at.as_i64().ok_or("at is not a whole number")?),
+        };
+        self.walk(options, node, at, store)
     }
 
     /// Folds into the hoods each node an up or a down wrote to or took a row back from, as the
@@ -1010,6 +1015,53 @@ mod tests {
         assert!(ids(&now).contains(&"d3"));
     }
 
+    /// #285: a walk as of a time over a via whose `time` holds v7 ids follows the rows recorded at
+    /// or before `at`, read fresh and from its hood after a fold, the weights of an ended link
+    /// included; in a column declared TEXT and in one declared with no type.
+    #[tokio::test(start_paused = true)]
+    async fn an_as_of_walk_reads_recorded_time_fresh_and_after_a_fold() {
+        let id = |ms| uuid::Builder::from_unix_timestamp_millis(ms, &[0; 10]).into_uuid();
+        let options = json!({ "via": { "said": { "from": "src", "to": "dst", "time": "event",
+            "weight": "weight" } }, "hops": 2, "cap": 10 });
+        for declared in ["TEXT", ""] {
+            let db = Db::new();
+            run(
+                &db,
+                &format!(
+                    "CREATE TABLE said (src TEXT, dst TEXT, weight INTEGER, event {declared});
+                    INSERT INTO said VALUES ('x', 'y', 1, '{}')",
+                    id(100)
+                ),
+            );
+            let hoods = Hoods::default();
+            let then = hoods.walk(&options, "x", Some(150), || db.open()).unwrap();
+            let later = hoods.walk(&options, "x", Some(500), || db.open()).unwrap();
+            assert_eq!(ids(&then), ["y"], "{declared}");
+            assert_eq!(ids(&later), ["y"], "{declared}");
+
+            // The link from x to y ends at 200, and x links to z at 300.
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO said VALUES ('x', 'y', -1, '{}'), ('x', 'z', 1, '{}')",
+                    id(200),
+                    id(300)
+                ),
+            );
+            let x = [json!({ "store": { "table": "said", "row": { "src": "x" } } })];
+            assert_eq!(fold(&hoods, &x, &|| db.open()), 2, "{declared}");
+            for (at, want) in [(150, vec!["y"]), (250, vec![]), (500, vec!["z"])] {
+                let fresh = cold(&db.conn(), &options, "x", Some(at));
+                assert_eq!(ids(&fresh), want, "{declared} fresh as of {at}");
+            }
+            for at in [150, 500] {
+                let warm = hoods.walk(&options, "x", Some(at), none).unwrap();
+                let fresh = cold(&db.conn(), &options, "x", Some(at));
+                assert_eq!(warm, fresh, "{declared} warm as of {at}");
+            }
+        }
+    }
+
     /// A fold whose read of the store fails drops the hood, so its next walk reads the store;
     /// a hood it did not need to read is kept.
     #[tokio::test(start_paused = true)]
@@ -1506,6 +1558,37 @@ mod tests {
             data: (),
             run_at: None,
             status,
+        }
+    }
+
+    /// #284: `walk_from` walks as of the `at` its options give: a link after it ended, as of
+    /// before it ended, is followed, and the same walk with no `at` does not follow it. An `at`
+    /// that is not a whole number is refused with the reason.
+    #[tokio::test(start_paused = true)]
+    async fn walk_from_walks_as_of_the_at_its_options_give() {
+        let _one = ONE.lock().await;
+        let db = Db::new();
+        let _store = the_store(&db);
+        run(
+            &db,
+            "CREATE TABLE ties (src TEXT, dst TEXT, weight INTEGER, at_ms INTEGER);
+            INSERT INTO ties VALUES ('a', 'b', 1, 100), ('a', 'b', -1, 200)",
+        );
+        let now = json!({ "via": { "ties": { "from": "src", "to": "dst", "time": "at_ms",
+            "weight": "weight" } }, "hops": 1, "cap": 10 });
+        let at = |at: Value| {
+            let mut options = now.clone();
+            options["at"] = at;
+            options
+        };
+        let hoods = Hoods::default();
+        let walked = |options: &Value| hoods.walk_from(options, "a");
+        assert_eq!(ids(&walked(&at(json!(150))).unwrap()), ["b"]);
+        assert_eq!(ids(&walked(&at(json!(250))).unwrap()), [] as [&str; 0]);
+        assert_eq!(ids(&walked(&now).unwrap()), [] as [&str; 0]);
+        for not in [json!(1.5), json!("150")] {
+            let refused = walked(&at(not));
+            assert_eq!(refused, Err("at is not a whole number".to_owned()));
         }
     }
 

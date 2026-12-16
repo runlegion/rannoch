@@ -14,7 +14,7 @@ A processor does one thing to data. It knows nothing of the flow it sits in.
 - **It says whether it is a query.** There are no other kinds of processor. See "Queries" below.
 - **It is built on `rannoch-processor`,** the base every processor shares: it implements the `Processor` trait. The processors themselves are `rannoch-processor-*` crates: rannoch's stock ones, and each app's own, written to suit its ontology. [Its processors](app-crates.md#its-processors) shows one.
 - **It sends its data to the app's ontology.** To write, a processor uses rannoch-store and the app's ontology crate. It does not write rows of its own: it sends its data to the ontology, and the ontology chooses what to do with it. Rannoch takes no part in that choice.
-- **It reads the graph by walking the registry's hoods,** with rannoch-graph's `Hoods::walk_from`, over the tables and columns the app names. It adds its own SQL in its crate's `queries.rs`, and formats the answer. See [What a query processor does](reading.md#what-a-query-processor-does).
+- **It reads the graph by walking the registry's hoods,** with rannoch-graph's `Hoods::walk_from`, over the tables and columns the app names, and with rannoch-graph's utils, `as_of`, `edges`, `why` and `score`, on a connection it opens. It adds its own SQL in its crate's `queries.rs`, and formats the answer. See [What a query processor does](reading.md#what-a-query-processor-does).
 
 ## Registering a processor
 

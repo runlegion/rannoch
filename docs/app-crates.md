@@ -182,4 +182,4 @@ The ontology also reports each node it writes to or takes a row back from, so th
 - **A report made at any other time, or on any other thread, is not kept.** It is logged as an error, for that write will not be folded.
 - **A write it does not report is not folded in,** and a walk of a warm hood will not show it until the hood is released. See [Hoods](reading.md#hoods).
 
-rannoch-graph has no tables: its walks read the tables and columns the app names. A processor walks with `Hoods::walk_from`, adds its own SQL in its crate's `queries.rs`, and formats the answer. [Reading your app's knowledge](reading.md) covers reading.
+rannoch-graph has no tables: its walks and utils read the tables and columns the app names. A processor walks with `Hoods::walk_from`; it, or the ontology crate, calls rannoch-graph's utils, `as_of`, `edges`, `why` and `score`, on a connection it opens with `rannoch_store::Store::connection()`; it adds its own SQL in its crate's `queries.rs` for what neither gives, and formats the answer. [Reading your app's knowledge](reading.md) covers reading.
