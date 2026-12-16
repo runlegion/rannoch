@@ -398,9 +398,10 @@ fn read_ranges<R>(
 struct Loop<T, D> {
     lane: Lane,
     ctx: Context<T, D>,
-    /// The id of the last event the lane read, or, after a read that found nothing left to do,
-    /// of the last of the lane's events that read passed; the nil id until then. Every event of
-    /// the lane at or before it is finished or running on this lane.
+    /// The id of the last event the lane took to run, not of one it read and still holds; for the
+    /// scheduled lane, of the last it read; or, after a read that found nothing left to do, of the
+    /// last of the lane's events that read passed. It is the nil id until then. Every event of
+    /// the lane at or before it is finished, running on this lane or held in `due`.
     cursor: String,
     /// The scheduled lane's events read and not yet run, each its `run_at` and id, in the order
     /// they come due; an event with no `run_at` is due at once.
