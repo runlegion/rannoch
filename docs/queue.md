@@ -13,7 +13,7 @@ An app sends an event with `Sender::send`. An event is an id, a `ty`, its data, 
 3. **The lane hands its whole heap to the append as one batch,** when its `heartbeat_ms` passes or its heap reaches `memory_limit_bytes`, whichever is first.
 4. **The append writes the batch to `_events` in one transaction,** then signals the queue.
 
-An event is on disk once its batch commits. A process that dies before then loses what was on the heaps. A batch that fails to commit goes back on its heap, ahead of what arrived since, and the lane tries again.
+An event is on disk once its batch commits. A process that dies before then loses what was on the heaps. A power loss or an operating-system crash can also take back a batch that committed: see [After a power loss](#after-a-power-loss). A batch that fails to commit goes back on its heap, ahead of what arrived since, and the lane tries again.
 
 Rows in `_events` are only added. An event's progress is recorded as more events that name it as their source, each with a status:
 
@@ -80,6 +80,15 @@ An event with a 1 and no 2 or -1 was running when rannoch stopped: the process d
 - **An event whose 1 never reached disk** runs again too, and rannoch cannot tell it from one that never started, so its down does not run first.
 - **An event whose retry is on disk is not run again.** Its run failed, and its -1 was lost with the process, whether its 1 reached disk or not. Its lane sends that -1, with the reason the retry carries, and the retry runs as it would have.
 
+### After a power loss
+
+A process that dies loses no commit. A power loss or an operating-system crash can take commits back. With `synchronous = "normal"`, the default of [the `[store]` section](../README.md#the-settings-file), a commit does not wait for the disk: the store syncs the WAL to the disk only at a checkpoint, which its checkpointer runs every `checkpoint_every_ms`, once a second by default. A checkpoint copies into the database only what every open read has already seen, and when that leaves it nothing to copy, it syncs nothing and still succeeds. So the commits at risk are those since the last checkpoint that reached the disk: normally about a second's worth with the default, and more while a long read is open. The store can come back as it was at some moment since then: every commit after that moment is gone whole, every commit before it stands, and the file is not corrupt. Rannoch starts from there as after a process that died at that moment, and what this page says of a crash holds of that moment. Two things reach further:
+
+- **An event whose batch committed after that moment is gone,** as if it had been on a heap, and the app sends it again. Its run, and whatever the run wrote to the store, are gone with it.
+- **Only the store goes back.** What a processor or the app did outside the store after that moment may stay done: a file not synced, the events log among them, can lose some of it in the same power loss. The step that did it can run again: under a new id, when its event was gone and the app sent it again.
+
+An app that must keep every commit through a power loss sets `synchronous = "full"`, and each commit then waits for the disk.
+
 ### What this asks of your processors
 
 - **Any run may happen twice.** A crash, or a shutdown that comes mid-run, runs a step again. A processor must leave the same knowledge behind whether it ran once or twice.
@@ -90,7 +99,7 @@ An event with a 1 and no 2 or -1 was running when rannoch stopped: the process d
 
 - **Shut down properly.** Drop any signal sender the app kept, call `rannoch.shutdown()`, then `queue.join()`, and wait for both. What was on the heaps is written, and no new run starts.
 - **A shutdown does not wait for a run that is going.** Once `shutdown` is called, rannoch refuses every send, a finishing run's 2 among them. That run's event keeps its 1 and no result, and runs again at the next start, down first. To let runs finish first, the app closes the queue's signal itself: it gives the append a signal channel of its own and a task that passes each signal on to the queue; to stop, it ends that task, calls `queue.join()`, which waits for the runs and their results, and then `rannoch.shutdown()`.
-- **Send again what a crash lost.** An event is on disk only once its lane's batch commits. One that was still on a heap when the process died never reached the record, so rannoch cannot know it existed. The app that sent it sends it again.
+- **Send again what a crash lost.** An event is on disk only once its lane's batch commits. One that was still on a heap when the process died never reached the record, so rannoch cannot know it existed. The app that sent it sends it again. After a power loss, one whose batch committed can be gone too: see [After a power loss](#after-a-power-loss).
 - **A run can stop after a step.** When the process dies the other way round, after a step's 2 is written and before its follow is, the step keeps its 2 and nothing follows it: the record shows where the run stopped. Rannoch does not send the follow again. The app sends the run's first event again if it wants the run. That is a new event, so every step that had finished runs again on the same payload as a new step, with a new id, and a step that adds a weight adds it again: see [What this asks of your processors](#what-this-asks-of-your-processors). A take-back can stop the same way: each down's event is sent after the status before it, and one lost from a heap ends the take-back there for good.
 - **Nothing else.** The app does not check the queue, clear it or repair it at start. Changing a lane's `workers` between runs needs no care either.
 

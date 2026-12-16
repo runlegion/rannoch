@@ -55,6 +55,6 @@ async fn clock_c3() {
         );
         tests += text.matches(frozen.as_str()).count();
     }
-    // The four in src/lib.rs, one in each of scenarios.rs and store_settings.rs, two here.
-    assert_eq!(tests, 8);
+    // The four in src/lib.rs, one in scenarios.rs, six in store_settings.rs, two here.
+    assert_eq!(tests, 13);
 }

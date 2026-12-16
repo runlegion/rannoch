@@ -5,14 +5,16 @@
 //! implementation of core's `Storage`, applies them; core calls it at start.
 //!
 //! Every connection the store opens has foreign keys on, the WAL journal, a
-//! 64 MiB page cache, automatic checkpoints off and fullfsync on; while a
-//! [`Store`] is alive it checkpoints the WAL once a second from a connection
-//! of its own, never inside an append.
+//! 64 MiB page cache, `synchronous = NORMAL`, automatic checkpoints off and
+//! fullfsync on; while a [`Store`] is alive it checkpoints the WAL once a
+//! second from a connection of its own, never inside an append.
 //!
 //! [`Store::new`] reads the `[store]` section of the settings `rannoch_settings::load` loaded, so
 //! an app that sets it loads the settings first: `cache_size_kib` sets the page cache in KiB
-//! (65536 when absent) and `checkpoint_every_ms` how often the WAL is checkpointed (1000 when
-//! absent).
+//! (65536 when absent), `checkpoint_every_ms` how often the WAL is checkpointed (1000 when
+//! absent), `synchronous` when a commit waits for the disk (`"normal"`, `"full"` or `"off"`;
+//! `"normal"` when absent) and `wal_autocheckpoint` the WAL's size in pages at which a commit
+//! checkpoints it (0 when absent, which leaves checkpoints to the store's timer).
 //!
 //! Rannoch keeps the [`Store`] in its `Config` for as long as it runs. A checkpoint query that
 //! fails is logged at `error`, and so is each try at opening the checkpointer's connection that
@@ -76,11 +78,22 @@ use serde::Deserialize;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::oneshot;
 
-/// The pragmas every connection the store opens has, beside its page cache.
+/// The pragmas every connection the store opens has, beside those its settings set.
 const PRAGMAS: &str = "PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
-PRAGMA wal_autocheckpoint = 0;
 PRAGMA fullfsync = ON;";
+
+/// `SQLite`'s `synchronous` for every connection: when a commit waits for the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Synchronous {
+    /// The WAL is synced at each checkpoint: a power loss can roll back the commits since.
+    Normal,
+    /// The WAL is synced at each commit.
+    Full,
+    /// Nothing is synced: a power loss can leave the file corrupt.
+    Off,
+}
 
 /// The store's `[store]` section; a key absent keeps its default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -90,6 +103,11 @@ struct Settings {
     cache_size_kib: u32,
     /// How often the store checkpoints the WAL, in milliseconds.
     checkpoint_every_ms: u64,
+    /// When a commit waits for the disk.
+    synchronous: Synchronous,
+    /// The WAL's size in pages at which a commit checkpoints it; 0 leaves checkpoints to the
+    /// store's timer.
+    wal_autocheckpoint: u32,
 }
 
 impl Default for Settings {
@@ -98,6 +116,8 @@ impl Default for Settings {
         Self {
             cache_size_kib: 65536,
             checkpoint_every_ms: 1000,
+            synchronous: Synchronous::Normal,
+            wal_autocheckpoint: 0,
         }
     }
 }
@@ -118,7 +138,17 @@ fn settings() -> Settings {
 fn connection(path: &Path) -> Result<Connection, Error> {
     let conn = Connection::open(path).map_err(|_| Error::Store)?;
     conn.execute_batch(PRAGMAS).map_err(|_| Error::Store)?;
-    conn.pragma_update(None, "cache_size", -i64::from(settings().cache_size_kib))
+    let settings = settings();
+    let synchronous = match settings.synchronous {
+        Synchronous::Normal => "NORMAL",
+        Synchronous::Full => "FULL",
+        Synchronous::Off => "OFF",
+    };
+    conn.pragma_update(None, "cache_size", -i64::from(settings.cache_size_kib))
+        .map_err(|_| Error::Store)?;
+    conn.pragma_update(None, "synchronous", synchronous)
+        .map_err(|_| Error::Store)?;
+    conn.pragma_update(None, "wal_autocheckpoint", settings.wal_autocheckpoint)
         .map_err(|_| Error::Store)?;
     Ok(conn)
 }
@@ -304,7 +334,7 @@ mod tests {
 
     use rannoch_core::Storage;
 
-    use super::{Error, Settings, Store, connection, open};
+    use super::{Error, Settings, Store, Synchronous, connection, open};
 
     #[tokio::test(start_paused = true)]
     async fn with_no_settings_loaded_the_store_keeps_todays_values() {
@@ -314,6 +344,8 @@ mod tests {
             Settings {
                 cache_size_kib: 65536,
                 checkpoint_every_ms: 1000,
+                synchronous: Synchronous::Normal,
+                wal_autocheckpoint: 0,
             }
         );
 
