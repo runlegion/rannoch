@@ -28,8 +28,8 @@ Rows in `_events` are only added. An event's progress is recorded as more events
 
 Each lane has its own cursor: the id of the last event it read, or, after a read that found nothing left to do, of the last event that read passed.
 
-- **A lane reads one event at a time.** When it has a worker free, it takes its next event after its cursor that has no 2 and no -1. It holds no event it is not running. With nothing to read, it sleeps until the append signals; it does not poll.
-- **With one worker, the default, a lane runs its events in id order,** each to its result before the next is read.
+- **A lane reads as many events at a time as its `batch` says, one by default.** When it has a worker free and holds no event, it reads its next events after its cursor that have no 2 and no -1, and takes them in id order, sending each one's 1 as its run starts. The events it holds and has not run are in memory only, with no 1: a stop leaves them as they were, and they run at the next start. An app that sends a 2 or a -1 of its own about an event a lane holds does not stop that event's run. With nothing to read, it sleeps until the append signals; it does not poll.
+- **With one worker, the default, a lane runs its events in id order,** each to its result before the next starts.
 - **With several workers,** the lane still reads in id order and sends each event's 1 in that order. It hands the run to a free worker and waits only when every worker is busy. Runs start in id order and may finish in any. A lane for long work is a lane with more workers.
 - **The scheduled lane** takes events that have a `run_at`, whatever their `ty`. It reads them in id order with a cursor, as every lane does, but all at once: it keeps each one's id and `run_at` in memory until its time comes, and then reads the event and runs it. Of those that are due, the earliest `run_at` runs first, and the lower id when two are equal.
 - **Lanes do not wait on each other's runs.** Each lane's loop is a task of its own, and each run is on a thread of its own. The lanes share the queue's one connection to the store, and each holds it only for a read, or to write the -1 for an event whose `ty` is not the app's.
@@ -117,6 +117,7 @@ All in the app's settings file.
 | | `heartbeat_ms` | 20 | how often the lane hands over its heap |
 | | `memory_limit_bytes` | 8 MB | the heap's size that forces a hand-over |
 | | `workers` | 1 | how many of its events the lane runs at once |
+| | `batch` | 1 | how many of its events the lane picks up in one read. It helps a lane whose steps are short: steps that do nothing ran 1.2 to 1.3 times as many events a second from a batch of 8, and no more above 32; a step that writes a row gained 1.1 times at most with one worker, and nothing with four or once each commit waited for an fsync. It costs memory, each event held taking its payload and about 130 bytes (6.6 MB for 64 events of 100 KB), and time on the queue's one connection to the store, which every lane and every run's chain read waits for while a lane reads: about 2.5 ms for 64 events of 100 KB, 50 ms for 1024. The scheduled lane takes no batch: it already reads the id and `run_at` of every event that waits in one read |
 | | `bypass` | false | the lane is for queries: its `ty`s are answered at once, outside the queue |
 | | `events_log` | true | the lane's events are written to the events log, when the app has one |
 | | `events_trim` | false | each event of the lane that gets a 2 is deleted, with its statuses, once the batch holding the 2 commits, when the app wraps its append in `Trimmed`. An event with a -1 stays, with its payload |

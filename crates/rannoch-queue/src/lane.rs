@@ -1,6 +1,8 @@
-//! A lane's loop: when it has a worker free, it reads its next event at status 0 after its cursor
-//! that has no 2 and no -1, sends its 1 and runs it on a thread of its own; it holds no event it
-//! is not running. With nothing to read it waits for the append's signal. Its cursor is in memory
+//! A lane's loop: when it has a worker free and holds no event, it reads its next events at
+//! status 0 after its cursor that have no 2 and no -1, as many as its batch, 1 by default, and
+//! holds them in memory, with no 1. Each time a worker is free it takes the next it holds, sends
+//! its 1 and runs it on a thread of its own; a stop drops what it holds, to be read again at the
+//! next start. With nothing to read it waits for the append's signal. Its cursor is in memory
 //! and begins at the nil id, so its first read passes its finished events and takes the first
 //! that is not; a read that finds nothing left to do moves the cursor to the last event it
 //! passed, so the next goes on from there; before it sends the 1 of an event a stop left with a 1
@@ -13,7 +15,7 @@
 //! run failed and its -1 was lost. Its lane sends that -1, with the reason the retry carries, and
 //! does not run it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,6 +52,8 @@ pub(crate) struct Lane {
     listed: Vec<u16>,
     /// How many of its events the lane runs at once.
     workers: usize,
+    /// How many of its events the lane picks up in one read; the scheduled lane does not use it.
+    batch: usize,
 }
 
 /// The lanes' loops, from the lanes the settings give: the default lane, the scheduled lane, then
@@ -67,6 +71,7 @@ pub(crate) fn lanes(settings: Vec<LaneSettings>) -> Vec<Lane> {
             listed: listed.clone(),
             tys: lane.tys,
             workers: lane.workers.max(1),
+            batch: lane.batch.max(1),
             name: lane.name,
         })
         .collect()
@@ -393,15 +398,19 @@ fn read_ranges<R>(
 struct Loop<T, D> {
     lane: Lane,
     ctx: Context<T, D>,
-    /// The id of the last event the lane read, or, after a read that found nothing left to do,
-    /// of the last of the lane's events that read passed; the nil id until then. Every event of
-    /// the lane at or before it is finished or running on this lane.
+    /// The id of the last event the lane took to run, not of one it read and still holds; for the
+    /// scheduled lane, of the last it read; or, after a read that found nothing left to do, of the
+    /// last of the lane's events that read passed. It is the nil id until then. Every event of
+    /// the lane at or before it is finished, running on this lane or held in `due`.
     cursor: String,
     /// The scheduled lane's events read and not yet run, each its `run_at` and id, in the order
     /// they come due; an event with no `run_at` is due at once.
     due: BTreeSet<Due>,
     /// The runs going.
     running: JoinSet<()>,
+    /// The events the lane's last read picked up and it has not yet taken, in id order. Each is
+    /// prepared, and its 1 sent, only when it is taken.
+    held: VecDeque<Read<Row>>,
 }
 
 /// Lane `lane`'s loop. It starts its events while it has a worker free and an event to run, then
@@ -420,6 +429,7 @@ where
         cursor: Uuid::nil().to_string(),
         due: BTreeSet::new(),
         running: JoinSet::new(),
+        held: VecDeque::new(),
     };
     let mut open = true;
     // After a read the store failed, the lane reads nothing until then.
@@ -508,29 +518,40 @@ where
     }
 
     /// The lane's next event, prepared, or `None` when it has none to run now: the scheduled
-    /// lane's earliest event due at `now`, else the next event after the cursor. The cursor moves
-    /// past the event unless the store failed a read; when the read finds nothing left to do, it
-    /// moves to the last of the lane's events the read passed.
+    /// lane's earliest event due at `now`, else the next event the lane holds, read with up to
+    /// its batch after the cursor when it holds none. The cursor moves past the event unless the
+    /// store failed a read, which drops what the lane holds; when the read finds nothing left to
+    /// do, it moves to the last of the lane's events the read passed.
     fn take(&mut self, now: DateTime<Utc>, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
         if self.lane.scheduled {
             return self.take_due(now, put_back);
         }
-        let found = read_lane(&lock(&self.ctx.conn), &self.lane, &self.cursor, 1, row_of);
-        let (id, row) = match found {
-            Ok((mut found, passed)) => {
-                let Some(read) = found.pop() else {
-                    if let Some(passed) = passed {
-                        self.cursor = passed;
+        if self.held.is_empty() {
+            let most = self.lane.batch;
+            let found = read_lane(
+                &lock(&self.ctx.conn),
+                &self.lane,
+                &self.cursor,
+                most,
+                row_of,
+            );
+            match found {
+                Ok((found, passed)) => {
+                    if found.is_empty() {
+                        if let Some(passed) = passed {
+                            self.cursor = passed;
+                        }
+                        return None;
                     }
-                    return None;
-                };
-                read
+                    self.held.extend(found);
+                }
+                Err(err) => {
+                    log::error!("lane {} could not read its events: {err}", self.lane.name);
+                    return Some(Prepared::Failed);
+                }
             }
-            Err(err) => {
-                log::error!("lane {} could not read its events: {err}", self.lane.name);
-                return Some(Prepared::Failed);
-            }
-        };
+        }
+        let (id, row) = self.held.pop_front()?;
         let prepared = if let Some(row) = row {
             log::debug!("lane {} read {}", self.lane.name, row.id);
             prepare(&self.ctx, row)
@@ -541,7 +562,9 @@ where
             );
             Prepared::Done
         };
-        if !matches!(prepared, Prepared::Failed | Prepared::Waiting) {
+        if matches!(prepared, Prepared::Failed | Prepared::Waiting) {
+            self.held.clear();
+        } else {
             self.cursor = id;
         }
         Some(prepared)
@@ -642,6 +665,7 @@ mod tests {
             listed: tys.clone(),
             tys,
             workers: 1,
+            batch: 1,
         }
     }
 
@@ -1107,5 +1131,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(costs[0], costs[1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_of_0_is_taken_as_1_as_workers_of_0_are() {
+        // Given a lane whose settings give it a batch of 0 and 0 workers, and one with a batch of 8
+        let settings = [("none", 0), ("eight", 8)].map(|(name, batch)| LaneSettings {
+            name: name.to_owned(),
+            workers: 0,
+            batch,
+            ..LaneSettings::default()
+        });
+
+        // When the lanes' loops are made from them
+        let made = lanes(settings.into());
+
+        // Then the first picks up 1 event in a read and runs 1 at once, the second picks up 8
+        let each: Vec<(usize, usize)> = made.iter().map(|l| (l.batch, l.workers)).collect();
+        assert_eq!(each, [(1, 1), (8, 1)]);
     }
 }

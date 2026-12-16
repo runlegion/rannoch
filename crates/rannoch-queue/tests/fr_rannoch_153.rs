@@ -1,17 +1,22 @@
 //! FR-RANNOCH-153's scenarios, from `tests/features/fr_rannoch_153.feature`, one test each but
 //! "The record's size does not slow a lane", whose test is in `src/lane.rs`, beside the lane's
 //! read it counts; one that a lane's read is one snapshot of the store, for "A lane with one
-//! worker runs its events in id order"; and one that a lane's read after finding nothing left to
+//! worker runs its events in id order"; one that a lane's read after finding nothing left to
 //! do goes on from the last event it passed, for "a lane's start": "Every read after it goes on
-//! from the cursor and does not grow." The lanes are this binary's settings file, loaded once
-//! for the process: lanes `a` and `b` of one worker each, lane `long` of four, and lane `cd`, of
-//! two `ty`s and one worker, beside the default lane, whose `ty` here is 40. Each test runs the real store, rannoch, `Events` and the queue over a
+//! from the cursor and does not grow"; and four at a batch of 64, for what `toys/lane-batch`
+//! proved a batch keeps: id order across a lane's `ty`s, an event that lands while a batch is
+//! held running in its turn, and a stop mid-batch of either kind. The lanes are this binary's
+//! settings file, loaded once for the process: lanes `a` and `b` of one worker each, lane `long`
+//! of four, lane `cd`, of two `ty`s and one worker, lane `eight`, of one worker and a batch of
+//! 8, and lane `wide`, of two `ty`s, one worker and a batch of 64, beside the default lane, whose
+//! `ty` here is 40. Each test runs the real store, rannoch, `Events` and the queue over a
 //! file of its own, and reads the record from `_events`. Every test runs with the clock frozen;
 //! while a step waits at its gate, tokio does not move the clock on its own, so a test holding
 //! one moves it by hand.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -24,6 +29,7 @@ use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, StatementStatus};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -36,9 +42,13 @@ const LONG: u16 = 45;
 /// The `ty`s of lane `cd`'s events, which its read takes as two ranges, 46's first.
 const C: u16 = 46;
 const D: u16 = 47;
+/// The `ty` of lane `eight`'s events, and the two of lane `wide`'s, 49's range read first.
+const EIGHT: u16 = 48;
+const E: u16 = 49;
+const F: u16 = 50;
 
 /// The lanes beside the default and the scheduled lane.
-const LANES: &str = "[lane.a]\ntys = [41]\n\n[lane.b]\ntys = [42]\n\n[lane.long]\ntys = [45]\nworkers = 4\n\n[lane.cd]\ntys = [46, 47]\n";
+const LANES: &str = "[lane.a]\ntys = [41]\n\n[lane.b]\ntys = [42]\n\n[lane.long]\ntys = [45]\nworkers = 4\n\n[lane.cd]\ntys = [46, 47]\n\n[lane.eight]\ntys = [48]\nbatch = 8\n\n[lane.wide]\ntys = [49, 50]\nbatch = 64\n";
 
 /// The app's `ty`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,10 +73,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// names.
 type Gate = Option<(u16, Option<u64>)>;
 
+/// A run: its `ty`, its `n`, when it started, and the steps' `reads` as it started.
+type Ran = (u16, u64, DateTime<Utc>, usize);
+
 /// What the steps did, and their gate.
 struct Steps {
-    /// Each run's `ty`, `n` and when it started, in the order they started.
-    ran: Mutex<Vec<(u16, u64, DateTime<Utc>)>>,
+    /// Each run, in the order they started.
+    ran: Mutex<Vec<Ran>>,
+    /// How many reads of one lane the queue has made, when the app counts them.
+    reads: AtomicUsize,
     /// How many runs are going, and the most that went at once.
     going: Mutex<(usize, usize)>,
     gate: Mutex<Gate>,
@@ -81,6 +96,7 @@ impl Steps {
         let (arrived, hears) = mpsc::unbounded_channel();
         let steps = Self {
             ran: Mutex::default(),
+            reads: AtomicUsize::new(0),
             going: Mutex::default(),
             gate: Mutex::new(gate),
             opened: Condvar::new(),
@@ -91,7 +107,8 @@ impl Steps {
 
     /// The run of `ty`'s event `n`: noted, and held while the gate is shut on it.
     fn run(&self, ty: u16, n: u64) {
-        lock(&self.ran).push((ty, n, clock::now()));
+        let reads = self.reads.load(Ordering::SeqCst);
+        lock(&self.ran).push((ty, n, clock::now(), reads));
         {
             let mut going = lock(&self.going);
             going.0 += 1;
@@ -121,6 +138,19 @@ impl Steps {
     fn ns(&self, ty: u16) -> Vec<u64> {
         let ran = lock(&self.ran);
         ran.iter().filter(|r| r.0 == ty).map(|r| r.1).collect()
+    }
+
+    /// For each run of the `tys`, in the order they started, which of the lane's reads picked it
+    /// up, counted from the read that picked up the first: 0 for that read, 1 for the next.
+    fn reads_at_start(&self, tys: &[u16]) -> Vec<usize> {
+        let ran = lock(&self.ran);
+        let reads: Vec<usize> = ran
+            .iter()
+            .filter(|r| tys.contains(&r.0))
+            .map(|r| r.3)
+            .collect();
+        let first = reads.first().copied().unwrap_or_default();
+        reads.into_iter().map(|r| r - first).collect()
     }
 }
 
@@ -221,6 +251,41 @@ impl App {
         hook: impl FnOnce(&mut Connection) -> Result<()>,
     ) -> Result<Self> {
         let (signal, wake) = mpsc::unbounded_channel();
+        Self::open(path, steps, signal, wake, hook)
+    }
+
+    /// As `start`, with each read of `ty`'s range on the queue's connection counted in the
+    /// steps' `reads`, so each run notes which of its lane's reads picked it up.
+    fn counting(path: &Path, steps: &Arc<Steps>, ty: u16) -> Result<Self> {
+        let (signal, wake) = mpsc::unbounded_channel();
+        Self::open(path, steps, signal, wake, count_reads(steps, ty))
+    }
+
+    /// As `counting`, with the append's signals passed on to the queue by a relay the test can
+    /// end, so it can close the queue's signal while rannoch is open.
+    fn relayed(path: &Path, steps: &Arc<Steps>, ty: u16) -> Result<(Self, JoinHandle<()>)> {
+        let (signal, wake) = mpsc::unbounded_channel();
+        let (to_relay, mut relayed) = mpsc::unbounded_channel::<()>();
+        let relay = tokio::spawn(async move {
+            while relayed.recv().await.is_some() {
+                if signal.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+        let app = Self::open(path, steps, to_relay, wake, count_reads(steps, ty))?;
+        Ok((app, relay))
+    }
+
+    /// Rannoch with `Events` signalling on `signal`, and the queue woken by `wake`, with `hook`
+    /// given the queue's connection before the queue starts.
+    fn open(
+        path: &Path,
+        steps: &Arc<Steps>,
+        signal: mpsc::UnboundedSender<()>,
+        wake: mpsc::UnboundedReceiver<()>,
+        hook: impl FnOnce(&mut Connection) -> Result<()>,
+    ) -> Result<Self> {
         let rannoch = rannoch(path, signal)?;
         let flows = Arc::new(Probe(Arc::clone(steps)));
         let settings = Settings::new(Duration::from_millis(100));
@@ -239,6 +304,45 @@ impl App {
             queue.join()
         })
         .await??;
+        Ok(())
+    }
+
+    /// Stops the app the clean way, while a run waits at the steps' gate: `relay` ends, which
+    /// closes the queue's signal while rannoch is open; the queue is joined, which waits for that
+    /// run, so the gate opens; then rannoch shuts down, which writes the run's 2.
+    async fn stop_cleanly(self, relay: JoinHandle<()>, steps: &Steps) -> Result<()> {
+        let Self { rannoch, queue } = self;
+        relay.abort();
+        let _ = relay.await;
+        let joining = tokio::task::spawn_blocking(move || queue.join());
+        for _ in 0..20 {
+            tokio::time::advance(Duration::from_millis(50)).await;
+        }
+        if joining.is_finished() {
+            return Err("the queue's join did not wait for the run at the gate".into());
+        }
+        steps.open();
+        joining.await??;
+        tokio::task::spawn_blocking(move || rannoch.shutdown()).await?;
+        Ok(())
+    }
+}
+
+/// A hook for the queue's connection that counts each read of `ty`'s range in the steps'
+/// `reads`: one for each read of the lane that lists `ty`.
+fn count_reads(steps: &Arc<Steps>, ty: u16) -> impl FnOnce(&mut Connection) -> Result<()> {
+    let counted = Arc::clone(steps);
+    move |conn| {
+        let range = format!("e.ty = {ty} AND e.id > ?1");
+        let hook = move |event: TraceEvent<'_>| {
+            if let TraceEvent::Stmt(_, sql) = event
+                && sql.starts_with("SELECT e.id, e.source")
+                && sql.contains(&range)
+            {
+                counted.reads.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        conn.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(hook))?;
         Ok(())
     }
 }
@@ -272,12 +376,25 @@ fn send(rannoch: &Rannoch<Ty, Value>, ty: u16, ns: impl IntoIterator<Item = u64>
 /// Each status about an event of `ty` in the record at `path`, in id order: the status and that
 /// event's `n`.
 fn about(path: &Path, ty: u16) -> Result<Vec<(i64, u64)>> {
-    let sql = "SELECT s.status, json_extract(e.data, '$.n') FROM _events s
+    about_all(path, &[ty])
+}
+
+/// Each status about an event of any of the `tys` in the record at `path`, in id order: the
+/// status and that event's `n`.
+fn about_all(path: &Path, tys: &[u16]) -> Result<Vec<(i64, u64)>> {
+    let list = tys
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT s.status, json_extract(e.data, '$.n') FROM _events s
         JOIN _events e ON e.id = s.source
-        WHERE e.ty = ?1 AND e.status = 0 AND s.status <> 0 ORDER BY s.id";
+        WHERE e.ty IN ({list}) AND e.status = 0 AND s.status <> 0 ORDER BY s.id"
+    );
     let conn = ready(path)?;
-    let mut select = conn.prepare(sql)?;
-    let rows = select.query_map([ty], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
+    let mut select = conn.prepare(&sql)?;
+    let rows = select.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
     let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let n = |n: i64| u64::try_from(n).unwrap_or_default();
     Ok(rows
@@ -289,6 +406,18 @@ fn about(path: &Path, ty: u16) -> Result<Vec<(i64, u64)>> {
 /// How many events of `ty` have their 2 in the record at `path`.
 fn done(path: &Path, ty: u16) -> Result<usize> {
     Ok(about(path, ty)?.iter().filter(|s| s.0 == 2).count())
+}
+
+/// How many events of the `tys` have landed in the record at `path`, finished or not.
+fn landed(path: &Path, tys: &[u16]) -> Result<usize> {
+    let list = tys
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT count(*) FROM _events WHERE status = 0 AND ty IN ({list})");
+    let count: i64 = ready(path)?.query_row(&sql, [], |r| r.get(0))?;
+    Ok(usize::try_from(count)?)
 }
 
 /// The 1 and then the 2 of each of `ns`, one event after another.
@@ -562,7 +691,10 @@ async fn two_empty_reads(name: &str, finished: i64) -> Result<(Vec<i32>, Vec<i32
             FROM c CROSS JOIN k";
         conn.execute(rows, [finished])?;
         // Each statement's steps count from when it was prepared, so a run's own steps are the
-        // count less the runs before it.
+        // count less the runs before it. Every lane of this binary reads at each wake, and their
+        // statements are more than the 16 a connection caches by default, so the cache is made
+        // room enough that no range is prepared again between its reads.
+        conn.set_prepared_statement_cache_capacity(64);
         let note = |runs: &Mutex<Vec<i32>>, steps: i32| {
             let mut runs = lock(runs);
             let before: i32 = runs.iter().sum();
@@ -611,5 +743,181 @@ async fn a_lane_that_found_nothing_left_to_do_goes_on_from_the_last_event_it_pas
 
     // Then each lane's next read takes the same store steps on both
     assert_eq!(next[0], next[1]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_picks_up_a_batch() -> Result<()> {
+    // Given a lane with one worker and a batch of eight, and twenty events sent to it
+    let path = store("picks_up_a_batch")?;
+    let (steps, _) = Steps::new(None);
+    let app = App::counting(&path, &steps, EIGHT)?;
+    send(&app.rannoch, EIGHT, 1..=20)?;
+
+    // When the queue runs
+    until(&path, false, |p| Ok(done(p, EIGHT)? == 20)).await?;
+    app.stop().await?;
+
+    // Then the lane reads its events eight at a time: the first eight from one read, the next
+    // eight from the next, the last four from the one after
+    let in_eights: Vec<usize> = (0..20).map(|i| i / 8).collect();
+    assert_eq!(steps.reads_at_start(&[EIGHT]), in_eights);
+    // And the events run in id order
+    assert_eq!(steps.ns(EIGHT), (1..=20).collect::<Vec<_>>());
+    // And each event's 1 is sent after the result of the event before it
+    assert_eq!(about(&path, EIGHT)?, each_one_then_two(1..=20));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_stopped_with_events_picked_up() -> Result<()> {
+    // Given a lane with a batch of eight that is stopped after it has run three of them: eight
+    // sent, picked up in one read, and the app closing the queue's signal while the third runs,
+    // joining the queue, then shutting rannoch down
+    let path = store("stopped_with_events_picked_up")?;
+    let (first, mut arrived) = Steps::new(Some((EIGHT, Some(3))));
+    let (app, relay) = App::relayed(&path, &first, EIGHT)?;
+    send(&app.rannoch, EIGHT, 1..=8)?;
+    arrived.recv().await.ok_or("the third step never started")?;
+    app.stop_cleanly(relay, &first).await?;
+    assert_eq!(first.reads_at_start(&[EIGHT]), [0, 0, 0]);
+    assert_eq!(about(&path, EIGHT)?, each_one_then_two(1..=3));
+
+    // When the queue starts again
+    restart_takes_time().await;
+    let (again, _) = Steps::new(None);
+    let app = App::start(&path, &again)?;
+    until(&path, false, |p| Ok(done(p, EIGHT)? == 8)).await?;
+    app.stop().await?;
+
+    // Then the other five run once each, in id order
+    assert_eq!(again.ns(EIGHT), (4..=8).collect::<Vec<_>>());
+    // And none of the three runs again
+    assert_eq!(about(&path, EIGHT)?, each_one_then_two(1..=8));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_a_batch_of_64_a_lane_of_two_tys_runs_its_events_in_id_order_across_them() -> Result<()>
+{
+    // Given lane `wide`, of one worker and a batch of 64, and a hundred events sent to it, of
+    // `ty` 49 and 50 in turn, the first held at the gate
+    let path = store("wide_two_tys")?;
+    let ty = |n: u64| if n % 2 == 1 { E } else { F };
+    let (steps, mut arrived) = Steps::new(Some((E, Some(1))));
+    let app = App::counting(&path, &steps, E)?;
+    for n in 1..=100 {
+        send(&app.rannoch, ty(n), [n])?;
+    }
+    arrived.recv().await.ok_or("the first step never started")?;
+
+    // When fifty more land, of each `ty` in turn, while the lane holds the rest of its first read
+    for n in 101..=150 {
+        send(&app.rannoch, ty(n), [n])?;
+    }
+    until(&path, true, |p| Ok(landed(p, &[E, F])? == 150)).await?;
+    steps.open();
+    let twos = |p: &Path| Ok(about_all(p, &[E, F])?.iter().filter(|s| s.0 == 2).count() == 150);
+    until(&path, false, twos).await?;
+    app.stop().await?;
+
+    // Then every event runs in id order across both `ty`s, each to its result before the next
+    // starts
+    let ran: Vec<(u16, u64)> = lock(&steps.ran).iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(ran, (1..=150).map(|n| (ty(n), n)).collect::<Vec<_>>());
+    assert_eq!(about_all(&path, &[E, F])?, each_one_then_two(1..=150));
+    // And the lane picked them up 64 at a time, merged across both ranges
+    let in_64s: Vec<usize> = (0..150).map(|i| i / 64).collect();
+    assert_eq!(steps.reads_at_start(&[E, F]), in_64s);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_a_batch_of_64_an_event_that_lands_while_a_batch_is_held_runs_in_its_turn() -> Result<()>
+{
+    // Given ten events sent to lane `wide`, picked up in one read, the first held at the gate
+    let path = store("wide_lands")?;
+    let (steps, mut arrived) = Steps::new(Some((E, Some(1))));
+    let app = App::counting(&path, &steps, E)?;
+    send(&app.rannoch, E, 1..=10)?;
+    arrived.recv().await.ok_or("the first step never started")?;
+
+    // When an eleventh lands while the lane holds the other nine
+    send(&app.rannoch, E, [11])?;
+    until(&path, true, |p| Ok(landed(p, &[E])? == 11)).await?;
+    steps.open();
+    until(&path, false, |p| Ok(done(p, E)? == 11)).await?;
+    app.stop().await?;
+
+    // Then it runs in its turn, after the ten, each to its result before the next starts
+    assert_eq!(steps.ns(E), (1..=11).collect::<Vec<_>>());
+    assert_eq!(about(&path, E)?, each_one_then_two(1..=11));
+    // The ten from one read, the eleventh from the next
+    let mut reads = vec![0; 10];
+    reads.push(1);
+    assert_eq!(steps.reads_at_start(&[E]), reads);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_a_batch_of_64_a_stop_under_a_run_mid_batch_runs_each_event_not_run_once_and_no_finished_one_again()
+-> Result<()> {
+    // Given a hundred events sent to lane `wide`, and rannoch shut down under the 30th's run,
+    // which leaves the record a crash leaves: the 30th with a 1 and no result, 31 to 64 held
+    // with no 1, 65 to 100 not yet read
+    let path = store("wide_stop_under_a_run")?;
+    let (first, mut arrived) = Steps::new(Some((E, Some(30))));
+    let app = App::counting(&path, &first, E)?;
+    send(&app.rannoch, E, 1..=100)?;
+    arrived.recv().await.ok_or("the 30th step never started")?;
+    let App { rannoch, queue } = app;
+    tokio::task::spawn_blocking(move || rannoch.shutdown()).await?;
+    first.open();
+    tokio::task::spawn_blocking(move || queue.join()).await??;
+    assert_eq!(first.reads_at_start(&[E]), [0; 30]);
+    let mut record = each_one_then_two(1..=29);
+    record.push((1, 30));
+    assert_eq!(about(&path, E)?, record);
+
+    // When the queue starts again
+    restart_takes_time().await;
+    let (again, _) = Steps::new(None);
+    let app = App::start(&path, &again)?;
+    until(&path, false, |p| Ok(done(p, E)? == 100)).await?;
+    app.stop().await?;
+
+    // Then the 30th runs once more, each of 31 to 100 runs once, in id order, and none of 1 to
+    // 29 runs again
+    assert_eq!(again.ns(E), (30..=100).collect::<Vec<_>>());
+    record.extend(each_one_then_two(30..=100));
+    assert_eq!(about(&path, E)?, record);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_a_batch_of_64_a_clean_stop_mid_batch_runs_each_event_not_run_once_and_no_finished_one_again()
+-> Result<()> {
+    // Given a hundred events sent to lane `wide`, and the app closing the queue's signal while
+    // the 30th runs, joining the queue, then shutting rannoch down: the 30th finishes, and 31 to
+    // 64, held, are dropped with no 1
+    let path = store("wide_clean_stop")?;
+    let (first, mut arrived) = Steps::new(Some((E, Some(30))));
+    let (app, relay) = App::relayed(&path, &first, E)?;
+    send(&app.rannoch, E, 1..=100)?;
+    arrived.recv().await.ok_or("the 30th step never started")?;
+    app.stop_cleanly(relay, &first).await?;
+    assert_eq!(first.reads_at_start(&[E]), [0; 30]);
+    assert_eq!(about(&path, E)?, each_one_then_two(1..=30));
+
+    // When the queue starts again
+    restart_takes_time().await;
+    let (again, _) = Steps::new(None);
+    let app = App::start(&path, &again)?;
+    until(&path, false, |p| Ok(done(p, E)? == 100)).await?;
+    app.stop().await?;
+
+    // Then each of 31 to 100 runs once, in id order, and none of 1 to 30 runs again
+    assert_eq!(again.ns(E), (31..=100).collect::<Vec<_>>());
+    assert_eq!(about(&path, E)?, each_one_then_two(1..=100));
     Ok(())
 }

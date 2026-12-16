@@ -1,9 +1,10 @@
 #![warn(missing_docs)]
 //! The queue: one loop for each lane. A lane has a cursor, the id of the last event it read, or,
 //! after a read that found nothing left to do, of the last event that read passed. When it has a
-//! worker free, it reads its next event at status 0 after the cursor, sends that
-//! event's 1 and runs it through its processor; it holds no event it is not running. With nothing
-//! to read it sleeps until the append signals. Processors send their own results; the queue sends
+//! worker free and holds no event, it reads its next events at status 0 after the cursor, as many
+//! as its `batch`, 1 by default, and runs them in order, sending each event's 1 as its run
+//! through its processor starts. Events picked up and not yet run are in memory only, with no 1.
+//! With nothing to read it sleeps until the append signals. Processors send their own results; the queue sends
 //! only the 1s, a retry when a run fails while its chain has attempts left, and a -1 for each
 //! failure it meets about an event, whose data names the reason, such as "no processor" for an
 //! event whose `ty` has no flow.
@@ -36,8 +37,9 @@
 //! queue's one connection to the store, and each holds it only for a read, or to write the one -1
 //! below that `Sender::send` cannot take; a run, and a call of [`Flows::ended`], holds it only
 //! for a read of its [`Chain`]. A lane runs `workers` of its events at once, 1 by default: with
-//! one, each event runs to its result before the next is read, in id order; with more, runs
-//! start in id order and may finish in any.
+//! one, each event runs to its result before the next starts, in id order; with more, runs
+//! start in id order and may finish in any. A larger `batch` holds the connection longer for its
+//! read, and holds in memory each event it has picked up and not run.
 //!
 //! The scheduled lane is the same loop for events with a `run_at`: it reads them in id order
 //! after its cursor, whatever their `ty`, and each `ty` its settings list as any lane does, and
@@ -95,12 +97,14 @@
 //! rannoch-settings. Each of its keys is optional: `attempts` and `first_wait_ms` replace the
 //! [`Settings`] passed in. A key absent, or no section, leaves the value
 //! passed in; a section that does not read as these keys is taken as none. Each lane's
-//! `workers` comes from its `[lane.<name>]` section, through rannoch-core.
+//! `workers` and `batch` come from its `[lane.<name>]` section, through rannoch-core; the
+//! scheduled lane takes no batch.
 //!
 //! # Stopping
 //!
 //! The queue stops when every sender on its signal channel has dropped: each lane finishes the
-//! events it is running, reads nothing more and returns. The sender in the append
+//! events it is running, starts none it has picked up and not run, reads nothing more and
+//! returns. The sender in the append
 //! drops when rannoch shuts down, so a signal sender the app keeps, or an `Arc` of the append it
 //! holds, keeps the queue running and [`Queue::join`] waiting. After
 //! [`rannoch_core::Rannoch::shutdown`], every send fails with `Closed`, the queue's and the
