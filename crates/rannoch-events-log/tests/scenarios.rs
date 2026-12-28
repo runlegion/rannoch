@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::DateTime;
+use jiff::Timestamp;
 use rannoch_core::{Append, Event, Status, Storage, clock};
 use rannoch_events::Events;
 use rannoch_events_log::Log;
@@ -35,7 +35,7 @@ async fn each_event_of_a_committed_batch_is_one_json_line_in_the_log() {
     );
 
     // When it commits a batch of three events
-    let at = DateTime::from_timestamp_millis(1_790_000_000_000);
+    let at = Timestamp::from_millisecond(1_790_000_000_000).ok();
     let event = |source, data, run_at, status| Event {
         id: clock::new_id(),
         source,

@@ -7,7 +7,7 @@ Feature: rannoch-store uses rannoch-core's clock and tokio
   Scenario: rannoch-store calls no real-time function (clock_c1)
     Given rannoch-store's code and tests
     When they are read
-    Then none calls std::thread::sleep, std::thread::spawn, recv_timeout, std::time::Instant::now, std::time::SystemTime::now, chrono::Utc::now or uuid::Uuid::now_v7
+    Then none calls std::thread::sleep, std::thread::spawn, recv_timeout, std::time::Instant::now, std::time::SystemTime::now, jiff::Timestamp::now, jiff::ZonedDateTime::now or uuid::Uuid::now_v7
 
   @module-rannoch-store @criterion-165-c2
   Scenario: rannoch-core's test that waits on the store's checkpointer runs frozen (an_app_opens_rannoch_over_its_database, in rannoch-core)

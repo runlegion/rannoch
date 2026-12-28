@@ -20,7 +20,6 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 
-use chrono::SecondsFormat;
 use rannoch_core::{Append, Error, Event};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -101,7 +100,7 @@ impl<A> Log<A> {
             let (ty, status): (u16, i8) = (event.ty.into(), event.status as i8);
             let data = serde_json::to_value(&event.data)?;
             let run_at = event.run_at;
-            let run_at = run_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
+            let run_at = run_at.map(|t| format!("{t:.3}"));
             let line = json!({ "id": id, "source": source, "ty": ty, "data": data,
                 "run_at": run_at, "status": status });
             lines.push_str(&line.to_string());

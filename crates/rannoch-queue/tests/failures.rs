@@ -225,12 +225,26 @@ async fn a_due_event_whose_ty_is_not_the_apps_gets_a_minus_1() -> Result<()> {
 /// 426-428 and 447-457: a failed run whose retry's wait overflows.
 #[tokio::test(start_paused = true)]
 async fn a_failed_run_whose_retry_wait_overflows_gets_a_minus_1_and_no_retry() -> Result<()> {
-    let path = store("retry_wait_overflows").await?;
+    no_retry("retry_wait_overflows", Duration::MAX).await
+}
+
+/// The same, for a wait a `SignedDuration` holds that ends past `Timestamp::MAX`.
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_whose_retry_would_pass_the_end_of_time_gets_a_minus_1_and_no_retry()
+-> Result<()> {
+    let ten_thousand_years = Duration::from_hours(24 * 366 * 10_000);
+    no_retry("retry_past_the_end", ten_thousand_years).await
+}
+
+/// Runs an order that fails with `first_wait` too long to add: it gets no retry, and a -1 that
+/// says why.
+async fn no_retry(name: &str, first_wait: Duration) -> Result<()> {
+    let path = store(name).await?;
     let event = id();
     seed(&path, &[(&event, None, 87, r#"{"order":"o1"}"#, None, 0)])?;
     let settings = Settings {
         attempts: 2,
-        ..Settings::new(Duration::MAX)
+        ..Settings::new(first_wait)
     };
 
     let app = App::start(&path, settings)?;

@@ -28,7 +28,8 @@ async fn criterion_1_no_real_time_calls() -> io::Result<()> {
         concat!("recv_", "timeout"),
         concat!("Instant::", "now"),
         concat!("SystemTime::", "now"),
-        concat!("Utc::", "now"),
+        concat!("Timestamp::", "now"),
+        concat!("ZonedDateTime::", "now"),
         concat!("now_", "v7"),
     ];
     for (path, text) in sources()? {

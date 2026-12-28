@@ -7,10 +7,10 @@
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use tokio::time::Instant;
+use uuid::Uuid;
 use uuid::timestamp::context::ContextV7;
-use uuid::{Timestamp, Uuid};
 
 /// The wall time and tokio's time when the clock started: the first time any of its functions
 /// is called in this process.
@@ -18,24 +18,26 @@ use uuid::{Timestamp, Uuid};
     clippy::disallowed_methods,
     reason = "the clock alone reads the real wall time, once, when it starts"
 )]
-fn start() -> &'static (DateTime<Utc>, Instant) {
-    static START: OnceLock<(DateTime<Utc>, Instant)> = OnceLock::new();
-    START.get_or_init(|| (Utc::now(), Instant::now()))
+fn start() -> &'static (Timestamp, Instant) {
+    static START: OnceLock<(Timestamp, Instant)> = OnceLock::new();
+    START.get_or_init(|| (Timestamp::now(), Instant::now()))
 }
 
 /// The wall time: the wall time when the clock started, plus tokio time elapsed since.
 #[must_use]
-pub fn now() -> DateTime<Utc> {
+pub fn now() -> Timestamp {
     let (wall, at) = *start();
     let tokio = elapsed();
     // Each paused runtime has a clock of its own, which can stand before the one the clock
     // started on, so the time since the start is signed.
     let since = match tokio.checked_duration_since(at) {
-        Some(ahead) => TimeDelta::from_std(ahead),
-        None => TimeDelta::from_std(at.duration_since(tokio)).map(|behind| -behind),
+        Some(ahead) => SignedDuration::try_from(ahead),
+        None => SignedDuration::try_from(at.duration_since(tokio)).map(|behind| -behind),
     };
-    // Only a span past chrono's range, hundreds of millions of years, fails to convert.
-    wall + since.unwrap_or_default()
+    // Only a time past jiff's range, which ends at 9999-12-30, fails to add.
+    since
+        .and_then(|since| wall.checked_add(since))
+        .unwrap_or(wall)
 }
 
 /// Tokio's time now: frozen while tokio's clock is paused.
@@ -52,10 +54,24 @@ pub fn new_id() -> Uuid {
     static CONTEXT: Mutex<ContextV7> = Mutex::new(ContextV7::new());
     let now = now();
     let context = CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
-    let seconds = u64::try_from(now.timestamp()).unwrap_or(0);
-    Uuid::new_v7(Timestamp::from_unix(
+    let seconds = u64::try_from(now.as_second()).unwrap_or(0);
+    Uuid::new_v7(uuid::Timestamp::from_unix(
         &*context,
         seconds,
-        now.timestamp_subsec_nanos(),
+        now.subsec_nanosecond().unsigned_abs(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_time_past_the_end_of_time_falls_back_to_the_clocks_start() {
+        let (start, _) = *super::start();
+
+        tokio::time::advance(Duration::from_hours(24 * 366 * 10_000)).await;
+
+        assert_eq!(super::now(), start);
+    }
 }

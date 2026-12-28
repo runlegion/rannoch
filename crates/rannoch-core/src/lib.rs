@@ -129,7 +129,7 @@ pub use broker::{Append, Ask, Config, LaneSettings, Rannoch, Sender, Storage, la
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 /// Rannoch's one I/O struct, starting from the `CloudEvents` shape.
@@ -145,7 +145,7 @@ pub struct Event<T, D> {
     pub data: D,
     /// When the event comes due: the queue takes it once this time has passed. `None` is due
     /// as soon as it is written.
-    pub run_at: Option<DateTime<Utc>>,
+    pub run_at: Option<Timestamp>,
     /// Set by rannoch to 0 at accept for an event without a source; an event with a source keeps
     /// the status it is sent with.
     pub status: Status,

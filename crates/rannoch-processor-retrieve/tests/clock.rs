@@ -35,7 +35,8 @@ async fn rannoch_processor_retrieve_calls_no_real_time_function() {
         ["recv_", "timeout"],
         ["Instant::", "now"],
         ["SystemTime::", "now"],
-        ["Utc::", "now"],
+        ["Timestamp::", "now"],
+        ["ZonedDateTime::", "now"],
         ["now_", "v7"],
     ]
     .map(|parts| parts.concat());
