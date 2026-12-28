@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "forgr",
  "jiff",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-events"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "jiff",
  "rannoch-core",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-events-log"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "jiff",
  "log",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-events-trim"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "log",
  "rannoch-core",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-flow"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "log",
  "rannoch-core",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-graph"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "rannoch-core",
  "rannoch-events",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-processor"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "log",
  "rannoch-graph",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-processor-agent"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "rannoch-core",
  "rannoch-events",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-processor-onnx"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "ort",
  "prost",
@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-processor-retrieve"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "rannoch-core",
  "rannoch-events",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-queue"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "jiff",
  "log",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-settings"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "config",
  "rannoch-core",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "rannoch-store"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "log",
  "migratr",
