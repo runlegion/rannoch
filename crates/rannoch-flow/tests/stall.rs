@@ -60,12 +60,12 @@ async fn stall(name: &str, first_wait: Duration) -> Result<()> {
         let failed = put(&world.db, None, LONG, &json!("failed"), 0)?;
         put(&world.db, Some(failed), LONG, &json!("taken"), 1)?;
         let retry = put(&world.db, Some(failed), LONG, &json!("it failed"), 0)?;
-        due_at(&world, retry, now.to_rfc3339())?;
+        due_at(&world, retry, now.to_string())?;
     }
     // An unrelated event, read's, due 2 s after the start.
     let due = now + Duration::from_secs(3);
     let unrelated = put(&world.db, None, READ, &json!({ "text": "hello" }), 0)?;
-    due_at(&world, unrelated, due.to_rfc3339())?;
+    due_at(&world, unrelated, due.to_string())?;
     a_second_later().await;
 
     let (open, gate) = mpsc::channel::<()>();

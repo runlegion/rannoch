@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rannoch_core::clock;
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Event, Rannoch, Sender, Status};
@@ -187,7 +187,7 @@ impl App {
     }
 
     /// Sends an event of `ty` with `data` and, when given, `run_at`.
-    fn send(&self, ty: u16, data: &str, run_at: Option<DateTime<Utc>>) -> Result<()> {
+    fn send(&self, ty: u16, data: &str, run_at: Option<Timestamp>) -> Result<()> {
         self.rannoch.sender().send(Event {
             id: Uuid::nil(),
             source: None,
@@ -254,7 +254,7 @@ impl Drop for Opens {
 }
 
 /// What the flows ran, in order: each event's data, id and the time it ran.
-type Ran = Arc<Mutex<Vec<(String, Uuid, DateTime<Utc>)>>>;
+type Ran = Arc<Mutex<Vec<(String, Uuid, Timestamp)>>>;
 
 /// Notes that `event` ran, now.
 fn note(ran: &Ran, event: &Row) {
@@ -262,12 +262,12 @@ fn note(ran: &Ran, event: &Row) {
     runs.push((event.data.clone(), event.id, clock::now()));
 }
 
-fn ran(ran: &Ran) -> Vec<(String, Uuid, DateTime<Utc>)> {
+fn ran(ran: &Ran) -> Vec<(String, Uuid, Timestamp)> {
     ran.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 /// The run of the event whose data is `data`.
-fn run_of(ran: &Ran, data: &str) -> Option<(usize, Uuid, DateTime<Utc>)> {
+fn run_of(ran: &Ran, data: &str) -> Option<(usize, Uuid, Timestamp)> {
     let data = format!("\"{data}\"");
     let runs = self::ran(ran);
     let at = runs.iter().position(|r| r.0 == data)?;
@@ -362,7 +362,7 @@ async fn each_event_goes_to_its_lane_and_run_at_events_to_the_scheduled_lane() -
     let app = App::start(NAME, flows, |_| Ok(())).await?;
 
     // And a ty 12 event with a run_at an hour away
-    let run_at = clock::now() + TimeDelta::hours(1);
+    let run_at = clock::now() + SignedDuration::from_hours(1);
 
     // When events of ty 12 and 30 and the scheduled event are sent
     app.send(12, "item", None)?;
@@ -505,8 +505,8 @@ async fn the_cursor_reads_each_event_as_it_is_added_and_is_the_last_id_read() ->
         assert_eq!(cursors().last(), Some(&id.to_string()));
         assert_eq!(id.get_version_num(), 7);
         let (secs, nanos) = id.get_timestamp().ok_or("no time")?.to_unix();
-        let at = DateTime::from_timestamp(i64::try_from(secs)?, nanos).ok_or("not a time")?;
-        assert_eq!(at.timestamp_millis(), sent.timestamp_millis());
+        let at = Timestamp::new(i64::try_from(secs)?, i32::try_from(nanos)?)?;
+        assert_eq!(at.as_millisecond(), sent.as_millisecond());
         ids.push(id);
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -524,7 +524,7 @@ fn store_of(name: &str) -> PathBuf {
 }
 
 /// A row of `_events`: id, source, ty, data, `run_at` and status.
-type Stored = (Uuid, Option<Uuid>, u16, String, Option<DateTime<Utc>>, i64);
+type Stored = (Uuid, Option<Uuid>, u16, String, Option<Timestamp>, i64);
 
 /// Every row of `_events` in the store at `path`, in id order.
 fn rows(path: &Path) -> Result<Vec<Stored>> {
@@ -765,7 +765,7 @@ async fn each_retry_comes_due_later_than_the_one_before_it() -> Result<()> {
     let retries = retries()?;
     let ids: Vec<Uuid> = retries.iter().map(|r| r.0).collect();
     assert!(ids.is_sorted(), "{ids:?}");
-    let due: Vec<DateTime<Utc>> = retries.iter().filter_map(|r| r.4).collect();
+    let due: Vec<Timestamp> = retries.iter().filter_map(|r| r.4).collect();
     assert_eq!(due.len(), retries.len(), "a retry with no run_at");
     assert!(due.windows(2).all(|w| w[0] < w[1]), "{due:?}");
     app.stop().await
@@ -958,8 +958,8 @@ async fn the_scheduled_lane_starts_the_first_held_event_that_is_due() -> Result<
     }
     // Given the scheduled lane holds an event not yet due before one that is due
     let (later, due) = (
-        clock::now() + TimeDelta::hours(1),
-        clock::now() - TimeDelta::minutes(1),
+        clock::now() + SignedDuration::from_hours(1),
+        clock::now() - SignedDuration::from_mins(1),
     );
     let seed = |conn: &mut Connection| -> Result<()> {
         for (data, run_at) in [("\"later\"", later), ("\"due\"", due)] {
@@ -967,7 +967,7 @@ async fn the_scheduled_lane_starts_the_first_held_event_that_is_due() -> Result<
                 .id(clock::new_id().to_string())
                 .ty(30)
                 .data(data)
-                .run_at(run_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .run_at(format!("{run_at:.3}"))
                 .status(0)
                 .insert(conn)?;
         }

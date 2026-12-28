@@ -187,7 +187,8 @@ async fn rannoch_events_calls_no_real_time_function() {
         "recv_timeout",
         "Instant::now",
         "SystemTime::now",
-        "Utc::now",
+        "Timestamp::now",
+        "ZonedDateTime::now",
         "now_v7",
     ];
     let calls: Vec<String> = names.iter().map(|name| format!("{name}(")).collect();
@@ -227,6 +228,6 @@ async fn every_rannoch_events_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 11 in the library, its doc example's main, and 3 here
-    assert_eq!(runs, 15);
+    // 12 in the library, its doc example's main, and 3 here
+    assert_eq!(runs, 16);
 }

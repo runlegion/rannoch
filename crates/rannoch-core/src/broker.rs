@@ -203,11 +203,11 @@ impl<T, D> Broker<T, D> {
     /// before, taken under the lock the caller holds.
     pub(crate) fn stamp(&self) -> Uuid {
         let now = clock::now();
-        let seconds = u64::try_from(now.timestamp()).unwrap_or(0);
+        let seconds = u64::try_from(now.as_second()).unwrap_or(0);
         Uuid::new_v7(Timestamp::from_unix(
             &self.ids,
             seconds,
-            now.timestamp_subsec_nanos(),
+            now.subsec_nanosecond().unsigned_abs(),
         ))
     }
 
@@ -699,7 +699,7 @@ mod tests {
         let sender = rannoch.sender();
         sender.send(event(Ty::Asset)).unwrap();
         sender.send(event(Ty::Page)).unwrap();
-        let later = Some(clock::now() + chrono::TimeDelta::hours(1));
+        let later = Some(clock::now() + jiff::SignedDuration::from_hours(1));
         sender
             .send(Event {
                 run_at: later,
@@ -835,7 +835,7 @@ mod tests {
             ..Config::default()
         };
         let rannoch = Rannoch::open(config).unwrap();
-        let later = Some(clock::now() + chrono::TimeDelta::hours(1));
+        let later = Some(clock::now() + jiff::SignedDuration::from_hours(1));
         rannoch
             .sender()
             .send(Event {
@@ -896,7 +896,7 @@ mod tests {
         add_query_lane(&rannoch);
         let sender = rannoch.sender();
         assert_eq!(sender.send(event(Ty::Asset)).unwrap_err(), Error::Config);
-        let later = Some(clock::now() + chrono::TimeDelta::hours(1));
+        let later = Some(clock::now() + jiff::SignedDuration::from_hours(1));
         let timed = Event {
             run_at: later,
             ..event(Ty::Asset)

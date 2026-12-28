@@ -218,7 +218,7 @@ async fn a_downs_event_cut_short_runs_its_down_again_and_nothing_else() -> Resul
 
 /// Gives the event `id` at `db` a `run_at` of now, as the queue gives each retry.
 fn due_now(db: &Path, id: Uuid) -> Result<()> {
-    let at = rannoch_core::clock::now().to_rfc3339();
+    let at = rannoch_core::clock::now().to_string();
     let due = "UPDATE _events SET run_at = ?1 WHERE id = ?2";
     ready(db)?.execute(due, [at, id.to_string()])?;
     Ok(())

@@ -586,9 +586,9 @@ fn attempt<T, D>(
         ended();
         return;
     };
-    let run_at = chrono::TimeDelta::from_std(wait)
+    let run_at = jiff::SignedDuration::try_from(wait)
         .ok()
-        .and_then(|delay| clock::now().checked_add_signed(delay));
+        .and_then(|delay| clock::now().checked_add(delay).ok());
     let Some(run_at) = run_at else {
         let why = "its retry's wait overflows";
         send(sender, event.id, ty, why, Status::Binned);
@@ -789,6 +789,26 @@ mod tests {
 
         let settings = super::Section::default().apply(given);
         assert_eq!(settings.attempts, given.attempts);
+    }
+
+    /// The text is what chrono's `to_rfc3339_opts(SecondsFormat::Millis, true)` wrote for these
+    /// milliseconds, which rannoch stored up to 0.4.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_at_chrono_wrote_reads_as_the_same_millisecond() {
+        let store = rannoch_core::forgr::empty_store();
+        for (text, millis) in [
+            ("2025-11-14T06:00:00.000Z", 1_763_100_000_000),
+            ("2025-11-14T06:00:00.120Z", 1_763_100_000_120),
+            ("2025-11-14T06:00:00.123Z", 1_763_100_000_123),
+        ] {
+            let id = put(&store, None, "{}", 0);
+            let update = "UPDATE _events SET run_at = ?1 WHERE id = ?2";
+            store.execute(update, [text, &id]).unwrap();
+
+            let run_at = event(&store, &id).run_at.unwrap();
+
+            assert_eq!(run_at.as_millisecond(), millis);
+        }
     }
 
     #[tokio::test(start_paused = true)]

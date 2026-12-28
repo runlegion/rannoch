@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 use std::{env, fs, process};
 
-use chrono::TimeDelta;
+use jiff::SignedDuration;
 use log::{Level, Log, Metadata, Record};
 use rannoch_core::{Append, Config, Error, Event, Rannoch, Status, clock};
 use rannoch_events::Events;
@@ -680,7 +680,7 @@ async fn a_frozen_clock_does_not_move() {
     let kept = ids.0.lock().unwrap().clone();
     assert_eq!(kept.len(), 2);
     for (_, id) in kept {
-        assert_eq!(id_millis(id), first.timestamp_millis());
+        assert_eq!(id_millis(id), first.as_millisecond());
     }
 }
 
@@ -701,14 +701,16 @@ async fn no_real_time_call_outside_the_clock() {
     let out = cargo(&ws, &clippy).unwrap();
 
     // Then it passes, and adding a call to any of std::thread::sleep, Instant::now,
-    // SystemTime::now, Utc::now or Uuid::now_v7 outside rannoch-core's clock makes it fail
+    // SystemTime::now, jiff::Timestamp::now, jiff::ZonedDateTime::now or Uuid::now_v7 outside
+    // rannoch-core's clock makes it fail
     assert!(out.status.success(), "{}", text(&out));
     let lib = ws.join("crates/rannoch-core/src/lib.rs");
     let mut source = fs::read_to_string(&lib).unwrap();
     source.push_str(
         "\npub fn real_time() {\n    std::thread::sleep(std::time::Duration::ZERO);\n    \
          let _ = std::time::Instant::now();\n    let _ = std::time::SystemTime::now();\n    \
-         let _ = chrono::Utc::now();\n    let _ = uuid::Uuid::now_v7();\n}\n",
+         let _ = jiff::Timestamp::now();\n    let _ = jiff::ZonedDateTime::now();\n    \
+         let _ = uuid::Uuid::now_v7();\n}\n",
     );
     fs::write(&lib, source).unwrap();
     let out = cargo(&ws, &clippy).unwrap();
@@ -718,7 +720,8 @@ async fn no_real_time_call_outside_the_clock() {
         "std::thread::sleep",
         "std::time::Instant::now",
         "std::time::SystemTime::now",
-        "chrono::Utc::now",
+        "jiff::Timestamp::now",
+        "jiff::ZonedDateTime::now",
         "uuid::Uuid::now_v7",
     ] {
         assert!(
@@ -824,7 +827,7 @@ async fn each_event_goes_to_its_lane_and_run_at_events_to_the_scheduled_lane() -
     let sender = rannoch.sender();
     sender.send(Event { ty: 12, ..event() })?;
     sender.send(Event { ty: 30, ..event() })?;
-    let later = Some(clock::now() + TimeDelta::hours(1));
+    let later = Some(clock::now() + SignedDuration::from_hours(1));
     sender.send(Event {
         ty: 12,
         run_at: later,

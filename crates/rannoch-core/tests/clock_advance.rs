@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::TimeDelta;
+use jiff::SignedDuration;
 use rannoch_core::{Append, Config, Error, Event, Rannoch, Status, clock};
 use uuid::Uuid;
 
@@ -81,7 +81,10 @@ async fn advancing_the_clock_moves_time_exactly_and_wakes_the_waits_it_passes() 
 
     // Then the wall time, the elapsed time and a new id's time have each moved by exactly
     // 100 ms, the 50 ms wait has woken and the 200 ms wait has not
-    assert_eq!(clock::now() - wall, TimeDelta::milliseconds(100));
+    assert_eq!(
+        clock::now().duration_since(wall),
+        SignedDuration::from_millis(100)
+    );
     assert_eq!(clock::elapsed() - elapsed, Duration::from_millis(100));
     assert_eq!(id_millis(clock::new_id()) - id_millis(id), 100);
     let handed: Vec<u8> = ids.0.lock().unwrap().iter().map(|(ty, _)| *ty).collect();

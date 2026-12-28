@@ -17,4 +17,4 @@ Feature: rannoch has one clock, on tokio's time, and tests freeze it
   Scenario: No real-time call outside the clock
     Given the rannoch workspace with clippy's disallowed-methods rule on
     When clippy runs over every crate, its code and its tests
-    Then it passes, and adding a call to any of std::thread::sleep, Instant::now, SystemTime::now, Utc::now or Uuid::now_v7 outside rannoch-core's clock makes it fail
+    Then it passes, and adding a call to any of std::thread::sleep, Instant::now, SystemTime::now, jiff::Timestamp::now, jiff::ZonedDateTime::now or Uuid::now_v7 outside rannoch-core's clock makes it fail

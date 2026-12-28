@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rannoch_core::{Append, Config, Event, Rannoch, Sender, Status, Storage, clock};
 use rannoch_events::Events;
 use rannoch_queue::{Chain, Flow, Flows, Queue, Row, Settings};
@@ -75,7 +75,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 type Gate = Option<(u16, Option<u64>)>;
 
 /// A run: its `ty`, its `n`, when it started, and the steps' `reads` as it started.
-type Ran = (u16, u64, DateTime<Utc>, usize);
+type Ran = (u16, u64, Timestamp, usize);
 
 /// What the steps did, and their gate.
 struct Steps {
@@ -355,7 +355,7 @@ async fn restart_takes_time() {
 }
 
 /// An event of `ty` whose data is `{"n": n}`.
-fn event(ty: u16, n: u64, run_at: Option<DateTime<Utc>>) -> Event<Ty, Value> {
+fn event(ty: u16, n: u64, run_at: Option<Timestamp>) -> Event<Ty, Value> {
     Event {
         id: Uuid::nil(),
         source: None,
@@ -592,8 +592,8 @@ async fn a_scheduled_event_waits_for_its_time() -> Result<()> {
     let path = store("scheduled")?;
     let (steps, _) = Steps::new(None);
     let app = App::start(&path, &steps)?;
-    let hour = clock::now() + TimeDelta::hours(1);
-    let run_at = DateTime::from_timestamp_millis(hour.timestamp_millis()).ok_or("no time")?;
+    let hour = clock::now() + SignedDuration::from_hours(1);
+    let run_at = Timestamp::from_millisecond(hour.as_millisecond())?;
     app.rannoch.sender().send(event(COUNT, 1, Some(run_at)))?;
 
     // When less than an hour has passed

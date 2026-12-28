@@ -7,7 +7,7 @@ Feature: rannoch-events-trim uses rannoch-core's clock and tokio
   Scenario: rannoch-events-trim calls no real-time function (clock_c1)
     Given rannoch-events-trim's code and tests
     When they are read
-    Then none calls std::thread::sleep, std::thread::spawn, recv_timeout, std::time::Instant::now, std::time::SystemTime::now, chrono::Utc::now or uuid::Uuid::now_v7
+    Then none calls std::thread::sleep, std::thread::spawn, recv_timeout, std::time::Instant::now, std::time::SystemTime::now, jiff::Timestamp::now, jiff::ZonedDateTime::now or uuid::Uuid::now_v7
 
   @module-rannoch-events-trim @criterion-167-c2
   Scenario: Every rannoch-events-trim test runs with the clock frozen (clock_c2)

@@ -615,7 +615,8 @@ async fn rannoch_processor_onnx_calls_no_real_time_function() -> Result<()> {
         "recv_timeout",
         "Instant::now",
         "SystemTime::now",
-        "Utc::now",
+        "Timestamp::now",
+        "ZonedDateTime::now",
         "now_v7",
     ];
     let calls: Vec<String> = names.iter().map(|name| format!("{name}(")).collect();

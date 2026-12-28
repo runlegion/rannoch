@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rannoch_core::{LaneSettings, Sender, Status, clock};
 use rusqlite::{Connection, OptionalExtension, Rows, params};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -323,7 +323,7 @@ fn head<R>(rows: &mut Rows<'_>, of: Of<R>) -> rusqlite::Result<Option<Read<R>>> 
 }
 
 /// A scheduled event's `run_at` and id.
-type Due = (Option<DateTime<Utc>>, Uuid);
+type Due = (Option<Timestamp>, Uuid);
 
 /// The `run_at` and id of a row of the scheduled lane's read.
 fn due_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Due>> {
@@ -462,7 +462,7 @@ where
     };
     let mut open = true;
     // After a read the store failed, the lane reads nothing until then.
-    let mut failed: Option<DateTime<Utc>> = None;
+    let mut failed: Option<Timestamp> = None;
     loop {
         // One reading of the clock for the pass: what is due now, and how long until the rest is.
         let now = clock::now();
@@ -470,9 +470,9 @@ where
             failed = None;
             match lane.fill(now) {
                 Some(Prepared::Failed) => {
-                    let first = TimeDelta::from_std(lane.ctx.settings.first_wait).ok();
-                    let at = first.and_then(|first| now.checked_add_signed(first));
-                    failed = Some(at.unwrap_or(DateTime::<Utc>::MAX_UTC));
+                    let first = SignedDuration::try_from(lane.ctx.settings.first_wait).ok();
+                    let at = first.and_then(|first| now.checked_add(first).ok());
+                    failed = Some(at.unwrap_or(Timestamp::MAX));
                 }
                 Some(Prepared::Refused) => open = false,
                 _ => {}
@@ -484,7 +484,7 @@ where
         if !open && lane.running.is_empty() {
             return;
         }
-        let until_failed = failed.and_then(|at| (at - now).to_std().ok());
+        let until_failed = failed.and_then(|at| Duration::try_from(at.duration_since(now)).ok());
         let wait = match (until_failed, lane.until_due(now)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -512,7 +512,7 @@ where
     /// event is ready, a scheduled event when it is due at `now`. The retries it puts back are
     /// due again only once the pass ends, so a pass takes each event once. `Failed` when the
     /// store failed a read, `Refused` when rannoch refused a 1, else `None`.
-    fn fill(&mut self, now: DateTime<Utc>) -> Option<Prepared<T, D>> {
+    fn fill(&mut self, now: Timestamp) -> Option<Prepared<T, D>> {
         if self.lane.scheduled
             && let Err(err) = self.read_scheduled()
         {
@@ -551,7 +551,7 @@ where
     /// its batch after the cursor when it holds none. The cursor moves past the event unless the
     /// store failed a read, which drops what the lane holds; when the read finds nothing left to
     /// do, it moves to the last of the lane's events the read passed.
-    fn take(&mut self, now: DateTime<Utc>, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
+    fn take(&mut self, now: Timestamp, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
         if self.lane.scheduled {
             return self.take_due(now, put_back);
         }
@@ -601,7 +601,7 @@ where
 
     /// The scheduled lane's earliest event when it is due at `now`, read from the store and
     /// prepared. A retry that waits leaves `due` for `put_back`, `first_wait` after `now`.
-    fn take_due(&mut self, now: DateTime<Utc>, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
+    fn take_due(&mut self, now: Timestamp, put_back: &mut Vec<Due>) -> Option<Prepared<T, D>> {
         let &(at, id) = self.due.first()?;
         if at.is_some_and(|at| at > now) {
             return None;
@@ -620,9 +620,9 @@ where
             Prepared::Failed => {}
             Prepared::Waiting => {
                 self.due.pop_first();
-                let first = TimeDelta::from_std(self.ctx.settings.first_wait).ok();
-                let later = first.and_then(|first| now.checked_add_signed(first));
-                put_back.push((Some(later.unwrap_or(DateTime::<Utc>::MAX_UTC)), id));
+                let first = SignedDuration::try_from(self.ctx.settings.first_wait).ok();
+                let later = first.and_then(|first| now.checked_add(first).ok());
+                put_back.push((Some(later.unwrap_or(Timestamp::MAX)), id));
                 return Some(Prepared::Done);
             }
             _ => {
@@ -664,11 +664,11 @@ where
     /// How long from `now` until the earliest of the scheduled lane's events not yet due at `now`
     /// comes due. One already due runs when a worker is free, or, put back, when the lane next
     /// wakes.
-    fn until_due(&self, now: DateTime<Utc>) -> Option<Duration> {
+    fn until_due(&self, now: Timestamp) -> Option<Duration> {
         self.due
             .iter()
             .find_map(|&(at, _)| at.filter(|at| *at > now))
-            .and_then(|at| (at - now).to_std().ok())
+            .and_then(|at| Duration::try_from(at.duration_since(now)).ok())
     }
 }
 
@@ -1107,6 +1107,17 @@ mod tests {
             .unwrap()
     }
 
+    /// Rannoch with no store and no append, its settings file an empty one in `dir`.
+    fn rannoch_in(dir: &Path) -> rannoch_core::Rannoch<u16, String> {
+        let settings = dir.join("settings.toml");
+        std::fs::write(&settings, "").unwrap();
+        rannoch_core::Rannoch::open(rannoch_core::Config {
+            settings: Some(settings),
+            ..rannoch_core::Config::default()
+        })
+        .unwrap()
+    }
+
     /// Flows that run every `ty`, doing nothing.
     struct Every;
 
@@ -1126,13 +1137,7 @@ mod tests {
     async fn preparing_an_event_takes_the_same_store_steps_whatever_the_history() {
         let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
         std::fs::create_dir_all(&dir).unwrap();
-        let settings = dir.join("settings.toml");
-        std::fs::write(&settings, "").unwrap();
-        let rannoch = rannoch_core::Rannoch::<u16, String>::open(rannoch_core::Config {
-            settings: Some(settings),
-            ..rannoch_core::Config::default()
-        })
-        .unwrap();
+        let rannoch = rannoch_in(&dir);
         let flows: Arc<dyn crate::Flows<u16, String>> = Arc::new(Every);
         let mut costs = Vec::new();
         for finished in [1_000_i64, 10_000] {
@@ -1179,5 +1184,99 @@ mod tests {
         // Then the first picks up 1 event in a read and runs 1 at once, the second picks up 8
         let each: Vec<(usize, usize)> = made.iter().map(|l| (l.batch, l.workers)).collect();
         assert_eq!(each, [(1, 1), (8, 1)]);
+    }
+
+    /// A first wait too long for a `SignedDuration`, and one that fits it and passes
+    /// `Timestamp::MAX` once it is added to now.
+    const TOO_LONG: [Duration; 2] = [Duration::MAX, Duration::from_hours(24 * 366 * 10_000)];
+
+    /// A context over `conn` whose first wait is `first_wait` and whose flows run every `ty`.
+    fn context(
+        conn: Connection,
+        rannoch: &rannoch_core::Rannoch<u16, String>,
+        first_wait: Duration,
+    ) -> super::Context<u16, String> {
+        super::Context {
+            conn: Arc::new(Mutex::new(conn)),
+            sender: rannoch.sender(),
+            flows: Arc::new(Every),
+            settings: crate::Settings::new(first_wait),
+            stopping: Arc::default(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_put_back_for_a_first_wait_too_long_to_add_is_due_at_the_end_of_time() {
+        let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let rannoch = rannoch_in(&dir);
+        for first_wait in TOO_LONG {
+            // Given a retry that is due, whose failed attempt has no 2 and no -1 on disk
+            let store = rannoch_core::forgr::empty_store();
+            let chain = "INSERT INTO _events (id, source, ty, data, run_at, status) VALUES
+                (?1, NULL, 2, '{}', NULL, 0),
+                (?2, ?1, 2, '\"it failed\"', '2026-01-01T00:00:00.000Z', 0)";
+            store.execute(chain, [id(0), id(1)]).unwrap();
+            let mut lane = super::Loop {
+                lane: Lane {
+                    scheduled: true,
+                    ..lane_of(Vec::new())
+                },
+                ctx: context(store, &rannoch, first_wait),
+                cursor: Uuid::nil().to_string(),
+                due: std::collections::BTreeSet::new(),
+                running: tokio::task::JoinSet::new(),
+                held: std::collections::VecDeque::new(),
+            };
+
+            // When the scheduled lane takes it
+            let stopped = lane.fill(rannoch_core::clock::now());
+
+            // Then it is put back, due at the end of time
+            assert!(stopped.is_none());
+            let retry = id(1).parse().unwrap();
+            assert_eq!(
+                Vec::from_iter(lane.due),
+                [(Some(jiff::Timestamp::MAX), retry)]
+            );
+        }
+        tokio::task::spawn_blocking(move || rannoch.shutdown())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_a_failed_read_a_lane_whose_first_wait_is_too_long_to_add_reads_no_more() {
+        let dir = std::env::temp_dir().join(rannoch_core::clock::new_id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let rannoch = rannoch_in(&dir);
+        let short = Duration::from_millis(100);
+        for first_wait in [short, TOO_LONG[0], TOO_LONG[1]] {
+            // Given a lane whose first read the store failed: it has no `_events`
+            let ctx = context(Connection::open_in_memory().unwrap(), &rannoch, first_wait);
+            let conn = Arc::clone(&ctx.conn);
+            let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
+            let lane = tokio::spawn(super::dispatch(lane_of(vec![2]), ctx, wake));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            // When the store can be read again and holds an event of the lane's
+            let path = dir.join(format!("{}.db", rannoch_core::clock::new_id()));
+            failed_history(&path, 1);
+            let (store, seen) = traced(&path);
+            *conn.lock().unwrap() = store;
+            tokio::time::sleep(Duration::from_hours(1)).await;
+            signal.send(()).unwrap();
+            tokio::time::sleep(Duration::from_hours(1)).await;
+
+            // Then the lane reads it after its first wait, and never when that is too long to add
+            assert_eq!(total(&seen) > 0, first_wait == short, "{first_wait:?}");
+            drop(signal);
+            lane.await.unwrap();
+        }
+        tokio::task::spawn_blocking(move || rannoch.shutdown())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

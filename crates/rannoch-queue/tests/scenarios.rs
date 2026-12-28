@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use chrono::{SecondsFormat, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rannoch_core::clock::{self, new_id};
 use rannoch_core::forgr::_events;
 use rannoch_core::{Append, Config, Event, Rannoch, Status};
@@ -156,7 +156,7 @@ fn ready(path: &Path) -> Result<Connection> {
 }
 
 /// An event at status 0 from the app's forgr factory, with `run_at` when given.
-fn waiting(conn: &Connection, ty: i64, run_at: Option<chrono::DateTime<Utc>>) -> Result<Uuid> {
+fn waiting(conn: &Connection, ty: i64, run_at: Option<Timestamp>) -> Result<Uuid> {
     let id = new_id();
     let row = _events::factory()
         .id(id.to_string())
@@ -164,7 +164,7 @@ fn waiting(conn: &Connection, ty: i64, run_at: Option<chrono::DateTime<Utc>>) ->
         .data("{}")
         .status(0);
     match run_at {
-        Some(at) => row.run_at(at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        Some(at) => row.run_at(format!("{at:.3}")),
         None => row,
     }
     .insert(conn)?;
@@ -237,7 +237,7 @@ async fn the_queue_runs_what_is_due() {
     let run_a = waiting(&seed, 1, None).unwrap();
     let run_b = waiting(&seed, 1, None).unwrap();
     let job = waiting(&seed, 2, None).unwrap();
-    let soon = clock::now() + TimeDelta::milliseconds(1_500);
+    let soon = clock::now() + SignedDuration::from_millis(1_500);
     let later = waiting(&seed, 3, Some(soon)).unwrap();
     let unknown = waiting(&seed, 9, None).unwrap();
 
@@ -511,7 +511,7 @@ async fn a_failing_flow_is_retried_then_binned() {
 
     // When the events crate signals the queue
     // run_at is kept to the millisecond
-    let before = clock::now() - TimeDelta::milliseconds(1);
+    let before = clock::now() - SignedDuration::from_millis(1);
     // The event is written after the queue starts, so the signal is what takes it.
     let original = waiting(&ready(&path).unwrap(), 4, None).unwrap();
     signal.send(()).unwrap();
@@ -529,9 +529,9 @@ async fn a_failing_flow_is_retried_then_binned() {
     );
     let (first, _, data, run_at) = retry_of(original).unwrap();
     assert_eq!(data, failed);
-    let run_at: chrono::DateTime<Utc> = run_at.unwrap().parse().unwrap();
+    let run_at: Timestamp = run_at.unwrap().parse().unwrap();
     assert!(
-        run_at >= before + TimeDelta::milliseconds(100),
+        run_at >= before + SignedDuration::from_millis(100),
         "{run_at} too soon"
     );
 
@@ -597,7 +597,8 @@ async fn rannoch_queue_calls_no_real_time_function() {
         "recv_timeout",
         "Instant::now",
         "SystemTime::now",
-        "Utc::now",
+        "Timestamp::now",
+        "ZonedDateTime::now",
         "now_v7",
     ];
     let calls: Vec<String> = names.iter().map(|name| format!("{name}(")).collect();
@@ -637,8 +638,8 @@ async fn every_rannoch_queue_test_runs_with_the_clock_frozen() {
             }
         }
     }
-    // 11 in the library, its doc example's main, 5 here, 2 in failures.rs, 2 in
+    // 14 in the library, its doc example's main, 5 here, 3 in failures.rs, 2 in
     // queue_settings.rs, 14 in fr_rannoch_132.rs, 2 in fr_rannoch_145.rs, 4 in fr_rannoch_147.rs,
     // 15 in fr_rannoch_153.rs, 3 in stop_in_flight.rs and 1 in trimmed.rs
-    assert_eq!(runs, 60);
+    assert_eq!(runs, 64);
 }

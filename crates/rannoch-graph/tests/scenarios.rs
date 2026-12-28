@@ -106,7 +106,8 @@ async fn rannoch_graph_calls_no_real_time_function() {
         ["thread", "spawn"],
         ["Instant", "now"],
         ["SystemTime", "now"],
-        ["Utc", "now"],
+        ["Timestamp", "now"],
+        ["ZonedDateTime", "now"],
         ["Uuid", "now_v7"],
     ]
     .map(|parts| parts.join("::"));

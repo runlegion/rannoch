@@ -29,7 +29,8 @@ async fn clock_c1() {
         ["recv_", "timeout"],
         ["Instant::", "now"],
         ["SystemTime::", "now"],
-        ["Utc::", "now"],
+        ["Timestamp::", "now"],
+        ["ZonedDateTime::", "now"],
         ["now_", "v7"],
     ]
     .map(|parts| parts.concat());

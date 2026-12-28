@@ -120,7 +120,7 @@ impl Ontology {
     ) -> std::result::Result<(), String> {
         let sql =
             "INSERT INTO links (from_id, to_id, weight, step, valid) VALUES (?1, ?2, ?3, ?4, ?5)";
-        let row = params![from, to, weight, step.to_string(), now().timestamp_millis()];
+        let row = params![from, to, weight, step.to_string(), now().as_millisecond()];
         self.with(|c| c.execute(sql, row).map(|_| ()))?;
         if report {
             rannoch_processor::wrote("links", "from_id", from);
@@ -132,7 +132,7 @@ impl Ontology {
     /// transaction.
     pub(crate) fn put<S: AsRef<str>>(&self, links: &[(S, S)]) -> Result<()> {
         let sql = "INSERT INTO links (from_id, to_id, weight, valid) VALUES (?1, ?2, 1, ?3)";
-        let at = now().timestamp_millis();
+        let at = now().as_millisecond();
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             {
@@ -685,7 +685,7 @@ pub(crate) fn show(rows: &[Record]) {
 
 /// Rannoch's clock, in microseconds.
 pub(crate) fn micros() -> i64 {
-    now().timestamp_micros()
+    now().as_microsecond()
 }
 
 /// Advances the frozen clock to `at`, in rannoch's microseconds.

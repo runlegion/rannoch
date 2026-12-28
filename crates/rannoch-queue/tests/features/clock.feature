@@ -4,7 +4,7 @@ Feature: rannoch-queue reads and waits on time only through rannoch-core's clock
   @module-rannoch-queue @criterion-01a220b8-d5bd-7151-baf4-97a3c4b86d45
   Scenario: rannoch-queue calls no real-time function
     Given rannoch-queue's code and tests
-    When they are read for a call to std::thread::sleep, std::thread::spawn, recv_timeout on a channel, std::time::Instant::now, std::time::SystemTime::now, chrono::Utc::now or uuid::Uuid::now_v7
+    When they are read for a call to std::thread::sleep, std::thread::spawn, recv_timeout on a channel, std::time::Instant::now, std::time::SystemTime::now, jiff::Timestamp::now, jiff::ZonedDateTime::now or uuid::Uuid::now_v7
     Then none is found, and their time and waiting go through rannoch-core's clock and tokio
 
   @module-rannoch-queue @criterion-01a220b8-d5bd-7151-baf4-97a3c4b86d45

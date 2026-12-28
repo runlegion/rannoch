@@ -131,7 +131,6 @@ mod queries;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use chrono::SecondsFormat;
 use rannoch_core::{Append, Error, Event, Status};
 use rusqlite::types::Value as Sql;
 use rusqlite::{CachedStatement, Connection, ErrorCode, Transaction, params, params_from_iter};
@@ -446,9 +445,7 @@ fn append_in<'e, T: Copy + Into<u16> + 'e, D: 'e>(
                 event.source.map(|s| s.to_string()),
                 event.ty.into(),
                 data,
-                event
-                    .run_at
-                    .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                event.run_at.map(|t| format!("{t:.3}")),
                 event.status as i8,
             ])
             .map_err(|_| Error::Store)?;
@@ -859,7 +856,7 @@ mod tests {
     async fn run_at_is_rfc3339_utc_at_millis() {
         let mut store = rannoch_core::forgr::empty_store();
         let (queue, _signals) = mpsc::unbounded_channel();
-        let at = chrono::DateTime::from_timestamp_micros(1_763_100_000_123_456).unwrap();
+        let at = jiff::Timestamp::from_microsecond(1_763_100_000_123_456).unwrap();
         let batch = [Event {
             run_at: Some(at),
             ..event(new_id())
@@ -871,5 +868,30 @@ mod tests {
             .query_row("SELECT run_at FROM _events", [], |r| r.get(0))
             .unwrap();
         assert_eq!(stored, "2025-11-14T06:00:00.123Z");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_at_always_has_three_digits_of_a_second() {
+        let mut store = rannoch_core::forgr::empty_store();
+        let (queue, _signals) = mpsc::unbounded_channel();
+        let batch = [1_763_100_000_000, 1_763_100_000_120].map(|at| Event {
+            run_at: Some(jiff::Timestamp::from_millisecond(at).unwrap()),
+            ..event(new_id())
+        });
+
+        append(&mut store, &batch, &queue).unwrap();
+
+        let mut select = store
+            .prepare("SELECT run_at FROM _events ORDER BY id")
+            .unwrap();
+        let stored: Vec<String> = select
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            stored,
+            ["2025-11-14T06:00:00.000Z", "2025-11-14T06:00:00.120Z"]
+        );
     }
 }

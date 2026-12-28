@@ -27,7 +27,7 @@ type Touch = (String, String, String);
 
 /// The microseconds of rannoch's clock, which a hood's last use is counted in.
 fn micros() -> u64 {
-    u64::try_from(clock::now().timestamp_micros()).unwrap_or(0)
+    u64::try_from(clock::now().as_microsecond()).unwrap_or(0)
 }
 
 /// A node as text, as a row's value in a `from` column names it.
