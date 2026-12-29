@@ -181,3 +181,33 @@ async fn only_what_somebody_else_saw_makes_it_unreadable() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_telling_that_reads_wins_over_an_older_one_that_does_not() -> Result<()> {
+    let _one = one_at_a_time().await;
+    // Told in an old shape, and again since: the old one alone could not be read.
+    let told_again: Keep = |c| {
+        for (case, opened) in [(json!({ "door": 1 }), true), (json!("front"), true)] {
+            let of = (&case, None, Some("line 7"));
+            FRONT.told(c, of, &json!(opened), (DOOR, now().as_millisecond()))?;
+        }
+        Ok(())
+    };
+    assert_eq!(
+        stands("front", &[told_again])?,
+        ("witnessed".to_owned(), 0, 0)
+    );
+    // One of two who saw it told it in a shape that no longer reads, and that is not hidden.
+    let one_of_two: Keep = |c| {
+        done(
+            c,
+            false,
+            &[("a log", json!("it opened")), (DOOR, json!(true))],
+        )
+    };
+    assert_eq!(
+        stands("front", &[one_of_two])?,
+        ("witnessed".to_owned(), 0, 1)
+    );
+    Ok(())
+}

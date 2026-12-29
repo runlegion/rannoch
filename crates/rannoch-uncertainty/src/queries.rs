@@ -48,24 +48,25 @@ GROUP BY p.id HAVING sum(p.weight) > 0 ORDER BY max(p.at), p.id";
 
 /// The sightings that answer a prediction of the kind `?1` alike in the way `?2`, by `?3`, and
 /// that some step still stands by: the prediction, the case, what happened, who saw it, when,
-/// and whether who saw it is who predicted. One sighting is one row, however many steps told it.
+/// and whether who saw it is who predicted. One sighting is one row, however many steps told it,
+/// but for one told with its case in two shapes, which is a row for each.
 pub(crate) const ANSWERS: &str =
-    "SELECT s.predicted, max(s.about), max(s.happened), max(s.source), min(s.at),
+    "SELECT s.predicted, s.about, max(s.happened), max(s.source), min(s.at),
 max(s.source) = (SELECT max(p.by_whom) FROM _uncertainty_predicted p WHERE p.id = s.predicted)
 FROM _uncertainty_alike a JOIN _uncertainty_seen s ON s.predicted = a.id
 WHERE a.kind = ?1 AND a.way = ?2 AND a.alike = ?3 AND s.weight = 1
 AND (SELECT sum(t.weight) FROM _uncertainty_seen t WHERE t.step = s.step) > 0
-GROUP BY s.predicted, s.id ORDER BY min(s.at), s.id";
+GROUP BY s.predicted, s.id, s.about ORDER BY min(s.at), s.id";
 
 /// The sightings of the kind `?1` that stand alone, answering no prediction, alike in the way
 /// `?2`, by `?3`, and that some step still stands by: each one's id, the case, what happened, who
-/// saw it and when. One that was told with different endings is a row for each.
-pub(crate) const ALONE: &str =
-    "SELECT s.id, max(s.about), max(s.happened), max(s.source), min(s.at)
+/// saw it and when. One that was told with different endings, or with its case in two shapes, is a
+/// row for each.
+pub(crate) const ALONE: &str = "SELECT s.id, s.about, s.happened, max(s.source), min(s.at)
 FROM _uncertainty_alike a JOIN _uncertainty_seen s ON s.id = a.id AND s.step = a.step
 WHERE a.kind = ?1 AND a.way = ?2 AND a.alike = ?3 AND s.predicted IS NULL AND s.weight = 1
 AND (SELECT sum(t.weight) FROM _uncertainty_seen t WHERE t.step = s.step) > 0
-GROUP BY s.id, s.happened ORDER BY min(s.at), s.id, s.happened";
+GROUP BY s.id, s.happened, s.about ORDER BY min(s.at), s.id, s.happened";
 
 /// When this machine began watching for the kind `?1`.
 pub(crate) const WATCHING: &str = "SELECT at FROM _uncertainty_watching WHERE kind = ?1";

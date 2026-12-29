@@ -71,8 +71,8 @@ pub struct Way {
     pub unreadable: usize,
 }
 
-/// How one act has gone. What is here is from since the thing last changed; what was seen before
-/// that is in `before`.
+/// How one act has gone. The counts are from since the thing last changed; what was seen before
+/// that is in `before`. `own_word`, `last` and `unreadable` are of both.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Act {
     /// The act, as the kind names it.
@@ -100,7 +100,7 @@ pub struct Act {
     pub last: Option<i64>,
     /// What was seen before the thing changed. Still true of then, and in no count above.
     pub before: Before,
-    /// How many times something happened that the kind no longer reads.
+    /// How many had something seen of them that the kind no longer reads, whatever else was.
     pub unreadable: usize,
     /// How many each list above leaves out.
     pub left_out: LeftOut,
@@ -179,6 +179,18 @@ struct Been<K: Kind> {
     looks: Vec<Look>,
 }
 
+impl<K: Kind> Been<K> {
+    /// Adds `look`, once: what one source saw is one sighting, and the earliest time it gave.
+    fn see(&mut self, look: Look) {
+        let same = |l: &&mut Look| l.source == look.source && l.happened == look.happened;
+        if let Some(known) = self.looks.iter_mut().find(same) {
+            known.at = known.at.min(look.at);
+        } else {
+            self.looks.push(look);
+        }
+    }
+}
+
 /// One sighting as it is kept.
 struct Look {
     happened: String,
@@ -235,7 +247,7 @@ fn been<K: Kind>(conn: &Connection, way: &str, alike: &str) -> Result<Vec<Been<K
         let id: String = row.get(0).map_err(sql)?;
         let look = look(row, row.get(5).map_err(sql)?).map_err(sql)?;
         if let Some(&n) = standing.get(&id) {
-            all[n].looks.push(look);
+            all[n].see(look);
         } else if !look.own {
             seen_of(&mut all, &mut taken_back, id, row, look)?;
         }
@@ -262,14 +274,17 @@ fn seen_of<K: Kind>(
     row: &rusqlite::Row<'_>,
     look: Look,
 ) -> Result<(), String> {
+    let about: String = row.get(1).map_err(sql)?;
+    let case = read(&about).ok();
     if let Some(&n) = known.get(&id) {
-        all[n].looks.push(look);
+        // It may have been told again since the kind's types changed: the telling that reads wins.
+        all[n].case = all[n].case.take().or(case);
+        all[n].see(look);
         return Ok(());
     }
-    let about: String = row.get(1).map_err(sql)?;
     known.insert(id, all.len());
     all.push(Been {
-        case: read(&about).ok(),
+        case,
         due: None,
         looks: vec![look],
     });
@@ -326,6 +341,7 @@ impl Tally {
         let worked = told.iter().any(|(worked, _)| *worked);
         let failed = told.iter().any(|(worked, _)| !worked);
         let mut told = told.into_iter().map(|(_, sighting)| sighting);
+        act.unreadable += usize::from(lost);
         let voice = K::voice(case);
         let voice = if voice.is_some() {
             (voice, 0)
@@ -350,7 +366,7 @@ impl Tally {
             }
             (false, false) if looked && changed => act.before.could_not_tell += 1,
             (false, false) if looked => act.could_not_tell += 1,
-            (false, false) if lost => act.unreadable += 1,
+            (false, false) if lost => {}
             (false, false) if changed => act.before.not_seen += 1,
             (false, false) => {
                 act.not_seen += 1;
