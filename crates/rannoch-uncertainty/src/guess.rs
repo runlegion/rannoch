@@ -215,7 +215,7 @@ pub(crate) fn guess<K: Kind>(conn: &Connection, case: &K::Case) -> Result<Guess,
 }
 
 /// Each prediction of the kind `K` that said how sure it was, and whether it came true, oldest
-/// first. One nobody else has seen the end of is left out, as is one whose witnesses differ or
+/// first. One of an amount is missed by more or less and is left out. One nobody else has seen the end of is left out, as is one whose witnesses differ or
 /// could not tell, and anything seen before it was predicted.
 ///
 /// `conn` is a connection to the app's store, as `rannoch_store::Store::connection` opens.

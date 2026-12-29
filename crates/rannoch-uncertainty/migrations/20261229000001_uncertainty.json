@@ -35,7 +35,7 @@
     {"name": "at", "type": "INTEGER", "not_null": true}]},
   {"op": "create_index", "name": "_uncertainty_predicted_id", "table": "_uncertainty_predicted", "columns": ["id"]},
   {"op": "create_index", "name": "_uncertainty_predicted_kind", "table": "_uncertainty_predicted", "columns": ["kind", "at"]},
-  {"op": "create_index", "name": "_uncertainty_seen_id", "table": "_uncertainty_seen", "columns": ["id", "step"]},
+  {"op": "create_index", "name": "_uncertainty_seen_step", "table": "_uncertainty_seen", "columns": ["step"]},
   {"op": "create_index", "name": "_uncertainty_seen_predicted", "table": "_uncertainty_seen", "columns": ["predicted"]},
   {"op": "create_index", "name": "_uncertainty_alike_way", "table": "_uncertainty_alike", "columns": ["kind", "way", "alike"]}
 ]}

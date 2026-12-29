@@ -58,7 +58,7 @@ When `can_be_seen` says that nothing could ever show whether a prediction was ri
 
 `<kind>.guess` is a step in a flow, and `<kind>.ask` a query. Both take `case`, and give `case` and `ways`. For each way of being alike, a way has every act that was done there: how many times it `worked`; each time it `failed`, with who saw it and when; what is `disputed` between two who saw it; how many `could_not_tell`; the predictor's `own_word`; and how many predictions are `not_seen` yet. When nobody has been here, a way has no acts.
 
-`rannoch_uncertainty::claims::<K>` gives each prediction that said how sure it was, and whether it came true.
+`rannoch_uncertainty::claims::<K>` gives each prediction that said how sure it was, and whether it came true. Predictions of an amount, which `right` says were missed by so much, are not in it.
 
 ## What changed
 

@@ -271,6 +271,22 @@ async fn sean_says_never_do_that() -> Result<()> {
     register::<Asking, _>(&mut registry, [21, 22, 23, 24])?;
     let app = world.start(registry)?;
     let case = json!({ "through": "the dialog" });
+    // What others predicted of such questions has been judged already.
+    let conn = world.connection()?;
+    let other = json!({ "through": "a message" });
+    let thought = json!({ "case": other, "says": true, "sure": 0.7, "by": "another agent" });
+    app.send(22, thought)?;
+    world.until_done(22, 1).await?;
+    let open = world.events(22)?;
+    let open = open.iter().find(|e| e.1 == 2).ok_or("not predicted")?;
+    let answered = json!({
+        "case": other, "open": open.2["open"], "happened": [true, "thank you"],
+        "source": "Sean", "at": now().as_millisecond(),
+    });
+    app.send(23, answered)?;
+    world.until_done(23, 1).await?;
+    let judged = claims::<Asking>(&conn)?;
+    assert_eq!(judged.len(), 1);
 
     // When Sean says that it went badly, and two events carry the same words to the app
     let words = json!([false, "never use this tool"]);
@@ -280,7 +296,7 @@ async fn sean_says_never_do_that() -> Result<()> {
     });
     app.send(23, seen.clone())?;
     app.send(23, seen)?;
-    world.until_done(23, 2).await?;
+    world.until_done(23, 3).await?;
 
     // And another agent is about to ask through the dialog
     let answer = app.ask(24, json!({ "case": case })).await?;
@@ -301,7 +317,7 @@ async fn sean_says_never_do_that() -> Result<()> {
 
     // And nobody's predictions are judged any better or worse for it
     assert_eq!(act["not_seen"], 0);
-    assert_eq!(claims::<Asking>(&world.connection()?)?, []);
+    assert_eq!(claims::<Asking>(&conn)?, judged);
     app.stop().await
 }
 

@@ -43,13 +43,13 @@
     },
     {
       "type": "index",
-      "name": "_uncertainty_seen_id",
-      "sql": "CREATE INDEX \"_uncertainty_seen_id\" ON \"_uncertainty_seen\" (\"id\", \"step\")"
+      "name": "_uncertainty_seen_predicted",
+      "sql": "CREATE INDEX \"_uncertainty_seen_predicted\" ON \"_uncertainty_seen\" (\"predicted\")"
     },
     {
       "type": "index",
-      "name": "_uncertainty_seen_predicted",
-      "sql": "CREATE INDEX \"_uncertainty_seen_predicted\" ON \"_uncertainty_seen\" (\"predicted\")"
+      "name": "_uncertainty_seen_step",
+      "sql": "CREATE INDEX \"_uncertainty_seen_step\" ON \"_uncertainty_seen\" (\"step\")"
     },
     {
       "type": "table",

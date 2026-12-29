@@ -161,7 +161,7 @@ pub(crate) fn witness<K: Kind>(
     let (id, step) = (sighting(step, seen)?, step.to_string());
     let (about, happened) = (json(&seen.case)?, json(&seen.happened)?);
     whole(conn, |tx| {
-        let (stands, turn) = standing(tx, queries::TELLING, &[&id, &step])?;
+        let (stands, turn) = standing(tx, queries::TELLING, &[&step])?;
         if stands {
             return Ok(());
         }
@@ -194,7 +194,7 @@ pub(crate) fn unwitness<K: Kind>(
 ) -> Result<(), String> {
     let (id, step) = (sighting(step, seen)?, step.to_string());
     whole(conn, |tx| {
-        let (stands, turn) = standing(tx, queries::TELLING, &[&id, &step])?;
+        let (stands, turn) = standing(tx, queries::TELLING, &[&step])?;
         if stands {
             let row = format!("{id}/{step}/{turn}");
             let taken = params![row, id, step, K::NAME, answered(seen)];

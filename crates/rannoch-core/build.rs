@@ -59,6 +59,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     fs::create_dir_all(&all)?;
     let mut dirs = vec![here];
+    // A vendored copy has only the crates its app uses, and no use for a schema for tests.
+    if OPTIONAL.iter().any(|dir| !manifest.join(dir).exists()) {
+        return Ok(());
+    }
     for crate_dir in OPTIONAL {
         let dir = manifest.join(crate_dir);
         println!("cargo:rerun-if-changed={}", dir.display());
