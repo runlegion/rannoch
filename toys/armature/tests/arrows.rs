@@ -9,7 +9,7 @@ struct T { a: Armature, day: Rc<RefCell<String>> }
 impl T {
     fn new() -> Self { let day = Rc::new(RefCell::new("2026-06-01".to_owned())); let d = day.clone(); Self { a: Armature::new(Connection::open_in_memory().unwrap(), WORDS).unwrap().with_clock(move || format!("{}T12:00:00.000Z", d.borrow())), day } }
     fn on(&self, day: &str) { *self.day.borrow_mut() = day.into(); }
-    fn say(&self, s: &str) -> String { self.a.say(Uuid::now_v7(), s).unwrap().pop().unwrap() }
+    fn say(&self, s: &str) -> String { self.a.say(Uuid::now_v7(), s).unwrap().names.pop().unwrap() }
     fn ask(&self, s: &str) -> Answer { self.a.ask(s).unwrap() }
     fn got(&self, s: &str, k: &str) -> Vec<String> { self.ask(s).found.iter().map(|f| f.names[k].clone()).collect() }
     fn yes(&self, s: &str) -> bool { !self.ask(s).found.is_empty() }
@@ -35,12 +35,12 @@ impl T {
     let found = t.say(&format!("players -wants-> pets  says eavesdrop  from {post}"));
     let a = t.ask("players -wants-> ?x"); let b = &a.found[0].behind[0][0];
     assert_eq!((b.says.as_str(), b.from[0].as_str(), b.name.as_str()), ("eavesdrop", post.as_str(), found.as_str()));
-    let Opened::Stands(p) = t.a.open(&b.from[0]).unwrap() else { panic!() };
+    let Opened::Told { telling: p, .. } = t.a.open(&b.from[0]).unwrap() else { panic!() };
     assert_eq!((p.said.as_str(), p.says.as_str(), p.from[0].as_str(), p.since.as_deref()), ("Ana -wants-> pets", "Ana", "post-1", Some("2026-03-03")));
     // What rests on it, once we were wrong about it.
     t.a.wrong(Uuid::now_v7(), &post, "eavesdrop", &["she was joking"]).unwrap();
     assert_eq!(t.got(&format!("?who -wants-> ?what  from {post}"), "who"), ["players"]);
-    assert!(matches!(t.a.open(&post).unwrap(), Opened::Wrong(_, why) if why[0].from == ["she was joking"]));
+    assert!(matches!(t.a.open(&post).unwrap(), Opened::Told { wrong: why, .. } if why[0].from == ["she was joking"]));
 }
 #[test] fn a1_everything_under_a_post_and_by_whom() {
     let t = T::new();
@@ -57,7 +57,7 @@ impl T {
 /// A2: eavesdrop's table. Told on 1 June, looked at from August.
 #[test] fn a2_stopped_wrong_and_undone() {
     let q = |t: &T| (t.yes("Ana -homeLocation-> Rome"), t.yes("Ana -homeLocation-> Rome  as of 2026-06-15"), t.yes("Ana -homeLocation-> Rome  known 2026-06-15"));
-    let start = || { let t = T::new(); let step = Uuid::now_v7(); let n = t.a.say(step, "Ana -homeLocation-> Rome  since 2026-06-01  says Ana").unwrap().remove(0); t.say("Ana -knows-> Rome  says Ana"); t.on("2026-08-01"); (t, step, n) };
+    let start = || { let t = T::new(); let step = Uuid::now_v7(); let n = t.a.say(step, "Ana -homeLocation-> Rome  since 2026-06-01  says Ana").unwrap().names.remove(0); t.say("Ana -knows-> Rome  says Ana"); t.on("2026-08-01"); (t, step, n) };
     let (t, ..) = start(); assert_eq!(q(&t), (true, true, true));
     let (t, ..) = start(); t.say("Ana -homeLocation-> Rome  until 2026-07-01  says Ana"); assert_eq!(q(&t), (false, true, true));
     let (t, _, n) = start(); t.a.wrong(Uuid::now_v7(), &n, "Ben", &[]).unwrap(); assert_eq!(q(&t), (false, false, true));
@@ -90,6 +90,39 @@ impl T {
 #[test] fn a1_what_sean_said_as_far_as_we_knew() {
     let t = T::new(); for (x, d) in [("s1", "2026-12-28"), ("s2", "2026-12-29")] { t.on(d); t.say(&format!("{x} -author-> Sean  says legion  from \"the talk\"")); t.say(&format!("{x} -about-> \"rannoch's tables\"  says legion")); }
     assert_eq!(t.got("?x -author-> Sean\n?x -about-> \"rannoch's tables\"  known 2026-12-28", "x"), ["s1"]);
+}
+
+// Eavesdrop's faults, from a real thread, 2026-12-29.
+#[test] fn b1_one_persons_stop_does_not_silence_another() {
+    let t = T::new(); t.on("2026-08-01"); let ana = t.say("game -about-> lag  since 2026-05-01  says Ana"); t.say("game -about-> lag  since 2026-05-02  says Ben");
+    let s = t.a.say(Uuid::now_v7(), "game -about-> lag  until 2026-07-01  says Ben").unwrap(); assert_eq!(s.ended, Some(1));
+    assert!(t.yes("game -about-> ?  says Ana")); assert!(!t.yes("game -about-> ?  says Ben"));
+    // Ben may still end hers, by naming it, and it shows who did.
+    t.a.stopped(Uuid::now_v7(), &ana, "2026-07-01", "Ben", &["the patch"]).unwrap(); assert!(!t.yes("game -about-> ?  says Ana")); assert!(t.yes("game -about-> ?  as of 2026-06-01  says Ana"));
+    let Opened::Told { stopped, wrong, .. } = t.a.open(&ana).unwrap() else { panic!() }; assert_eq!((stopped.len(), wrong.len(), stopped[0].says.as_str(), stopped[0].from[0].as_str()), (1, 0, "Ben", "the patch"));
+}
+#[test] fn b2_a_stop_does_not_end_what_is_said_after_it() {
+    let t = T::new(); t.say("game -about-> bugs  until 2026-05-01  says Ben  from post-9"); t.say("game -about-> bugs  says Cy"); assert!(t.yes("game -about-> ?  says Cy"));
+    t.say("game -about-> bugs  says Ben"); assert!(t.yes("game -about-> ?  says Ben")); t.say("game -about-> bugs  until 2026-05-02  says Ben"); assert!(!t.yes("game -about-> ?  says Ben"));
+}
+#[test] fn b3_all_that_rests_on_a_source() {
+    let t = T::new(); let post = t.say("Ana -about-> bugs  says Ana  from post-9"); t.say(&format!("game -about-> bugs  since 2026-01-01  until 2026-05-01  says Ben  from {post}")); let f = t.say(&format!("Ben -knows-> Ana  says Ben  from {post}")); t.a.wrong(Uuid::now_v7(), &f, "Ben", &[&post]).unwrap();
+    assert_eq!(t.a.rests_on(&post).unwrap().len(), 4); assert_eq!(t.a.rests_on("post-9").unwrap().len(), 1); assert!(t.a.rests_on(&f).unwrap().is_empty()); assert_eq!(t.a.rests_on("post-8").unwrap_err(), Refused::NoSuchThing("post-8".into()));
+}
+#[test] fn b4_names_that_strangers_wrote() {
+    let t = T::new(); let bad = "x\"  from \"hn:1\nline \\ two $a";
+    t.a.say_with(Uuid::now_v7(), "$who -knows-> Ben  says $who", &[("who", bad)]).unwrap();
+    let a = t.a.ask_with("? -knows-> Ben  says $who", &[("who", bad)], 10).unwrap(); let b = &a.found[0].behind[0][0];
+    assert_eq!((a.found[0].names["?1"].as_str(), b.says.as_str(), b.from.len()), (bad, bad, 0));
+    // What it says can be said again as it stands.
+    let again = format!("{}  says Cy", b.said); t.say(&again); assert_eq!(t.ask("? -knows-> Ben  says Cy").found[0].names["?1"], bad);
+    assert!(t.a.ask_with("$a -knows-> ?", &[], 1).unwrap_err().to_string().contains("$a"));
+}
+#[test] fn b5_errors_that_help() {
+    let t = T::new(); t.say("game -about-> bugs  says Ana");
+    assert_eq!(t.a.open("game").unwrap_err(), Refused::NoSuchTelling("game".into())); assert!(t.no("game -about-> ?  says ?who").to_string().contains("unknown cannot go there"));
+    assert!(t.a.say(Uuid::now_v7(), "game -about-> bugs  says ?who").is_err());
+    assert_eq!(t.a.say(Uuid::now_v7(), "gmae -about-> bugs  until 2026-05-01  says Ana").unwrap().ended, Some(0));
 }
 
 #[test] fn a3_three_different_answers() {

@@ -9,4 +9,4 @@ The arrows, and what answers them. An app lists its words (schema.org's, or its 
 
 - `src/read.rs` reads the arrows, and knows nothing of how anything is kept.
 - `src/kept.rs` is the only file that does.
-- `PREDICTIONS.md` was written before the code. `RESULTS.md` says what came of it.
+- `PREDICTIONS.md` was written before the code. `RESULTS.md` says what came of it, round by round.

@@ -4,8 +4,8 @@ use rusqlite::Connection;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc};
 use uuid::Uuid;
 
-#[derive(Clone, Debug)] enum What { Said { a: usize, w: usize, b: usize, since: Option<u32> }, Stopped { a: usize, w: usize, b: usize, at: u32 }, Wrong(String) }
-#[derive(Clone, Debug)] struct Told { name: String, step: Uuid, what: What, learned: u32, who: usize, from: Vec<String>, undone: bool }
+#[derive(Clone, Debug)] enum What { Said { a: usize, w: usize, b: usize, since: Option<u32> }, Stopped { a: usize, w: usize, b: usize, at: u32 }, Wrong(String), Ended { of: String, at: u32 } }
+#[derive(Clone, Debug)] struct Told { order: usize, name: String, step: Uuid, what: What, learned: u32, who: usize, from: Vec<String>, undone: bool }
 const T: [&str; 4] = ["a", "b", "c", "d"]; const W: [&str; 2] = ["knows", "about"]; const WHO: [&str; 3] = ["Ana", "Ben", "Cy"];
 fn day(d: u32) -> String { format!("2026-06-{d:02}") }
 
@@ -18,7 +18,11 @@ fn hold(all: &[Told], q: &Q, now: u32, undated: bool) -> BTreeMap<(usize, usize)
         let What::Said { a, w, b, since } = &t.what else { continue };
         if *w != q.w || !stands(all, t, known) || q.says.is_some_and(|s| s != t.who) || q.from.as_ref().is_some_and(|f| !t.from.contains(f)) { continue; }
         match since { None if undated => {} None if q.as_of.is_some() => continue, None => {} Some(_) if undated => continue, Some(s) if *s > at => continue, Some(_) => {} }
-        let ended = all.iter().any(|u| matches!(&u.what, What::Stopped { a: x, w: y, b: z, at: e } if (x, y, z) == (a, w, b) && *e <= at && since.is_none_or(|s| *e > s)) && stands(all, u, known));
+        let ended = all.iter().any(|u| match &u.what {
+            What::Stopped { a: x, w: y, b: z, at: e } => (x, y, z) == (a, w, b) && u.who == t.who && *e <= at && since.map_or(u.order > t.order, |s| *e > s),
+            What::Ended { of, at: e } => *of == t.name && *e <= at && since.is_none_or(|s| *e > s),
+            _ => false,
+        } && stands(all, u, known));
         if !ended { out.entry((*a, *b)).or_default().insert(t.name.clone()); }
     }
     out
@@ -37,16 +41,19 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
             let now = *clock.borrow(); let mc = roll(2); let step = Uuid::now_v7(); let who = roll(3);
             let from: Vec<String> = match roll(4) { 0 => vec!["post".into()], 1 if !all.is_empty() => vec![all[roll(all.len())].name.clone()], _ => vec![] };
             let from_text: String = from.iter().map(|f| format!("  from {f}")).collect(); let (a, w, b) = (roll(4), roll(2), roll(4));
-            let mine: Vec<usize> = (0..all.len()).filter(|i| steps.iter().any(|s| s.0 == all[*i].step && s.1 == mc) && !matches!(all[*i].what, What::Wrong(_))).collect();
-            match roll(10) {
-                0..=5 => { let since = (roll(4) > 0).then(|| 1 + roll(28) as u32); let s = since.map(|d| format!("  since {}", day(d))).unwrap_or_default();
-                    let n = m[mc].say(step, &format!("{} -{}-> {}{s}  says {}{from_text}", T[a], W[w], T[b], WHO[who])).unwrap().remove(0);
-                    all.push(Told { name: n, step, what: What::Said { a, w, b, since }, learned: now, who, from, undone: false }); steps.push((step, mc)); }
-                6 | 7 => { let (a, w, b) = if all.is_empty() { (a, w, b) } else { match &all[roll(all.len())].what { What::Said { a, w, b, .. } => (*a, *w, *b), _ => (a, w, b) } }; let at = 1 + roll(28) as u32;
-                    let n = m[mc].say(step, &format!("{} -{}-> {}  until {}  says {}{from_text}", T[a], W[w], T[b], day(at), WHO[who])).unwrap().remove(0);
-                    all.push(Told { name: n, step, what: What::Stopped { a, w, b, at }, learned: now, who, from, undone: false }); steps.push((step, mc)); }
-                8 if !mine.is_empty() => { let of = all[mine[roll(mine.len())]].name.clone(); let n = m[mc].wrong(step, &of, WHO[who], &from.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
-                    all.push(Told { name: n, step, what: What::Wrong(of), learned: now, who, from, undone: false }); steps.push((step, mc)); }
+            let mine: Vec<usize> = (0..all.len()).filter(|i| steps.iter().any(|s| s.0 == all[*i].step && s.1 == mc) && !matches!(all[*i].what, What::Wrong(_) | What::Ended { .. })).collect();
+            match roll(12) {
+                0..=6 => { let since = (roll(4) > 0).then(|| 1 + roll(28) as u32); let s = since.map(|d| format!("  since {}", day(d))).unwrap_or_default();
+                    let n = m[mc].say(step, &format!("{} -{}-> {}{s}  says {}{from_text}", T[a], W[w], T[b], WHO[who])).unwrap().names.remove(0);
+                    all.push(Told { order: all.len(), name: n, step, what: What::Said { a, w, b, since }, learned: now, who, from, undone: false }); steps.push((step, mc)); }
+                7 | 8 => { let (a, w, b) = if all.is_empty() { (a, w, b) } else { match &all[roll(all.len())].what { What::Said { a, w, b, .. } => (*a, *w, *b), _ => (a, w, b) } }; let at = 1 + roll(28) as u32;
+                    let n = m[mc].say(step, &format!("{} -{}-> {}  until {}  says {}{from_text}", T[a], W[w], T[b], day(at), WHO[who])).unwrap().names.remove(0);
+                    all.push(Told { order: all.len(), name: n, step, what: What::Stopped { a, w, b, at }, learned: now, who, from, undone: false }); steps.push((step, mc)); }
+                9 if !mine.is_empty() => { let i = mine[roll(mine.len())]; let at = 1 + roll(28) as u32; if let What::Said { since, .. } = &all[i].what && since.is_none_or(|s| at > s) { let of = all[i].name.clone();
+                    let n = m[mc].stopped(step, &of, &day(at), WHO[who], &from.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+                    all.push(Told { order: all.len(), name: n, step, what: What::Ended { of, at }, learned: now, who, from, undone: false }); steps.push((step, mc)); } }
+                10 if !mine.is_empty() => { let of = all[mine[roll(mine.len())]].name.clone(); let n = m[mc].wrong(step, &of, WHO[who], &from.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+                    all.push(Told { order: all.len(), name: n, step, what: What::Wrong(of), learned: now, who, from, undone: false }); steps.push((step, mc)); }
                 _ if !steps.is_empty() => { let (s, mc) = steps[roll(steps.len())]; m[mc].undo(s).unwrap(); for t in all.iter_mut().filter(|t| t.step == s) { t.undone = true; } }
                 _ => {}
             }
@@ -75,6 +82,7 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
             let none = (roll(3) == 0 && !named.is_empty()).then(|| (named[roll(named.len())].clone(), roll(2), roll(2) == 0, (roll(3) == 0).then(|| 1 + roll(28) as u32)));
             if let Some((n, w, ahead, as_of)) = &none { text += &if *ahead { format!("?{n} -{}-> nothing", W[*w]) } else { format!("?{n} <-{}- nothing", W[*w]) }; if let Some(d) = as_of { text += &format!("  as of {}", day(*d)); } text.push('\n'); }
             asked += 1;
+            if let Some(f) = qs.iter().find_map(|q| q.from.clone()) { let got: BTreeSet<String> = one.rests_on(&f).unwrap().into_iter().map(|t| t.name).collect(); let want: BTreeSet<String> = all.iter().filter(|t| !t.undone && t.from.contains(&f)).map(|t| t.name.clone()).collect(); if got != want { wrong.push(format!("{h}: rests on {f}")); } }
             let heard = |i: usize| all.iter().any(|t| !t.undone && matches!(&t.what, What::Said { a, b, .. } | What::Stopped { a, b, .. } if *a == i || *b == i));
             let missing = qs.iter().any(|q| [q.l, q.r].into_iter().flatten().any(|i| !heard(i)) || q.says.is_some_and(|s| !all.iter().any(|t| !t.undone && t.who == s)));
             let (got, other) = (one.ask(&text), two.ask(&text));

@@ -4,6 +4,7 @@
 mod kept;
 mod read;
 pub use kept::Armature;
+pub use read::{Given, written};
 use std::collections::BTreeMap;
 
 /// A word an app uses.
@@ -17,6 +18,8 @@ pub enum Refused {
     NoSuchWord(String),
     /// Nobody has ever said anything of this.
     NoSuchThing(String),
+    /// This is not the name of a telling, though it may be a thing.
+    NoSuchTelling(String),
     /// It cannot be read as arrows, and why.
     NotUnderstood(String),
     /// The store itself failed. What it said is logged, never handed on.
@@ -27,6 +30,7 @@ impl std::fmt::Display for Refused {
         match self {
             Self::NoSuchWord(w) => write!(f, "no such word: {w}. This app does not list it"),
             Self::NoSuchThing(t) => write!(f, "no such thing: {t}. Nobody has said anything of it"),
+            Self::NoSuchTelling(t) => write!(f, "{t} is not a telling's name. An answer gives the names of the tellings behind it"),
             Self::NotUnderstood(w) => f.write_str(w),
             Self::Broken => f.write_str("the store failed, and this was not answered"),
         }
@@ -40,7 +44,11 @@ pub struct Telling { pub name: String, /** As it would be written. */ pub said: 
 
 /// What a telling's name opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Opened { Stands(Telling), /** We were wrong about it, as these say. */ Wrong(Telling, Vec<Telling>), /** Its step was undone, and there is nothing more to say. */ Undone }
+pub enum Opened { Told { telling: Telling, /** We were wrong about it, as these say. */ wrong: Vec<Telling>, /** It stopped, as these say. */ stopped: Vec<Telling> }, /** Its step was undone, and there is nothing more to say. */ Undone }
+
+/// What saying a line did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said { /** The names of what was told. */ pub names: Vec<String>, /** With `until`: how many tellings it ended. None ended may be a slip, or the start may not have been heard yet. */ pub ended: Option<usize> }
 
 /// One way the question holds.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 const WORDS: &[Word] = &[Word::Schema("knows"), Word::Schema("author"), Word::Schema("about"), Word::Schema("parentItem"), Word::Schema("isPartOf"), Word::Schema("containedInPlace"), Word::Schema("location"), Word::Own("because", "the reason somebody gave for it")];
 const HELP: &str = "  say Ana -knows-> Ben  since 2026-06-01  says Ana  from \"a letter\"
-  say Ana -knows-> Ben  until 2026-07-01  says Ana      it stopped
+  say Ana -knows-> Ben  until 2026-07-01  says Ana      it stopped: ends what Ana said
   Ana -knows-> ?                                        ask
   Ana <-knows- ?                                        the other way
   Ana -knows->+ ?who                                    keep going
@@ -13,6 +13,8 @@ const HELP: &str = "  say Ana -knows-> Ben  since 2026-06-01  says Ana  from \"a
   ?x -author-> Ana ; ?x -about-> tea                    both must hold
   ?x -author-> Ana ; ?x <-parentItem- nothing           what has no answer
   open <name>                                           what a telling said, and from what
+  rests on <name>                                       all that came from it
+  stopped <name> 2026-07-01 <who says so>               that one telling stopped, whoever told it
   wrong <name> <who says so>                            we were wrong about that one
   words, help";
 
@@ -25,14 +27,16 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
     match first {
         "help" => println!("{HELP}"),
         "words" => for w in WORDS { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}") } },
-        "say" => for n in a.say(Uuid::now_v7(), rest)? { println!("  told  [{n}]"); },
+        "say" => { let s = a.say(Uuid::now_v7(), rest)?; println!("  told  [{}]{}", s.names.join("] ["), match s.ended { Some(0) => "  but it ends nothing that was said so far", _ => "" }); }
         "wrong" => { let (name, who) = rest.trim().split_once(' ').ok_or_else(|| Refused::NotUnderstood("wrong needs a telling's name, and who says so".into()))?; println!("  told  [{}]", a.wrong(Uuid::now_v7(), name, who.trim(), &[])?); }
-        "open" => match a.open(rest.trim())? { Opened::Stands(t) => println!("  {}", told(&t)), Opened::Undone => println!("  undone"), Opened::Wrong(t, why) => { println!("  {}", told(&t)); for w in why { println!("    we were wrong: {}", told(&w)); } } },
+        "open" => match a.open(rest.trim())? { Opened::Undone => println!("  undone"), Opened::Told { telling, wrong, stopped } => { println!("  {}", told(&telling)); for (what, ts) in [("we were wrong", wrong), ("it stopped", stopped)] { for t in ts { println!("    {what}: {}", told(&t)); } } } },
+        "rests" => { let r = a.rests_on(rest.trim().trim_start_matches("on "))?; if r.is_empty() { println!("  nothing found"); } for t in r { println!("  {}", told(&t)); } }
+        "stopped" => { let p: Vec<&str> = rest.split_whitespace().collect(); let [name, until, who] = p[..] else { return Err(Refused::NotUnderstood("stopped needs a telling's name, a day, and who says so".into())) }; println!("  told  [{}]", a.stopped(Uuid::now_v7(), name, until, who, &[])?); }
         _ => {
             let r = a.ask(&line.replace(';', "\n"))?;
             if r.found.is_empty() { println!("  nothing found"); }
             for f in &r.found {
-                let names: Vec<String> = f.names.iter().map(|(k, v)| format!("{k} = {v}")).collect(); println!("  {}", if names.is_empty() { "yes".to_owned() } else { names.join(", ") });
+                let names: Vec<String> = f.names.iter().map(|(k, v)| format!("{k} = {}", armature::written(v))).collect(); println!("  {}", if names.is_empty() { "yes".to_owned() } else { names.join(", ") });
                 for t in f.behind.iter().flatten() { println!("      {}", told(t)); }
             }
             if r.cut { println!("  and more"); } if r.undated > 0 { println!("  {} left out: nobody said since when", r.undated); }

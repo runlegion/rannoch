@@ -11,21 +11,37 @@ pub struct Line { pub arrow: Arrow, pub as_of: Option<String>, pub known: Option
 
 fn no(why: impl Into<String>) -> Refused { Refused::NotUnderstood(why.into()) }
 
-struct Read<'a> { rest: &'a str, unnamed: &'a mut usize }
+/// Names given beside the text, for names that strangers wrote: `$who` in the text stands for the value of `who`.
+pub type Given<'a> = &'a [(&'a str, &'a str)];
+/// A name as it can be written, and read back.
+pub fn written(name: &str) -> String {
+    let plain = !name.is_empty() && name != "nothing" && !name.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\') && !name.starts_with(['?', '-', '<', '$']);
+    if plain { name.to_owned() } else { format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")) }
+}
+
+struct Read<'a> { rest: &'a str, unnamed: &'a mut usize, given: Given<'a> }
 impl Read<'_> {
     fn skip(&mut self) { self.rest = self.rest.trim_start(); }
     /// A name: one word, or anything in quotes. The flag says whether it was quoted.
     fn name(&mut self) -> Result<Option<(String, bool)>, Refused> {
         self.skip();
         if let Some(inside) = self.rest.strip_prefix('"') {
-            let end = inside.find('"').ok_or_else(|| no(format!("a quote is not closed: \"{inside}")))?;
-            if end == 0 { return Err(no("a name is empty")); }
-            let name = inside[..end].to_owned(); self.rest = &inside[end + 1..];
+            let mut name = String::new(); let mut chars = inside.char_indices();
+            loop {
+                match chars.next() {
+                    Some((i, '"')) => { self.rest = &inside[i + 1..]; break; }
+                    Some((_, '\\')) => match chars.next() { Some((_, 'n')) => name.push('\n'), Some((_, c)) => name.push(c), None => {} },
+                    Some((_, c)) => name.push(c),
+                    None => return Err(no(format!("a quote is not closed: \"{inside}"))),
+                }
+            }
+            if name.is_empty() { return Err(no("a name is empty")); }
             return Ok(Some((name, true)));
         }
         let end = self.rest.find(char::is_whitespace).unwrap_or(self.rest.len());
         if end == 0 { return Ok(None); }
         let name = self.rest[..end].to_owned(); self.rest = &self.rest[end..];
+        if let Some(n) = name.strip_prefix('$') { let v = self.given.iter().find(|g| g.0 == n).ok_or_else(|| no(format!("nothing was given for ${n}")))?.1; return if v.is_empty() { Err(no(format!("the name given for ${n} is empty"))) } else { Ok(Some((v.to_owned(), true))) }; }
         Ok(Some((name, false)))
     }
     fn end(&mut self) -> Result<End, Refused> {
@@ -63,19 +79,23 @@ impl Read<'_> {
         let at: jiff::Timestamp = t.parse().map_err(|_| no(format!("{what} {t}: write a day as 2026-06-01, or a moment as 2026-06-01T09:30:00Z")))?;
         Ok(format!("{at:.3}"))
     }
-    fn one(&mut self, what: &str) -> Result<String, Refused> { Ok(self.name()?.ok_or_else(|| no(format!("{what} needs a name")))?.0) }
+    fn one(&mut self, what: &str) -> Result<String, Refused> {
+        let (n, quoted) = self.name()?.ok_or_else(|| no(format!("{what} needs a name")))?;
+        if !quoted && n.starts_with('?') { return Err(no(format!("{what} needs a name, and an unknown cannot go there: each answer says who says so, and from what"))); }
+        Ok(n)
+    }
 }
 
 /// Every line of `text`.
-pub fn lines(text: &str) -> Result<Vec<Line>, Refused> {
+pub fn lines(text: &str, given: Given<'_>) -> Result<Vec<Line>, Refused> {
     let mut unnamed = 0;
-    let all: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| line(l, &mut unnamed)).collect::<Result<_, _>>()?;
+    let all: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| line(l, &mut unnamed, given)).collect::<Result<_, _>>()?;
     if all.is_empty() { return Err(no("there is nothing here")); }
     Ok(all)
 }
 
-fn line(text: &str, unnamed: &mut usize) -> Result<Line, Refused> {
-    let mut r = Read { rest: text, unnamed };
+fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refused> {
+    let mut r = Read { rest: text, unnamed, given };
     let left = r.end()?; let (word, back, keep_going) = r.link(&left)?; let right = r.end()?;
     let (from, to) = if back { (right, left) } else { (left, right) };
     let mut l = Line { arrow: Arrow { from, word, to, keep_going }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![] };
@@ -93,3 +113,6 @@ fn line(text: &str, unnamed: &mut usize) -> Result<Line, Refused> {
     }
     Ok(l)
 }
+
+/// A day or a moment, as `until` and the rest take it.
+pub fn when(what: &str, text: &str) -> Result<String, Refused> { Read { rest: text, unnamed: &mut 0, given: &[] }.when(what) }
