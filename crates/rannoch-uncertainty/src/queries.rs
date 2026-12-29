@@ -71,12 +71,12 @@ GROUP BY s.id, s.happened, s.about ORDER BY min(s.at), s.id, s.happened";
 /// When this machine began watching for the kind `?1`.
 pub(crate) const WATCHING: &str = "SELECT at FROM _uncertainty_watching WHERE kind = ?1";
 
-/// The predictions of the kind `?1` that stand and said how sure, oldest first, with each thing
-/// somebody other than the predictor saw of them once they were made: the prediction, how sure,
-/// what it said, and what happened.
-pub(crate) const CLAIMS: &str = "SELECT p.id, p.sure, p.says, max(s.happened)
+/// The predictions of the kind `?1` that stand, oldest first, with each thing somebody other than
+/// the predictor saw of them once they were made: the prediction, how sure it was, its case, what
+/// it said, and what happened.
+pub(crate) const JUDGED: &str = "SELECT p.id, p.sure, p.about, p.says, max(s.happened)
 FROM _uncertainty_predicted p JOIN _uncertainty_seen s ON s.predicted = p.id
-WHERE p.kind = ?1 AND p.weight = 1 AND p.sure IS NOT NULL
+WHERE p.kind = ?1 AND p.weight = 1
 AND p.at = (SELECT max(q.at) FROM _uncertainty_predicted q WHERE q.id = p.id AND q.weight = 1)
 AND (SELECT sum(q.weight) FROM _uncertainty_predicted q WHERE q.id = p.id) > 0
 AND s.weight = 1 AND s.source <> p.by_whom

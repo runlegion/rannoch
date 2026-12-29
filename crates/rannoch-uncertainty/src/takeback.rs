@@ -12,7 +12,8 @@ use rusqlite::types::Value as Cell;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::guess::{Claim, claims, guess};
+use crate::guess::guess;
+use crate::judged::{Claim, claims};
 use crate::keep::{predict, unwitness, withdraw, witness};
 use crate::kind::{Kind, Right, Worked};
 use crate::overdue::{Overdue, overdue};
@@ -101,7 +102,7 @@ fn told_of(conn: &Connection) -> Vec<Value> {
 /// What there is to judge, and what is overdue.
 fn judged(conn: &Connection) -> (Vec<Claim>, Option<Overdue>) {
     let mut late = overdue(conn, Some("door")).unwrap();
-    (claims::<Door>(conn).unwrap(), late.remove("door"))
+    (claims::<Door>(conn).unwrap().all, late.remove("door"))
 }
 
 struct Prediction {

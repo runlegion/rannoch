@@ -86,7 +86,29 @@ Each act says how many times it `worked`; each time it `failed`, with what happe
 
 **An app that changes its types keeps what it learned.** A case, or something that happened, that no longer reads is counted as `unreadable` and in nothing else, and the rest still answer.
 
-`rannoch_uncertainty::claims::<K>` gives each prediction that said how sure it was, and whether it came true. Predictions of an amount, which `right` says were missed by so much, are not in it.
+## What predictions are worth
+
+Two readings give what a kind's predictions can be judged by, each over a connection from `rannoch_store::Store::connection`, oldest first:
+
+- **`claims::<K>`**: each prediction that said how sure it was, and whether it came true.
+- **`misses::<K>`**: by how much each prediction of an amount was missed, with its `voice`. When several timed or counted one thing, it has one miss, the middle of theirs.
+
+A prediction is judged only by what somebody else saw once it had been made. Left out are those nobody has seen the end of, those with only the predictor's own word, what was seen before it was predicted, and claims whose witnesses differ. `unreadable` says how many were left out because they no longer read as the kind's types.
+
+Six methods say what those are worth, each for its own question. Guess does not choose among them, and none changes what is kept. Keep to one kind at a time: kinds put together, or compared, show skill that is not there.
+
+| Question | Ask | When it does not answer |
+|---|---|---|
+| How often is it right, even after one answer? | `Beta::new(FLAT, right, answers)`, for its `mean` and its `range(0.95)` | It always answers, and after few answers the range is wide. |
+| What has a claim of 0.9 meant? | `Meaning::learn(&claims)`, then `of(0.9)` | With no claims, none. |
+| How much of the score is being too sure, how much is telling right from wrong, and how much could nobody have known? | `brier(&claims)`: `off`, `sorts` and `unavoidable` | With no claims, none. |
+| Do its claims mean what they say? | `Drift::default()`, `answer` for each claim, and `moved` as often as you like | It is quiet until it is sure. It speaks of a claim that was never true as well as of one that stopped being. |
+| Would this number hold up, had the cases been a little different? | `steady(&cases, stat, 0.95, 4000)`, each case with the name of its subject | None when all cases are alike. It is not for a few yes or no answers: `Beta` is. |
+| What is the usual range of an amount? | `quantile_line(&rows, &amounts, 0.05)`, and again for 0.95 | With no amounts, none. |
+| What range can I count on, nine times in ten? | `promise(&misses, 0.9)`: how far either side to go | With too few answers it says how many it needs: 9, for nine in ten. |
+| Two disagree. Which has been right more often? | `tie(&first, &second, 0.95)` | It says that it cannot tell. |
+
+**A promise fails without warning when what comes is unlike what came before.** It counts on the next answers being like the earlier ones. When times came in a pattern, a promise of nine in ten held for 168 of 200, and nothing said so.
 
 ## What nobody has looked at
 

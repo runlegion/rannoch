@@ -19,7 +19,9 @@
 //! The witness is not the predictor: what the predictor says of its own prediction is shown and
 //! counts for nothing. Whether an act worked, and whether a prediction came true, are worked out
 //! on reading, from what the kind says of what happened. [`claims`] gives each claim that said how
-//! sure it was, and whether it came true.
+//! sure it was, and whether it came true, and [`misses`] by how much each amount was missed. Six
+//! methods say what those are worth: [`Beta`], [`Meaning`] with [`brier`] and [`Drift`], [`steady`],
+//! [`quantile_line`], [`promise`] and [`tie`].
 //!
 //! The crate keeps its rows in the app's one store, in tables its own migration adds. An app that
 //! uses it names [`MIGRATIONS_DIR`] in its `build.rs`, beside the other crates with tables; an app
@@ -71,6 +73,7 @@
 //! A kind that does not say how its witness works out an answer does not compile.
 
 mod guess;
+mod judged;
 mod keep;
 mod kind;
 mod maths;
@@ -80,9 +83,12 @@ mod steps;
 #[cfg(test)]
 mod takeback;
 
-pub use guess::{Act, Before, Claim, Guess, LeftOut, Often, Sighting, State, Way, claims};
+pub use guess::{Act, Before, Guess, LeftOut, Often, Sighting, State, Way};
+pub use judged::{Claim, Judged, Miss, claims, misses};
 pub use kind::{Kind, Right, Worked};
-pub use maths::{Beta, FLAT, Range};
+pub use maths::{
+    Beta, Better, Brier, Drift, FLAT, Meaning, Range, brier, promise, quantile_line, steady, tie,
+};
 pub use overdue::{Of, Overdue, Waiting, waiting};
 pub use steps::{Asked, Open, Predicted, Refusal, Seen, Thought, register};
 
