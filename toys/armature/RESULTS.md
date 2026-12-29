@@ -1,6 +1,6 @@
 # Armature, round 1: results (2026-12-29, rzr, dev profile at opt-level 1)
 
-18 tests pass. Ten faults were then put into `kept.rs` on purpose, one at a time, and the tests caught all ten. Six of them were caught only by the random histories.
+17 tests pass. Ten faults were then put into `kept.rs` on purpose, one at a time, and the tests caught all ten. Five of them were caught only by the random histories.
 
 | | Came out |
 |---|---|
