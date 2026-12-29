@@ -60,9 +60,9 @@ async fn the_checks_died_in_the_night() -> Result<()> {
     let mut longest = Vec::new();
     for n in 0..5000 {
         let front = kept("door", "door", "front");
-        let id = front.predicted_due(&tx, &json!("front"), "the agent", evening + n)?;
-        if n < 3 {
-            longest.push(json!(id));
+        let id = front.predicted_due(&tx, &json!("front"), "the agent", evening + 5000 - n)?;
+        if n >= 4997 {
+            longest.insert(0, json!(id));
         }
     }
     let tomorrow = evening + 86_400_000;

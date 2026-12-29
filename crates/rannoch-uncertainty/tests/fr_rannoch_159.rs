@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use common::door::{Door, TYS};
+use common::door::TYS;
 use common::{App, Result, World, one_at_a_time, send};
 use rannoch_core::clock::now;
 use rannoch_core::{Event, Status};
 use rannoch_processor::{Processor, Registry};
-use rannoch_uncertainty::{Claim, claims, register, waiting};
+use rannoch_uncertainty::{Claim, Kind, Right, Worked, claims, register, waiting};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -22,6 +22,45 @@ const ASK: u16 = TYS[3];
 const OVERDUE: u16 = 5;
 const ACT: u16 = 10;
 const CHECK: u16 = 11;
+
+/// Pushing a door, told of in words.
+struct Door;
+
+const OPENED: &str = "it opened";
+
+impl Kind for Door {
+    const NAME: &'static str = "door";
+    const DUE: Duration = Duration::from_secs(60);
+    const SETTLES: &'static str = "whether it opened";
+    const LOOKS: &'static str = "whoever stands there";
+    type Case = String;
+    type Says = bool;
+    type Happened = String;
+
+    fn act(_: &String) -> String {
+        "push".to_owned()
+    }
+    fn alike(door: &String) -> Vec<(&'static str, String)> {
+        vec![("door", door.clone())]
+    }
+    fn worked(_: &String, told: &String) -> Worked {
+        if told == OPENED {
+            Worked::Yes
+        } else {
+            Worked::No
+        }
+    }
+    fn right(says: &bool, told: &String) -> Right {
+        if *says == (told == OPENED) {
+            Right::Yes
+        } else {
+            Right::No
+        }
+    }
+    fn known_bad() -> (String, bool, String) {
+        ("a wall".to_owned(), true, "it is a wall".to_owned())
+    }
+}
 
 /// Predicts, then acts. What is told is checked, in the witness's own flow.
 const FLOWS: [(&str, &str); 2] = [
@@ -123,12 +162,11 @@ async fn one_heard_the_other_did_not() -> Result<()> {
     // And that the first hears that it worked, while the second hears nothing
     // And that both hear of another act that failed, the second an hour after the first
     let at = now().as_millisecond();
-    let failed = json!({ "case": "back", "happened": false, "source": "the log", "at": at, "sighting": "line 3" });
+    let failed = json!({ "case": "back", "happened": "it stuck", "source": "the log", "at": at, "sighting": "line 3" });
     let machine = first.again()?;
     let (app, _) = start(&machine)?;
     assert_eq!(push(&told(&app, "front").await?.0)["overdue"], 1);
-    let opened =
-        json!({ "case": "front", "open": open, "happened": true, "source": "the door", "at": at });
+    let opened = json!({ "case": "front", "open": open, "happened": OPENED, "source": "the door", "at": at });
     app.send(WITNESS, opened)?;
     app.send(WITNESS, failed.clone())?;
     machine.settle().await?;
@@ -202,15 +240,18 @@ async fn it_was_told_and_then_taken_back() -> Result<()> {
     let succeeding = predict(&world, &app, "side", 0.6).await?;
     tokio::time::sleep(Duration::from_secs(120)).await;
     let at = now().as_millisecond();
-    let tell = |open: &Value, door: &str, opened: bool, at: i64, falls_over: bool| {
+    let tell = |open: &Value, door: &str, words: &str, at: i64, falls_over: bool| {
         let sighting = falls_over.then_some("falls over");
-        json!({ "case": door, "open": open, "happened": opened, "source": "the door", "at": at, "sighting": sighting })
+        json!({ "case": door, "open": open, "happened": words, "source": "the door", "at": at, "sighting": sighting })
     };
 
     // When the flow of one of the two fails for good, and so does the flow that told of the success
-    app.send(WITNESS, tell(&failing, "front", false, at - 5000, true))?;
-    app.send(WITNESS, tell(&failing, "front", false, at, false))?;
-    app.send(WITNESS, tell(&succeeding, "side", true, at, true))?;
+    app.send(
+        WITNESS,
+        tell(&failing, "front", "it creaked", at - 5000, true),
+    )?;
+    app.send(WITNESS, tell(&failing, "front", "it stuck", at, false))?;
+    app.send(WITNESS, tell(&succeeding, "side", OPENED, at, true))?;
     world.settle().await?;
 
     // Then the failure still counts, once, with the time and the words of the telling that stands
@@ -222,7 +263,7 @@ async fn it_was_told_and_then_taken_back() -> Result<()> {
     assert_eq!(failed.len(), 1);
     assert_eq!(
         (&failed[0]["at"], &failed[0]["happened"]),
-        (&json!(at), &json!(false))
+        (&json!(at), &json!("it stuck"))
     );
 
     // And the success is gone: its prediction waits to be seen again, and is overdue
@@ -278,7 +319,7 @@ async fn the_witness_falls_over() -> Result<()> {
     let open = predict(&world, &app, "front", 0.9).await?;
     assert_eq!(acts.load(Ordering::SeqCst), 1);
     let at = now().as_millisecond();
-    let seen = json!({ "case": "front", "open": open, "happened": true, "source": "the door", "at": at, "sighting": "falls over" });
+    let seen = json!({ "case": "front", "open": open, "happened": OPENED, "source": "the door", "at": at, "sighting": "falls over" });
     send(&app.sender(), WITNESS, seen, None)?;
 
     // When the witness fails for good
