@@ -12,6 +12,13 @@ Every pull request that changes this crate adds to `## [Unreleased]`, in words a
 - `<kind>.predict` keeps what somebody expects before a thing is done, with how sure they are when they say so, and gives an open prediction to carry to the witness.
 - `<kind>.witness` keeps what somebody saw: what happened, who saw it and when. It answers an open prediction, or stands alone. It is never told whether anything was right.
 - `<kind>.guess`, a step, and `<kind>.ask`, a query, say what happened before, for each way the kind says another case can be like this one: which acts were done, how often each worked, and each time it did not, with who saw it and when.
+- Guess says where a case stands in each way of being alike: witnessed, can never be seen, could not tell, never here, unreadable, or not seen yet. A flow's `if` can branch on `here_<way>`, one for each way.
+- Guess says how often an act works, with a range, and how far what nobody saw could move it. Many events in one `voice` count as one.
+- Guess says which acts are untried, what those who saw one thing dispute, how many predictions are overdue, which rule stands, and since when this machine has been watching.
+- When the thing changes, as `as_it_was` says, what was seen before is given apart, and leaves the counts.
+- A step's lists are short and say how many they leave out. The query's are whole.
+- Kept cases that an app's types no longer read are counted as unreadable, and the rest still answer.
+- `Beta`, how often something is right from a few answers, for an app's own use.
 - What a predictor says of its own prediction is shown as its own word, and counts for nothing.
 - `claims` gives each prediction that said how sure it was, and whether it came true. Predictions of an amount are not in it.
 - A kind names a case it knows to be bad. A kind whose witness cannot say no to it is refused when the app starts, and none of its steps can be used.

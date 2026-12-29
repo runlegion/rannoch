@@ -30,10 +30,13 @@ The tables are `_uncertainty_predicted`, `_uncertainty_seen`, `_uncertainty_alik
 
 A `Kind` is one kind of thing the app does, and all the crate is told about it. The crate's own documentation has a whole one.
 
-- **`act`** says which of the things that could be done this is: `layer 2`.
+- **`act`** says which of the things that could be done this is: `layer 2`. An act is one of a few to choose between, and `could` names them all, so that guess can say what is untried. What varies freely, such as a date or a message, goes in `around`, which is shown beside each failure, or in a way of being alike: an answer lists every act, so an act that is never twice the same makes it long and says little.
 - **`alike`** names each way another case can be like this one, and what must then be the same: the same place, or the same way of coming to think so. The ways are answered apart and never added together. Leave out what changes by itself, such as a time or a process number, or nothing will ever be alike.
 - **`worked`** says whether what happened means that the act worked, and **`right`** whether it means that the prediction came true. They are two questions: when a failure was predicted and came, the prediction was right and the act did not work.
 - **`known_bad`** gives a case that went badly, with a prediction it proves wrong. Before the kind is registered, `worked` and `right` are both shown it, and must say no. Choose one that a careless judge would let through: an easy one lets a poor witness in.
+- **`voice`** says what a case speaks with one voice with: twelve failures on one bad night are one voice. How often an act works is counted by voices.
+- **`as_it_was`** says what the thing was, such as its version. When it differs, the thing has changed since, and what was seen before is kept apart.
+- **`rule`** names a rule that stands here. Guess points to it, whole, and never counts it.
 - **`NAME`** is in the names of the steps and in every row kept, so it never changes. **`DUE`**, **`SETTLES`** and **`LOOKS`** are kept with each prediction, for whoever must look.
 
 A kind is about an act and what it is done to, and never about a person: not whether somebody is usually right, nor when is a good time to ask them. The crate cannot tell what a case is, so this is for the app to keep.
@@ -56,7 +59,31 @@ When `can_be_seen` says that nothing could ever show whether a prediction was ri
 
 ## Asking
 
-`<kind>.guess` is a step in a flow, and `<kind>.ask` a query. Both take `case`, and give `case` and `ways`. For each way of being alike, a way has every act that was done there: how many times it `worked`; each time it `failed`, with who saw it and when; what is `disputed` between two who saw it; how many `could_not_tell`; the predictor's `own_word`; and how many predictions are `not_seen` yet. When nobody has been here, a way has no acts.
+`<kind>.guess` is a step in a flow, and `<kind>.ask` a query. Both take `case`, and give `case` and:
+
+- **`here_<way>`**, one for each way of being alike: whether anybody has seen how it went. They are at the top of the answer, where a flow's `if` can test one: `{ "if": { "here_place": true }, "next": "known" }`. There is none for all the ways together, since a new place is not known because its act was done elsewhere.
+- **`ways`**, each answered apart: its `state`, its `acts`, which acts are `untried`, and how many old cases are `unreadable`.
+- **`rule`**, the rule that stands here, if any.
+- **`watching_since`**, when this machine first registered the kind. Before that it was not watching, so "never here" is only as old as this.
+
+A way's `state` is the first of these that fits:
+
+| `state` | Meaning |
+|---|---|
+| `witnessed` | Somebody has seen how it went, now or before the thing changed. |
+| `can_never_be_seen` | Nothing could ever show how it goes. |
+| `could_not_tell` | Somebody looked, and could not tell. |
+| `never_here` | Nobody has been here. It is a whole answer, and often the most useful one. |
+| `unreadable` | Something is kept, but none of it, or none of what somebody saw, reads as the kind's types any more. |
+| `not_seen_yet` | It was predicted, and nobody has seen how it went. |
+
+Each act says how many times it `worked`; each time it `failed`, with what happened, what was so at the time, who saw it and when; how many `could_not_tell`; what is `disputed`, where those who saw one thing differ; the predictor's `own_word`; how many predictions are `not_seen`, and how many of those `overdue`; when it was `last` seen; and, in `before`, how it went before the thing changed.
+
+**How often it works** is in `often`, counted by `voices`: the `mean`, the range from `low` to `high` that holds it nineteen times in twenty, and where the share that worked would be `if_unseen_failed` and `if_unseen_worked`. It is null when nothing has been seen since the thing changed.
+
+**A step's lists are short.** A step's answer is the next event's payload, so each list keeps the newest 3 of each different thing that happened, and 10 different ones, and `left_out` says how many it leaves out. The query's lists are whole.
+
+**An app that changes its types keeps what it learned.** A case, or something that happened, that no longer reads is counted as `unreadable` and in nothing else, and the rest still answer.
 
 `rannoch_uncertainty::claims::<K>` gives each prediction that said how sure it was, and whether it came true. Predictions of an amount, which `right` says were missed by so much, are not in it.
 

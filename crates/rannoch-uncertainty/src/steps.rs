@@ -102,8 +102,11 @@ impl<K: Kind> Processor for Guessing<K> {
     type Input = Asked<K>;
     type Output = Answered<K>;
 
+    /// Its lists are cut short: a step's answer is the next event's payload.
     fn up(&self, asked: Asked<K>, _step: Uuid) -> Result<Answered<K>, String> {
-        answer(asked)
+        let Answered { case, guess } = answer(asked)?;
+        let guess = guess.short();
+        Ok(Answered { case, guess })
     }
 
     fn down(&self, _asked: Asked<K>, _step: Uuid) -> Result<(), String> {

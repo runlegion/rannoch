@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "each test binary uses its own part")]
 
 pub(crate) mod door;
+pub(crate) mod kept;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,8 +23,8 @@ use uuid::Uuid;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// The numbers of the app's queries, each kind's `ask`: 4, 24 and 34.
-const READS: &str = "[lane.reads]\ntys = [4, 24, 34]\nbypass = true\n";
+/// The numbers of the app's queries, each kind's `ask`: 4, 24, 34 and 44.
+const READS: &str = "[lane.reads]\ntys = [4, 24, 34, 44]\nbypass = true\n";
 
 /// The migrations of an app that adds this crate: its `build.rs` gathers them from each crate with
 /// tables, as `docs/app-crates.md` says.
