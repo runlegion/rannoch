@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::keep::sql;
-use crate::kind::{Kind, Right, Worked};
+use crate::kind::{Kind, Worked};
 use crate::maths::{Beta, FLAT, Range};
 use crate::queries;
 
@@ -161,15 +161,6 @@ pub struct Sighting {
     pub at: i64,
 }
 
-/// A prediction that said how sure it was, and whether it came true.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Claim {
-    /// How sure it was, from 0 to 1.
-    pub sure: f64,
-    /// Whether it came true, by somebody other than who made it.
-    pub came_true: bool,
-}
-
 /// One thing that was done, or predicted, with everything seen of it.
 struct Been<K: Kind> {
     /// None when the kind no longer reads it.
@@ -216,7 +207,7 @@ struct Tally {
     voices: BTreeMap<(Option<String>, usize), Voice>,
 }
 
-fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
+pub(crate) fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
@@ -534,43 +525,4 @@ pub(crate) fn guess<K: Kind>(conn: &Connection, case: &K::Case) -> Result<Guess,
         rule: K::rule(case),
         watching_since: watching.optional().map_err(sql)?,
     })
-}
-
-/// Each prediction of the kind `K` that said how sure it was, and whether it came true, oldest
-/// first. One of an amount is missed by more or less and is left out. One nobody else has seen the end of is left out, as is one whose witnesses differ or
-/// could not tell, and anything seen before it was predicted.
-///
-/// `conn` is a connection to the app's store, as `rannoch_store::Store::connection` opens.
-///
-/// # Errors
-///
-/// A read the store fails, or a prediction or a sighting that no longer reads as the kind's types.
-pub fn claims<K: Kind>(conn: &Connection) -> Result<Vec<Claim>, String> {
-    let mut select = conn.prepare_cached(queries::CLAIMS).map_err(sql)?;
-    let mut rows = select.query([K::NAME]).map_err(sql)?;
-    // Each claim with what its witnesses make of it: none once two of them differ.
-    let mut found: Vec<(String, f64, Option<bool>)> = Vec::new();
-    while let Some(row) = rows.next().map_err(sql)? {
-        let id: String = row.get(0).map_err(sql)?;
-        let sure: f64 = row.get(1).map_err(sql)?;
-        let says: String = row.get(2).map_err(sql)?;
-        let happened: String = row.get(3).map_err(sql)?;
-        let came_true = match K::right(&read(&says)?, &read(&happened)?) {
-            Right::Yes => true,
-            Right::No => false,
-            Right::MissedBy(_) | Right::CouldNotTell => continue,
-        };
-        match found.last_mut() {
-            Some((last, _, so_far)) if *last == id => {
-                if *so_far != Some(came_true) {
-                    *so_far = None;
-                }
-            }
-            _ => found.push((id, sure, Some(came_true))),
-        }
-    }
-    let claims = found
-        .into_iter()
-        .filter_map(|(_, sure, came_true)| came_true.map(|came_true| Claim { sure, came_true }));
-    Ok(claims.collect())
 }

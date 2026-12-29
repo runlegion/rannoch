@@ -284,7 +284,7 @@ async fn it_was_told_and_then_taken_back() -> Result<()> {
         sure: 0.9,
         came_true: false,
     };
-    assert_eq!(claims::<Door>(&conn)?, [missed]);
+    assert_eq!(claims::<Door>(&conn)?.all, [missed]);
 
     // When the flow that predicted the failure is itself taken back: an event that has its act as
     // its source fails for good
@@ -304,7 +304,7 @@ async fn it_was_told_and_then_taken_back() -> Result<()> {
     let act = push(&front);
     assert_eq!(act["failed"], json!(failed));
     assert_eq!(act["not_seen"], 0);
-    assert_eq!(claims::<Door>(&conn)?, []);
+    assert_eq!(claims::<Door>(&conn)?.all, []);
     assert_eq!(overdue["door"]["waiting"].as_array().map(Vec::len), Some(1));
     app.stop().await
 }

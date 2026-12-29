@@ -42,20 +42,35 @@ impl Alike<'_> {
         by: &str,
         due: i64,
     ) -> Result<String> {
+        self.claimed(conn, about, (by, due), (&Value::Bool(true), None))
+    }
+
+    /// As `predicted_due`, saying `says`, and how sure when it is given.
+    pub(crate) fn claimed(
+        &self,
+        conn: &Connection,
+        about: &Value,
+        (by, due): (&str, i64),
+        (says, sure): (&Value, Option<f64>),
+    ) -> Result<String> {
         let (id, at) = (new_id().to_string(), now().as_millisecond());
-        _uncertainty_predicted::factory()
+        let row = _uncertainty_predicted::factory()
             .row(format!("{id}/0"))
             .id(id.as_str())
             .kind(self.kind)
             .weight(1)
             .about(about.to_string())
-            .says("true")
+            .says(says.to_string())
             .by_whom(by)
             .at(at)
             .due(due)
             .settles("whether it opened")
-            .looks("whoever stands there")
-            .insert(conn)?;
+            .looks("whoever stands there");
+        match sure {
+            Some(sure) => row.sure(sure),
+            None => row,
+        }
+        .insert(conn)?;
         self.keep(conn, &id, &id)?;
         Ok(id)
     }

@@ -203,7 +203,7 @@ async fn what_one_agent_learned_the_next_one_knows() -> Result<()> {
         sure: 0.9,
         came_true: false,
     }];
-    assert_eq!(claims::<Opening>(&conn)?, missed);
+    assert_eq!(claims::<Opening>(&conn)?.all, missed);
 
     // And when the first agent now says that it did open after all, its word is shown as its own,
     // and nothing else changes
@@ -220,7 +220,7 @@ async fn what_one_agent_learned_the_next_one_knows() -> Result<()> {
     );
     after["ways"][0]["acts"][0]["own_word"] = json!([]);
     assert_eq!(after, answer);
-    assert_eq!(claims::<Opening>(&conn)?, missed);
+    assert_eq!(claims::<Opening>(&conn)?.all, missed);
     app.stop().await
 }
 
@@ -287,7 +287,7 @@ async fn sean_says_never_do_that() -> Result<()> {
     });
     app.send(23, answered)?;
     world.until_done(23, 1).await?;
-    let judged = claims::<Asking>(&conn)?;
+    let judged = claims::<Asking>(&conn)?.all;
     assert_eq!(judged.len(), 1);
 
     // When Sean says that it went badly, and two events carry the same words to the app
@@ -319,7 +319,7 @@ async fn sean_says_never_do_that() -> Result<()> {
 
     // And nobody's predictions are judged any better or worse for it
     assert_eq!(act["not_seen"], 0);
-    assert_eq!(claims::<Asking>(&conn)?, judged);
+    assert_eq!(claims::<Asking>(&conn)?.all, judged);
     app.stop().await
 }
 
