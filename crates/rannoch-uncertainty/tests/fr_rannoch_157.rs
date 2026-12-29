@@ -387,7 +387,7 @@ async fn a_witness_that_likes_long_answers() -> Result<()> {
 
     // Then it is told that this witness cannot say no, and which kind it belongs to
     assert_eq!(refused, Err(Refusal::CannotSayNo("writing")));
-    let said = refused.err().map(|r| r.to_string()).unwrap_or_default();
+    let said = refused.unwrap_err().to_string();
     assert!(
         said.contains("writing") && said.contains("does not say no"),
         "{said}"
@@ -395,8 +395,10 @@ async fn a_witness_that_likes_long_answers() -> Result<()> {
 
     // And no flow of the app can predict that kind of thing
     assert!(names.iter().all(|name| registry.ty(name).is_none()));
-    let unwired = Wired::<u16, Value>::read(registry);
-    let why = unwired.err().map(|e| e.to_string()).unwrap_or_default();
+    let Err(unwired) = Wired::<u16, Value>::read(registry) else {
+        return Err("a flow was wired to a kind that was refused".into());
+    };
+    let why = unwired.to_string();
     assert!(why.contains("writing.predict"), "{why}");
 
     // When it is given a witness that can say no, but a number that something else already has,
