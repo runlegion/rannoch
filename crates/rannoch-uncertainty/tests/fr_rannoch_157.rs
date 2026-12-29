@@ -14,7 +14,9 @@ use rannoch_core::forgr::Override::Pick;
 use rannoch_core::forgr::{_uncertainty_alike, _uncertainty_predicted, _uncertainty_seen};
 use rannoch_flow::Wired;
 use rannoch_processor::{Processor, Refused, Registry};
-use rannoch_uncertainty::{Claim, Kind, Predicted, Refusal, Right, Seen, Worked, claims, register};
+use rannoch_uncertainty::{
+    Claim, Kind, Predicted, Refusal, Right, Seen, Worked, claims, register, waiting,
+};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -437,4 +439,92 @@ async fn a_witness_that_likes_long_answers() -> Result<()> {
     assert!(names.iter().all(|name| registry.ty(name).is_some()));
     assert!(Wired::<u16, Value>::read(registry).is_ok());
     Ok(())
+}
+
+/// Crediting a step of a mission from an object that several classes share.
+#[derive(Debug)]
+struct Crediting;
+
+impl Kind for Crediting {
+    const NAME: &'static str = "crediting";
+    const DUE: Duration = Duration::from_secs(60);
+    const SETTLES: &'static str = "nothing";
+    const LOOKS: &'static str = "nobody";
+    type Case = String;
+    type Says = bool;
+    type Happened = bool;
+
+    fn act(_: &String) -> String {
+        "credit".to_owned()
+    }
+    fn alike(step: &String) -> Vec<(&'static str, String)> {
+        vec![("step", step.clone())]
+    }
+    fn can_be_seen(_: &String) -> bool {
+        false
+    }
+    fn worked(_: &String, right: &bool) -> Worked {
+        if *right { Worked::Yes } else { Worked::No }
+    }
+    fn right(says: &bool, right: &bool) -> Right {
+        if says == right { Right::Yes } else { Right::No }
+    }
+    fn known_bad() -> (String, bool, bool) {
+        ("another's step".to_owned(), true, false)
+    }
+}
+
+/// Counts what it does, and what is taken back.
+#[derive(Default)]
+struct Doing(Arc<AtomicU32>, Arc<AtomicU32>);
+
+impl Processor for Doing {
+    type Input = Value;
+    type Output = Value;
+
+    fn up(&self, input: Value, _: Uuid) -> std::result::Result<Value, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(input)
+    }
+    fn down(&self, _: Value, _: Uuid) -> std::result::Result<(), String> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Scenario: Nobody will ever know (01a2c35d-4af5-7bd6-8e32-166c4f73f2cb).
+#[tokio::test(start_paused = true)]
+async fn nobody_will_ever_know() -> Result<()> {
+    let _one = one_at_a_time().await;
+    // Given a flow that predicts and then acts, about something that can never be seen
+    let flow = r#"{ "name": "credit", "steps": [ { "do": "crediting.predict", "next": "do" }, { "do": "do" } ] }"#;
+    let world = World::new("nobody", &[("credit.json", flow)])?;
+    let mut registry = Registry::default();
+    register::<Crediting, _>(&mut registry, [41, 42, 43, 44])?;
+    waiting(&mut registry, 5)?;
+    let doing = Doing::default();
+    let (done, taken_back) = (Arc::clone(&doing.0), Arc::clone(&doing.1));
+    registry.register("do", 45, doing)?;
+    let app = world.start(registry)?;
+
+    // When an event runs through the flow
+    let thought = json!({ "case": "step 2", "says": true, "sure": 0.8, "by": "an agent" });
+    app.send(42, thought)?;
+    world.settle().await?;
+
+    // Then the act is done, and nothing is retried or taken back
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+    assert_eq!(taken_back.load(Ordering::SeqCst), 0);
+    let predicting = world.events(42)?;
+    let statuses: Vec<i64> = predicting.iter().map(|(_, status, _)| *status).collect();
+    assert_eq!(statuses, [0, 1, 2]);
+
+    // And nothing about it is ever listed as overdue
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert_eq!(app.ask(5, json!({})).await?, json!({}));
+
+    // And whoever asks about it is told that it can never be seen
+    let answer = app.ask(44, json!({ "case": "step 2" })).await?;
+    assert_eq!(answer["ways"][0]["state"], "can_never_be_seen");
+    app.stop().await
 }

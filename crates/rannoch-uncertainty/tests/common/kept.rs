@@ -31,6 +31,17 @@ impl Alike<'_> {
 
     /// A prediction of `about` by `by`, due now; its id.
     pub(crate) fn predicted(&self, conn: &Connection, about: &Value, by: &str) -> Result<String> {
+        self.predicted_due(conn, about, by, now().as_millisecond())
+    }
+
+    /// As `predicted`, its answer due at `due`.
+    pub(crate) fn predicted_due(
+        &self,
+        conn: &Connection,
+        about: &Value,
+        by: &str,
+        due: i64,
+    ) -> Result<String> {
         let (id, at) = (new_id().to_string(), now().as_millisecond());
         _uncertainty_predicted::factory()
             .row(format!("{id}/0"))
@@ -41,7 +52,9 @@ impl Alike<'_> {
             .says("true")
             .by_whom(by)
             .at(at)
-            .due(at)
+            .due(due)
+            .settles("whether it opened")
+            .looks("whoever stands there")
             .insert(conn)?;
         self.keep(conn, &id, &id)?;
         Ok(id)

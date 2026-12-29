@@ -82,3 +82,17 @@ AND (SELECT sum(q.weight) FROM _uncertainty_predicted q WHERE q.id = p.id) > 0
 AND s.weight = 1 AND s.source <> p.by_whom
 AND (SELECT sum(t.weight) FROM _uncertainty_seen t WHERE t.step = s.step) > 0
 GROUP BY p.id, s.id HAVING min(s.at) >= p.at ORDER BY p.at, p.id, s.id";
+
+/// The predictions that stand, whose answer was due before `?1`, and that nobody but the
+/// predictor has seen the end of, of the kind `?2` or, when it is null, of every kind; the longest
+/// overdue first.
+pub(crate) const OVERDUE: &str = "SELECT p.id, p.kind, p.about, p.says, p.sure, p.by_whom,
+p.settles, p.looks, p.due
+FROM _uncertainty_predicted p
+WHERE p.weight = 1 AND p.due < ?1 AND (?2 IS NULL OR p.kind = ?2)
+AND p.at = (SELECT max(q.at) FROM _uncertainty_predicted q WHERE q.id = p.id AND q.weight = 1)
+AND (SELECT sum(q.weight) FROM _uncertainty_predicted q WHERE q.id = p.id) > 0
+AND NOT EXISTS (SELECT 1 FROM _uncertainty_seen s
+WHERE s.predicted = p.id AND s.weight = 1 AND s.source <> p.by_whom
+AND (SELECT sum(t.weight) FROM _uncertainty_seen t WHERE t.step = s.step) > 0)
+GROUP BY p.id ORDER BY p.due, p.id";

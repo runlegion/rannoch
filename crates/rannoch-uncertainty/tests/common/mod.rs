@@ -23,8 +23,8 @@ use uuid::Uuid;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// The numbers of the app's queries, each kind's `ask`: 4, 24, 34 and 44.
-const READS: &str = "[lane.reads]\ntys = [4, 24, 34, 44]\nbypass = true\n";
+/// The numbers of the app's queries: each kind's `ask`, 4, 24, 34 and 44, and what is overdue, 5.
+const READS: &str = "[lane.reads]\ntys = [4, 5, 24, 34, 44]\nbypass = true\n";
 
 /// The migrations of an app that adds this crate: its `build.rs` gathers them from each crate with
 /// tables, as `docs/app-crates.md` says.
@@ -104,6 +104,56 @@ impl World {
             store.apply()?;
         }
         Ok(Self { db, store })
+    }
+
+    /// The same app, starting again over the store it had: a process has one store at a time.
+    pub(crate) fn again(&self) -> Result<Self> {
+        let store = Arc::new(Store::new(self.db.clone(), migrator()?));
+        let db = self.db.clone();
+        Ok(Self { db, store })
+    }
+
+    /// A machine that keeps what this one keeps, for now.
+    pub(crate) fn copy(&self) -> Result<Self> {
+        let db = self.db.with_file_name(format!("{}.db", new_id()));
+        let conn = self.connection()?;
+        conn.execute("VACUUM INTO ?1", [db.to_string_lossy()])?;
+        let store = Arc::new(Store::new(db.clone(), migrator()?));
+        Ok(Self { db, store })
+    }
+
+    /// Brings to this machine each row of this crate's that `from` has and it has not, but for
+    /// what is about one machine, as an app that joins machines does.
+    pub(crate) fn bring(&self, from: &Self) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute("ATTACH ?1 AS other", [from.db.to_string_lossy()])?;
+        for table in [
+            "_uncertainty_predicted",
+            "_uncertainty_seen",
+            "_uncertainty_alike",
+        ] {
+            let sql = format!(
+                "INSERT INTO main.{table} SELECT * FROM other.{table} WHERE true ON CONFLICT DO NOTHING"
+            );
+            conn.execute(&sql, [])?;
+        }
+        Ok(())
+    }
+
+    /// Waits until every event has run to a result, or has failed for good and been taken back.
+    pub(crate) async fn settle(&self) -> Result<()> {
+        let sql = "SELECT count(*) FROM _events e WHERE status = 0 AND NOT EXISTS
+            (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))";
+        let mut quiet = 0;
+        for _ in 0..4000 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let left: i64 = self.connection()?.query_row(sql, [], |r| r.get(0))?;
+            quiet = if left == 0 { quiet + 1 } else { 0 };
+            if quiet == 3 {
+                return Ok(());
+            }
+        }
+        Err("the app did not settle within 200 s of the frozen clock".into())
     }
 
     /// A connection to the app's store.

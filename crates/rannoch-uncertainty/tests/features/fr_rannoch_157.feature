@@ -27,3 +27,11 @@ Feature: An app says what it expects, and a witness says what happened
     And no flow of the app can predict that kind of thing
     When it is given a witness that can say no, but a number that something else already has
     Then it is told so, and still no flow can predict that kind of thing
+
+  @module-rannoch-uncertainty @criterion-01a2c35d-4af5-7bd6-8e32-166c4f73f2cb
+  Scenario: Nobody will ever know
+    Given a flow that predicts and then acts, about something that can never be seen
+    When an event runs through the flow
+    Then the act is done, and nothing is retried or taken back
+    And nothing about it is ever listed as overdue
+    And whoever asks about it is told that it can never be seen

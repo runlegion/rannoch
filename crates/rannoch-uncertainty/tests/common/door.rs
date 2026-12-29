@@ -13,7 +13,7 @@ pub(crate) struct Door;
 
 impl Kind for Door {
     const NAME: &'static str = "door";
-    const DUE: Duration = Duration::from_secs(3600);
+    const DUE: Duration = Duration::from_secs(60);
     const SETTLES: &'static str = "whether it opened";
     const LOOKS: &'static str = "whoever stands there";
     type Case = String;

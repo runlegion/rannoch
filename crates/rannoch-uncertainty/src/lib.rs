@@ -13,6 +13,9 @@
 //! - `<kind>.witness`: keeps what somebody saw. It is told what happened, and never whether that
 //!   was right.
 //!
+//! [`waiting`] gives an app one more query, `uncertainty.overdue`: every prediction, of every kind,
+//! that nobody has looked at in time.
+//!
 //! The witness is not the predictor: what the predictor says of its own prediction is shown and
 //! counts for nothing. Whether an act worked, and whether a prediction came true, are worked out
 //! on reading, from what the kind says of what happened. [`claims`] gives each claim that said how
@@ -71,12 +74,16 @@ mod guess;
 mod keep;
 mod kind;
 mod maths;
+mod overdue;
 mod queries;
 mod steps;
+#[cfg(test)]
+mod takeback;
 
 pub use guess::{Act, Before, Claim, Guess, LeftOut, Often, Sighting, State, Way, claims};
 pub use kind::{Kind, Right, Worked};
 pub use maths::{Beta, FLAT, Range};
+pub use overdue::{Of, Overdue, Waiting, waiting};
 pub use steps::{Asked, Open, Predicted, Refusal, Seen, Thought, register};
 
 /// Where this crate's migratr migrations directory is, for the app's `build.rs`.
