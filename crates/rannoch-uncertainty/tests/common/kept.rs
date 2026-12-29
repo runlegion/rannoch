@@ -55,10 +55,22 @@ impl Alike<'_> {
         happened: &Value,
         (source, at): (&str, i64),
     ) -> Result<()> {
+        self.told(conn, (about, of, None), happened, (source, at))
+    }
+
+    /// As `seen`, under the name `name` when it stands alone.
+    pub(crate) fn told(
+        &self,
+        conn: &Connection,
+        (about, of, name): (&Value, Option<&str>, Option<&str>),
+        happened: &Value,
+        (source, at): (&str, i64),
+    ) -> Result<()> {
         let step = new_id().to_string();
-        let id = match of {
-            Some(of) => format!("{of}|{source}|{happened}"),
-            None => step.clone(),
+        let id = match (of, name) {
+            (Some(of), _) => format!("{of}|{source}|{happened}"),
+            (None, Some(name)) => format!("{source}|{name}"),
+            (None, None) => step.clone(),
         };
         let row = _uncertainty_seen::factory()
             .row(format!("{id}/{step}/0"))
