@@ -177,6 +177,28 @@ impl T {
     let t = T::new(); t.say("Ana -knows-> Ben  since 2012-01-01  says Ana"); t.say("Ana -knows-> Ben  since 2012-01-01  until 2015-01-01  says Ana"); assert!(!t.yes("Ana -knows-> Ben"));
 }
 
+// Eavesdrop's: a day is yes when a span that was told covers it.
+#[test] fn b8_spans_that_overlap_each_keep_their_own_end() {
+    let mut x = 7u64; let mut roll = move |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20) % n }; let (mut yes, mut asked) = (0, 0);
+    for _ in 0..200 {
+        let t = T::new(); let spans: Vec<(u64, u64)> = (0..2 + roll(2)).map(|_| { let s = 2000 + roll(18); (s, s + 1 + roll(8)) }).collect();
+        for (s, u) in &spans { t.say(&format!("Ana -knows-> Ben  since {s}-01-01  until {u}-01-01  says Ana")); }
+        for y in (2000..2026).step_by(3) { let want = spans.iter().any(|(s, u)| *s <= y && y < *u); asked += 1; yes += usize::from(want); assert_eq!(t.yes(&format!("Ana -knows-> Ben  as of {y}-06-01")), want, "{spans:?} {y}"); }
+    }
+    assert!(yes > 300 && yes < asked);
+}
+#[test] fn b9_what_can_shorten_a_span() {
+    let start = || { let t = T::new(); let n = t.a.say(Uuid::now_v7(), "Ana -knows-> Ben  since 2012-01-01  until 2020-01-01  says Ana").unwrap().names; (t, n) }; let q = "Ana -knows-> Ben  as of 2017-01-01"; let late = "Ana -knows-> Ben  as of 2023-01-01";
+    let (t, _) = start(); assert!(t.yes(q)); t.say("Ana -knows-> Ben  until 2015-01-01  says Ana"); assert!(!t.yes(q));
+    let (t, n) = start(); t.a.wrong(Uuid::now_v7(), &n[1], "Ana", &[]).unwrap(); assert!(t.yes(late)); t.say("Ana -knows-> Ben  since 2012-01-01  until 2015-01-01  says Ana"); assert!(!t.yes(q));
+}
+#[test] fn b10_a_day_and_a_moment_meet() {
+    let t = T::new(); t.say("Ana -knows-> Ben  since 2012-01-01  says Ana"); t.say("Ana -knows-> Ben  since 2012-01-01T00:00:00Z  until 2015-01-01  says Ana"); assert!(!t.yes("Ana -knows-> Ben  as of 2017-01-01")); assert_eq!(t.ask("Ana -knows-> Ben  as of 2013-01-01").found[0].behind[0][0].since.as_deref(), Some("2012-01-01"));
+}
+#[test] fn c8_wrong_and_stopped_say_when_a_teller_is_also_a_name() {
+    let t = T::new(); let n = t.say("game -about-> lag  says bob"); t.say("p1 -name-> bob  says forum"); assert_eq!(t.a.stopped(Uuid::now_v7(), &n, "2026-07-01", "bob", &[]).unwrap().also[0].names, ["p1"]); assert_eq!(t.a.wrong(Uuid::now_v7(), &n, "bob", &[]).unwrap().also[0].names, ["p1"]);
+}
+
 #[test] fn a3_three_different_answers() {
     let t = T::new(); t.say("Ana -knows-> Ben  says Ana");
     assert_eq!(t.no("Ana -knwos-> ?x"), Refused::NoSuchWord("knwos".into()));

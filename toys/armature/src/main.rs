@@ -32,10 +32,10 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
         "help" => println!("{HELP}"),
         "words" => for w in WORDS { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}") } },
         "say" => { let s = a.say(Uuid::now_v7(), rest)?; println!("  told  [{}]{}", s.names.join("] ["), match s.ended { Some(0) => "  but it ends nothing that was said so far", _ => "" }); more(&s.also); }
-        "wrong" => { let (name, who) = rest.trim().split_once(' ').ok_or_else(|| Refused::NotUnderstood("wrong needs a telling's name, and who says so".into()))?; println!("  told  [{}]", a.wrong(Uuid::now_v7(), name, who.trim(), &[])?); }
+        "wrong" => { let (name, who) = rest.trim().split_once(' ').ok_or_else(|| Refused::NotUnderstood("wrong needs a telling's name, and who says so".into()))?; let s = a.wrong(Uuid::now_v7(), name, who.trim(), &[])?; println!("  told  [{}]", s.names[0]); more(&s.also); }
         "open" => match a.open(rest.trim())? { Opened::Undone => println!("  undone"), Opened::Told { telling, wrong, stopped } => { println!("  {}", told(&telling)); for (what, ts) in [("we were wrong", wrong), ("it stopped", stopped)] { for t in ts { println!("    {what}: {}", told(&t)); } } } },
         "rests" => { let r = a.rests_on(rest.trim().trim_start_matches("on "))?; if r.came.is_empty() { println!("  nothing found"); } for t in &r.came { println!("  {}", told(t)); } more(&r.also); }
-        "stopped" => { let p: Vec<&str> = rest.split_whitespace().collect(); let [name, until, who] = p[..] else { return Err(Refused::NotUnderstood("stopped needs a telling's name, a day, and who says so".into())) }; println!("  told  [{}]", a.stopped(Uuid::now_v7(), name, until, who, &[])?); }
+        "stopped" => { let p: Vec<&str> = rest.split_whitespace().collect(); let [name, until, who] = p[..] else { return Err(Refused::NotUnderstood("stopped needs a telling's name, a day, and who says so".into())) }; let s = a.stopped(Uuid::now_v7(), name, until, who, &[])?; println!("  told  [{}]", s.names[0]); more(&s.also); }
         _ => {
             let r = a.ask(&lines(line))?;
             if r.found.is_empty() { println!("  nothing found"); }

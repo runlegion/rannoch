@@ -109,10 +109,15 @@ fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refus
             other => return Err(no(format!("I do not know what {other} adds here. A name of more than one word needs quotes. After an arrow come: as of, known, since, until, says, from"))),
         };
         if slot.is_some() { return Err(no(format!("{what} is written twice"))); }
-        *slot = Some(r.when(&what)?);
+        let when = r.when(&what)?; *slot = Some(if what == "since" || what == "until" { start(when) } else { when });
     }
     Ok(l)
 }
 
-/// A day or a moment, as `until` and the rest take it.
-pub fn when(what: &str, text: &str) -> Result<String, Refused> { Read { rest: text, unnamed: &mut 0, given: &[] }.when(what) }
+const MIDNIGHT: &str = "T00:00:00.000Z";
+/// What begins or ends on a day does so as the day begins.
+fn start(t: String) -> String { if t.len() == 10 { t + MIDNIGHT } else { t } }
+/// The same, as it would be written.
+pub fn day(t: String) -> String { t.strip_suffix(MIDNIGHT).map_or(t.clone(), str::to_owned) }
+/// When something ended, read as `until` is.
+pub fn until(text: &str) -> Result<String, Refused> { Ok(start(Read { rest: text, unnamed: &mut 0, given: &[] }.when("until")?)) }

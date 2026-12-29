@@ -94,3 +94,15 @@ This replaces three lines of round 3: that a thing's mark cannot be given as ano
 - A line that was refused is not said. The app has to say it again, with the thing.
 
 Timings are as before for asking. Saying 100,000 things now takes 8.4 s, about 0.08 ms each, since every end, teller and source is checked for being a name. Not looked into.
+
+# Round 5: eavesdrop and legion on round 4 (2026-12-29)
+
+Legion: 7 of 7 on its talk, and no answer left that changes without showing it. Eavesdrop on the Mac: the 85-post thread right, with names as marks and with marks and names, in four orders each. It found one more: when one person told two spans that overlap, the earlier end cut off the later span. 345 of 4,000 days were wrong, all "nothing found". The random questions could not see it, for the histories seldom had two such spans.
+
+**"Since, until" is now one thing said, with an end of its own.** That end is the end of the telling it came with, and of what the same teller said to begin inside the span with no end of its own. Eavesdrop proposed a condition on the old rule, by which the later of two ends wins. This does the same for its cases and needs no choice between ends. A plain `until`, or marking the old end wrong, still shortens a span.
+
+Also from eavesdrop:
+- What begins or ends on a day does so as the day begins, so a day and a moment meet. That also settles the case of round 1 that starts and stops within one day: it is refused, for it stopped as it began.
+- `wrong` and `stopped` now say when the one who says so is also a name.
+
+35 tests pass. A third of the random histories now have many spans by one teller about one arrow: 6,000 questions, 0 wrong, and 21 wrong with the old rule put back. No arrow has changed since `nothing` in round 1.
