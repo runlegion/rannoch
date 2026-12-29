@@ -19,4 +19,4 @@ What stands at the ends of an arrow is a thing, by a mark of its own that the ap
     say p1 -location-> garden  says p1
     Ana -location-> ?
 
-You ask by the name and are answered with one. When a name fits two things, it asks which. When you say something, say the thing.
+You ask by the name and are answered with one. When a name fits two things, it asks which. When you say something, say the thing. The same goes for who says so and where it came from.

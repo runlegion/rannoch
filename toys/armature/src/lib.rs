@@ -51,12 +51,19 @@ pub enum Opened { Told { telling: Telling, /** We were wrong about it, as these 
 
 /// What saying a line did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Said { /** The names of what was told. */ pub names: Vec<String>, /** With `until`: how many tellings it ended. None ended may be a slip, or the start may not have been heard yet. */ pub ended: Option<usize> }
+pub struct Said { /** The names of what was told. */ pub names: Vec<String>, /** With `until`: how many tellings it ended. None ended may be a slip, or the start may not have been heard yet. */ pub ended: Option<usize>, /** What was written as a thing and is also a name. */ pub also: Vec<Also> }
 
 /// One way the question holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found { pub names: BTreeMap<String, String>, /** For each line, the tellings behind it. For a line that keeps going, a shortest trail, in order. */ pub behind: Vec<Vec<Telling>> }
 
+/// Something written as a thing is also the name of others. The thing itself was meant, unless you say otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Also { pub written: String, pub names: Vec<String> }
+/// What came from a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rests { pub came: Vec<Telling>, pub also: Vec<Also> }
+
 /// What was found. Nothing found is an answer, with no `found`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer { pub found: Vec<Found>, /** What each thing found is called now, for those that have a name. */ pub called: BTreeMap<String, Vec<String>>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }
+pub struct Answer { pub found: Vec<Found>, /** What was written as a thing and is also a name. */ pub also: Vec<Also>, /** What each thing found is called now, for those that have a name. */ pub called: BTreeMap<String, Vec<String>>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }

@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc};
 use uuid::Uuid;
 
-#[derive(Clone, Debug)] enum What { Said { a: usize, w: usize, b: usize, since: Option<u32> }, Stopped { a: usize, w: usize, b: usize, at: u32, span: bool }, Wrong(String), Ended { of: String, at: u32 } }
+#[derive(Clone, Debug)] enum What { Said { a: usize, w: usize, b: usize, since: Option<u32> }, Stopped { a: usize, w: usize, b: usize, at: u32, span: Option<u32> }, Wrong(String), Ended { of: String, at: u32 } }
 #[derive(Clone, Debug)] struct Told { order: usize, name: String, step: Uuid, what: What, learned: u32, who: usize, from: Vec<String>, undone: bool }
 const T: [&str; 4] = ["a", "b", "c", "d"]; const W: [&str; 2] = ["knows", "about"]; const WHO: [&str; 3] = ["Ana", "Ben", "Cy"];
 fn day(d: u32) -> String { format!("2026-06-{d:02}") }
@@ -19,7 +19,7 @@ fn hold(all: &[Told], q: &Q, now: u32, undated: bool) -> BTreeMap<(usize, usize)
         if *w != q.w || !stands(all, t, known) || q.says.is_some_and(|s| s != t.who) || q.from.as_ref().is_some_and(|f| !t.from.contains(f)) { continue; }
         match since { None if undated => {} None if q.as_of.is_some() => continue, None => {} Some(_) if undated => continue, Some(s) if *s > at => continue, Some(_) => {} }
         let ended = all.iter().any(|u| match &u.what {
-            What::Stopped { a: x, w: y, b: z, at: e, span } => (x, y, z) == (a, w, b) && u.who == t.who && *e <= at && since.map_or(u.order > t.order && !span, |s| *e > s),
+            What::Stopped { a: x, w: y, b: z, at: e, span } => (x, y, z) == (a, w, b) && u.who == t.who && *e <= at && match (since, span) { (Some(s), Some(from)) => *e > *s && s >= from, (Some(s), None) => *e > *s, (None, Some(_)) => false, (None, None) => u.order > t.order },
             What::Ended { of, at: e } => *of == t.name && *e <= at && since.is_none_or(|s| *e > s),
             _ => false,
         } && stands(all, u, known));
@@ -31,11 +31,13 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
 
 #[test] fn a5_as_reading_every_telling_by_hand() {
     let mut x = 20_261_229u64; let mut roll = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; ((x >> 20) % n as u64) as usize };
-    let (mut asked, mut full, mut refused, mut wrong, mut trails, mut undated, mut nothings) = (0, 0, 0, vec![], 0, 0, 0);
+    let (mut asked, mut full, mut refused, mut wrong, mut trails, mut undated, mut nothings, mut which) = (0, 0, 0, vec![], 0, 0, 0, 0);
     for h in 0..500 {
         let clock = Rc::new(RefCell::new(1u32));
         let make = || { let c = clock.clone(); Armature::new(Connection::open_in_memory().unwrap(), &[Word::Schema("knows"), Word::Schema("about")]).unwrap().with_clock(move || format!("{}T12:00:00.000Z", day(*c.borrow()))) };
         let m = [make(), make()]; let mut all: Vec<Told> = vec![]; let mut steps: Vec<(Uuid, usize)> = vec![];
+        // Some things have names, and some names are shared.
+        let mut names: Vec<Vec<&str>> = vec![vec![]; 4]; for (i, has) in names.iter_mut().enumerate() { for n in ["N", "M", "O"] { if roll(4) == 0 { m[roll(2)].say(Uuid::now_v7(), &format!("{} -name-> {n}  says z", T[i])).unwrap(); has.push(n); } } }
         for _ in 0..14 {
             if roll(3) == 0 { let mut c = clock.borrow_mut(); *c = (*c + 1 + roll(4) as u32).min(28); }
             let now = *clock.borrow(); let mc = roll(2); let step = Uuid::now_v7(); let who = roll(3);
@@ -49,7 +51,7 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
                 7 | 8 => { let (a, w, b) = if all.is_empty() { (a, w, b) } else { match &all[roll(all.len())].what { What::Said { a, w, b, .. } => (*a, *w, *b), _ => (a, w, b) } }; let at = 2 + roll(27) as u32; let since = (roll(3) == 0).then(|| 1 + roll(at as usize - 1) as u32);
                     let mut ns = m[mc].say(step, &format!("{} -{}-> {}{}  until {}  says {}{from_text}", T[a], W[w], T[b], since.map(|d| format!("  since {}", day(d))).unwrap_or_default(), day(at), WHO[who])).unwrap().names; let n = ns.pop().unwrap();
                     if since.is_some() { all.push(Told { order: all.len(), name: ns.remove(0), step, what: What::Said { a, w, b, since }, learned: now, who, from: from.clone(), undone: false }); }
-                    all.push(Told { order: all.len(), name: n, step, what: What::Stopped { a, w, b, at, span: since.is_some() }, learned: now, who, from, undone: false }); steps.push((step, mc)); }
+                    all.push(Told { order: all.len(), name: n, step, what: What::Stopped { a, w, b, at, span: since }, learned: now, who, from, undone: false }); steps.push((step, mc)); }
                 9 if !mine.is_empty() => { let i = mine[roll(mine.len())]; let at = 1 + roll(28) as u32; if let What::Said { since, .. } = &all[i].what && since.is_none_or(|s| at > s) { let of = all[i].name.clone();
                     let n = m[mc].stopped(step, &of, &day(at), WHO[who], &from.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
                     all.push(Told { order: all.len(), name: n, step, what: What::Ended { of, at }, learned: now, who, from, undone: false }); steps.push((step, mc)); } }
@@ -68,9 +70,9 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
                 let froms: Vec<String> = all.iter().filter(|t| !t.undone).flat_map(|t| t.from.clone()).collect();
                 Q { l, w: roll(2), r, names: (ln, rn), plus: roll(3) == 0, back, as_of: (roll(3) == 0).then(|| 1 + roll(28) as u32), known: (roll(3) == 0).then(|| 1 + roll(28) as u32), says: (roll(5) == 0).then(|| roll(3)), from: if roll(6) == 0 && !froms.is_empty() { Some(froms[roll(froms.len())].clone()) } else { None } } }).collect();
             // As written, an unknown without a name is numbered in the order it is read.
-            let mut seen = 0; let mut qs = qs; let mut text = String::new();
+            let mut seen = 0; let mut shared = false; let mut qs = qs; let mut text = String::new();
             for q in &mut qs {
-                let mut w = |i: Option<usize>, name: &mut String| if let Some(i) = i { T[i].to_owned() } else if name.parse::<u32>().is_ok() { seen += 1; *name = seen.to_string(); "?".to_owned() } else { format!("?{name}") };
+                let mut w = |i: Option<usize>, name: &mut String| if let Some(i) = i { if roll(2) == 0 && !names[i].is_empty() { let n = names[i][roll(names[i].len())]; shared |= names.iter().filter(|h| h.contains(&n)).count() > 1; n.to_owned() } else { T[i].to_owned() } } else if name.parse::<u32>().is_ok() { seen += 1; *name = seen.to_string(); "?".to_owned() } else { format!("?{name}") };
                 let (l, r); if q.back { r = w(q.r, &mut q.names.1); l = w(q.l, &mut q.names.0); } else { l = w(q.l, &mut q.names.0); r = w(q.r, &mut q.names.1); }
                 let p = if q.plus { "+" } else { "" };
                 text += &if q.back { format!("{r} <-{}-{p} {l}", W[q.w]) } else { format!("{l} -{}->{p} {r}", W[q.w]) };
@@ -83,11 +85,12 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
             let none = (roll(3) == 0 && !named.is_empty()).then(|| (named[roll(named.len())].clone(), roll(2), roll(2) == 0, (roll(3) == 0).then(|| 1 + roll(28) as u32)));
             if let Some((n, w, ahead, as_of)) = &none { text += &if *ahead { format!("?{n} -{}-> nothing", W[*w]) } else { format!("?{n} <-{}- nothing", W[*w]) }; if let Some(d) = as_of { text += &format!("  as of {}", day(*d)); } text.push('\n'); }
             asked += 1;
-            if let Some(f) = qs.iter().find_map(|q| q.from.clone()) { let got: BTreeSet<String> = one.rests_on(&f).unwrap().into_iter().map(|t| t.name).collect(); let want: BTreeSet<String> = all.iter().filter(|t| !t.undone && t.from.contains(&f)).map(|t| t.name.clone()).collect(); if got != want { wrong.push(format!("{h}: rests on {f}")); } }
-            let heard = |i: usize| all.iter().any(|t| !t.undone && matches!(&t.what, What::Said { a, b, .. } | What::Stopped { a, b, .. } if *a == i || *b == i));
+            if let Some(f) = qs.iter().find_map(|q| q.from.clone()) { let got: BTreeSet<String> = one.rests_on(&f).unwrap().came.into_iter().map(|t| t.name).collect(); let want: BTreeSet<String> = all.iter().filter(|t| !t.undone && t.from.contains(&f)).map(|t| t.name.clone()).collect(); if got != want { wrong.push(format!("{h}: rests on {f}")); } }
+            let heard = |i: usize| !names[i].is_empty() || all.iter().any(|t| !t.undone && matches!(&t.what, What::Said { a, b, .. } | What::Stopped { a, b, .. } if *a == i || *b == i));
             let missing = qs.iter().any(|q| [q.l, q.r].into_iter().flatten().any(|i| !heard(i)) || q.says.is_some_and(|s| !all.iter().any(|t| !t.undone && t.who == s)));
             let (got, other) = (one.ask(&text), two.ask(&text));
             if got != other { wrong.push(format!("{h}: the two orders differ: {text}")); continue; }
+            if shared { which += 1; if !matches!(got, Err(Refused::WhichOne(..) | Refused::NoSuchThing(_))) { wrong.push(format!("{h}: {text}: expected which one, got {got:?}")); } continue; }
             if missing { refused += 1; if !matches!(got, Err(Refused::NoSuchThing(_))) { wrong.push(format!("{h}: {text}: expected no such thing, got {got:?}")); } continue; }
             let got = match got { Ok(a) => a, Err(e) => { wrong.push(format!("{h}: {text}: {e}")); continue } };
             let held: Vec<_> = qs.iter().map(|q| hold(&all, q, now, false)).collect(); let near: Vec<BTreeSet<_>> = held.iter().map(|p| p.keys().copied().collect()).collect();
@@ -113,7 +116,7 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
             undated += left; if left != got.undated { wrong.push(format!("{h}: {text} undated {} want {left}", got.undated)); }
         }
     }
-    println!("{asked} asked, {full} with something found, {refused} no such thing, {trails} trails, {undated} undated, {nothings} where nothing chose, {} wrong", wrong.len());
+    println!("{asked} asked, {full} with something found, {refused} no such thing, {which} which one, {trails} trails, {undated} undated, {nothings} where nothing chose, {} wrong", wrong.len());
     for w in wrong.iter().take(6) { println!("{w}"); }
     assert!(wrong.is_empty() && full > 1000 && trails > 500);
 }

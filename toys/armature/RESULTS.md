@@ -74,3 +74,23 @@ Legion: 32 statements, 130 tellings, 7 of 7 questions right on rounds 1 and 2. E
 - Joining two machines can bring together a mark and another thing's name that are the same. The mark then wins.
 
 Going in and out by names was not in the random histories, only in written tests. Timings are as before, but for saying 100,000 things: 4.3 s, from 1.7 s, because each one is now checked for being a name.
+
+# Round 4: legion and eavesdrop on round 3 (2026-12-29)
+
+Legion's talk with 34 marked things: 7 of 7 right. Eavesdrop's 455-post thread with marks: 1,618 statements, none refused, and 882 questions by name all right. Both say that refusing a name when saying is right. No arrow changed. Now 31 tests pass; the 6,000 random questions have names in them, are 0 wrong, and 969 of them are rightly answered with "which one?". Five faults put in on purpose were all caught.
+
+| Found | Now |
+|---|---|
+| Both: names were put right in the arrows, but `says`, `from` and `rests on` still took a bare name, so one Ana's stop ended what another Ana said | One rule everywhere: the thing itself when saying, a name when asking |
+| Eavesdrop: a span ended a longer telling round it | A span ends only what began inside it |
+| Eavesdrop: joining two machines could hide what a name led to | The thing itself is meant, and the answer says that it is also the name of another |
+| Eavesdrop: a slip could stop a name from ever being given | A name may be given though something is known by it already; the line above then applies |
+| Legion: a name given today changed what a line with `known` asked | `known` goes in by the names known then |
+
+This replaces three lines of round 3: that a thing's mark cannot be given as another's name, that `says` and `from` hold text, and that the mark wins without a word.
+
+**Known, and only written down**
+- A value that is also somebody's name is refused when saying: an account called en, and then `hn:1 -inLanguage-> en`. It shows itself. Which of the two lines comes first decides whether it is refused.
+- A line that was refused is not said. The app has to say it again, with the thing.
+
+Timings are as before for asking. Saying 100,000 things now takes 8.4 s, about 0.08 ms each, since every end, teller and source is checked for being a name. Not looked into.

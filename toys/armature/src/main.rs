@@ -1,5 +1,5 @@
 //! A prompt to try the arrows at: `cargo run`, or `cargo run -- a-file` to keep what is said.
-use armature::{Armature, Opened, Refused, Telling, Word, written};
+use armature::{Also, Armature, Opened, Refused, Telling, Word, written};
 use std::io::{BufRead, IsTerminal, Write};
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ fn told(t: &Telling) -> String {
     let more = [t.since.as_ref().map(|s| format!("since {s}")), t.until.as_ref().map(|s| format!("until {s}")), Some(format!("says {}", written(&t.says))), (!t.from.is_empty()).then(|| t.from.iter().map(|f| format!("from {}", written(f))).collect::<Vec<_>>().join("  ")), Some(format!("learned {}", &t.learned[..16]))];
     format!("{}  {}  [{}]", t.said, more.into_iter().flatten().collect::<Vec<_>>().join("  "), t.name)
 }
+fn more(also: &[Also]) { for a in also { println!("  {} is a thing here, and also the name of {}", written(&a.written), a.names.join(", ")); } }
 /// `;` between lines, but not inside quotes.
 fn lines(s: &str) -> String { let (mut quoted, mut escaped) = (false, false); s.chars().map(|c| { let was = escaped; escaped = c == '\\' && !was; if c == '"' && !was { quoted = !quoted; } if c == ';' && !quoted { '\n' } else { c } }).collect() }
 fn run(a: &Armature, line: &str) -> Result<(), Refused> {
@@ -30,10 +31,10 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
     match first {
         "help" => println!("{HELP}"),
         "words" => for w in WORDS { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}") } },
-        "say" => { let s = a.say(Uuid::now_v7(), rest)?; println!("  told  [{}]{}", s.names.join("] ["), match s.ended { Some(0) => "  but it ends nothing that was said so far", _ => "" }); }
+        "say" => { let s = a.say(Uuid::now_v7(), rest)?; println!("  told  [{}]{}", s.names.join("] ["), match s.ended { Some(0) => "  but it ends nothing that was said so far", _ => "" }); more(&s.also); }
         "wrong" => { let (name, who) = rest.trim().split_once(' ').ok_or_else(|| Refused::NotUnderstood("wrong needs a telling's name, and who says so".into()))?; println!("  told  [{}]", a.wrong(Uuid::now_v7(), name, who.trim(), &[])?); }
         "open" => match a.open(rest.trim())? { Opened::Undone => println!("  undone"), Opened::Told { telling, wrong, stopped } => { println!("  {}", told(&telling)); for (what, ts) in [("we were wrong", wrong), ("it stopped", stopped)] { for t in ts { println!("    {what}: {}", told(&t)); } } } },
-        "rests" => { let r = a.rests_on(rest.trim().trim_start_matches("on "))?; if r.is_empty() { println!("  nothing found"); } for t in r { println!("  {}", told(&t)); } }
+        "rests" => { let r = a.rests_on(rest.trim().trim_start_matches("on "))?; if r.came.is_empty() { println!("  nothing found"); } for t in &r.came { println!("  {}", told(t)); } more(&r.also); }
         "stopped" => { let p: Vec<&str> = rest.split_whitespace().collect(); let [name, until, who] = p[..] else { return Err(Refused::NotUnderstood("stopped needs a telling's name, a day, and who says so".into())) }; println!("  told  [{}]", a.stopped(Uuid::now_v7(), name, until, who, &[])?); }
         _ => {
             let r = a.ask(&lines(line))?;
@@ -42,6 +43,7 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
                 let names: Vec<String> = f.names.iter().map(|(k, v)| format!("{k} = {}{}", written(v), r.called.get(v).map(|n| format!(" ({})", n.join(", "))).unwrap_or_default())).collect(); println!("  {}", if names.is_empty() { "yes".to_owned() } else { names.join(", ") });
                 for t in f.behind.iter().flatten() { println!("      {}", told(t)); }
             }
+            more(&r.also);
             if r.cut { println!("  and more"); } if r.undated > 0 { println!("  {} left out: nobody said since when", r.undated); }
         }
     }

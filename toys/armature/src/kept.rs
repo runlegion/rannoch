@@ -1,6 +1,6 @@
 //! How it is kept, and the only place that knows.
 use crate::read::{self, End, Line};
-use crate::{Answer, Found, Given, Opened, Refused, Said, Telling, Word};
+use crate::{Also, Answer, Found, Given, Opened, Refused, Rests, Said, Telling, Word};
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use uuid::Uuid;
@@ -10,7 +10,7 @@ fn broken(e: rusqlite::Error) -> Refused { eprintln!("armature: {e}"); Refused::
 
 const MOST: usize = 1000;
 const KEPT: &str = "
-CREATE TABLE IF NOT EXISTS telling(name TEXT PRIMARY KEY, step TEXT NOT NULL, kind TEXT NOT NULL, a TEXT, word TEXT, b TEXT, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT, span INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS telling(name TEXT PRIMARY KEY, step TEXT NOT NULL, kind TEXT NOT NULL, a TEXT, word TEXT, b TEXT, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT, span TEXT) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS source(telling TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(telling, name)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS undone(telling TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ahead ON telling(word, a, kind, b);
@@ -23,8 +23,9 @@ pub struct Armature { conn: Connection, words: HashMap<&'static str, Option<&'st
 
 /// The word that gives a thing its name. What it points to is text, and not a thing.
 const NAME: &str = "name";
-/// `u` is a stop of `t` by the one who told it. One told with a since of its own is about that span, and leaves alone what has none.
-const OWN: &str = "u.word=t.word AND u.a=t.a AND u.b=t.b AND u.says=t.says AND (t.at IS NOT NULL OR (u.span=0 AND (u.learned,u.name)>(t.learned,t.name)))";
+/// `u` is a stop of `t` by the one who told it. One told with a since of its own is about that span,
+/// and ends only what began inside it.
+const OWN: &str = "u.word=t.word AND u.a=t.a AND u.b=t.b AND u.says=t.says AND (t.at>=u.span OR (u.span IS NULL AND (t.at IS NOT NULL OR (u.learned,u.name)>(t.learned,t.name))))";
 /// A question's values, by number.
 #[derive(Default)]
 struct Vals(Vec<String>);
@@ -78,22 +79,28 @@ impl Armature {
         if heard { Ok(()) } else { Err(Refused::NoSuchThing(x.to_owned())) }
     }
 
-    /// The things that have been called `name`, whether or not they still are.
-    pub fn called(&self, name: &str) -> R<Vec<String>> { self.some("SELECT DISTINCT a FROM telling t WHERE word='name' AND b=?1 AND kind='said' AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name) AND NOT EXISTS(SELECT 1 FROM telling m WHERE m.about=t.name AND m.kind='wrong' AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=m.name)) ORDER BY a", &[name]) }
-    /// Whether `x` is a thing itself, and not only a name.
-    fn itself(&self, x: &str) -> R<bool> { self.is("SELECT 1 FROM telling t WHERE (t.a=?1 OR (t.b=?1 AND t.word<>'name')) AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name)", x) }
-    /// The thing that `x` is, or is the name of.
-    fn which(&self, x: &str) -> R<String> {
-        if self.itself(x)? { return Ok(x.to_owned()); }
-        let mut things = self.called(x)?;
+    /// The things that have been called `name`, as far as was known by `known`, whether or not they still are.
+    fn called(&self, name: &str, known: &str) -> R<Vec<String>> { self.some("SELECT DISTINCT a FROM telling t WHERE word='name' AND b=?1 AND kind='said' AND learned<=?2 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name) AND NOT EXISTS(SELECT 1 FROM telling m WHERE m.about=t.name AND m.kind='wrong' AND m.learned<=?2 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=m.name)) ORDER BY a", &[name, known]) }
+    /// Whether `x` is a thing itself: at an end of an arrow, or who said something, or where it came from, or a telling.
+    fn itself(&self, x: &str) -> R<bool> { self.is("SELECT 1 FROM telling WHERE name=?1 UNION ALL SELECT 1 FROM telling t WHERE t.a=?1 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name) UNION ALL SELECT 1 FROM telling t WHERE t.b=?1 AND t.word<>'name' AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name) UNION ALL SELECT 1 FROM telling t WHERE t.says=?1 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name) UNION ALL SELECT 1 FROM source s WHERE s.name=?1 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=s.telling)", x) }
+    /// The thing that `x` is, or is the name of. A line with `known` goes in by the names known then, and by today's when there were none.
+    fn which(&self, x: &str, known: Option<&str>, also: &mut Vec<Also>) -> R<String> {
+        let mut things = self.called(x, &whole_day(known.unwrap_or("9999-12-31")))?; if things.is_empty() && known.is_some() { things = self.called(x, "9999")?; }
+        if self.itself(x)? {
+            things.retain(|t| t != x); let new = Also { written: x.to_owned(), names: things };
+            if !new.names.is_empty() && !also.contains(&new) { also.push(new); }
+            return Ok(x.to_owned());
+        }
         match things.len() { 0 => Err(Refused::NoSuchThing(x.to_owned())), 1 => Ok(things.remove(0)), _ => Err(Refused::WhichOne(x.to_owned(), things)) }
     }
     /// Refuses a name where a thing must be said, so that two things never become one by being called the same.
-    fn not_a_name(&self, x: &str) -> R<()> {
-        if self.itself(x)? { return Ok(()); }
-        let things = self.called(x)?;
-        if things.is_empty() { Ok(()) } else { Err(Refused::NotUnderstood(format!("{x} is a name, of {}. Say which thing you mean, or a new one", things.join(", ")))) }
+    fn mark(&self, x: &str, also: &mut Vec<Also>) -> R<()> {
+        match self.which(x, None, also) {
+            Err(Refused::NoSuchThing(_)) => Ok(()), Ok(t) if t == x => Ok(()), Err(Refused::Broken) => Err(Refused::Broken),
+            _ => Err(Refused::NotUnderstood(format!("{x} is a name, of {}. Say which thing you mean, or a new one", self.called(x, "9999")?.join(", ")))),
+        }
     }
+    fn marks(&self, says: &str, from: &[String], also: &mut Vec<Also>) -> R<()> { self.mark(says, also)?; for f in from { self.mark(f, also)?; } Ok(()) }
 
     /// Says one line, for the step `step`: `Ana -knows-> Ben  since 2026-06-01  says Ana  from "a letter"`. With `until`, it says
     /// that it stopped, which ends what the same teller said. The same step saying the same again says it once.
@@ -107,16 +114,17 @@ impl Armature {
         if l.arrow.keep_going { return no("+ is for asking: say each arrow by itself"); }
         if l.as_of.is_some() || l.known.is_some() { return no("as of and known are for asking: say it with since, or until"); }
         let Some(says) = &l.says else { return no("who says so? Add: says, and a name"); };
-        self.not_a_name(a)?;
-        if l.arrow.word == NAME { if a != b && self.itself(b)? { return Err(Refused::NotUnderstood(format!("{b} is a thing here already, so it cannot be the name of another: things need something of their own to be known by"))); } } else { self.not_a_name(b)?; }
+        let mut also = vec![]; self.mark(a, &mut also)?; if l.arrow.word != NAME { self.mark(b, &mut also)?; }
+        if l.arrow.word == NAME && says == b && a != b { return Err(Refused::NotUnderstood(format!("{b} is the name being given here. After says comes the thing itself: {a}, if it is the same one"))); }
+        self.marks(says, &l.sources, &mut also)?;
         if let (Some(s), Some(u)) = (&l.since, &l.until) && u <= s { return no("it stopped before it began"); }
         let mut told = vec![];
         if l.since.is_some() || l.until.is_none() { told.push(("said", l.since.as_ref())); }
         if l.until.is_some() { told.push(("stopped", l.until.as_ref())); }
         let tx = self.conn.unchecked_transaction().map_err(broken)?;
-        let names: Vec<String> = told.into_iter().map(|(kind, at)| self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, None, &l.sources, kind == "stopped" && l.since.is_some())).collect::<R<_>>()?;
+        let names: Vec<String> = told.into_iter().map(|(kind, at)| self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, None, &l.sources, if kind == "stopped" { l.since.as_ref() } else { None })).collect::<R<_>>()?;
         let ended = if l.until.is_some() { Some(self.ends(&names[names.len() - 1])?) } else { None };
-        tx.commit().map_err(broken)?; Ok(Said { names, ended })
+        tx.commit().map_err(broken)?; Ok(Said { names, ended, also })
     }
     /// How many tellings the stop `name` is the one to end.
     fn ends(&self, name: &str) -> R<usize> {
@@ -128,25 +136,25 @@ impl Armature {
         let until = read::when("until", until)?;
         let t: Option<(String, Option<String>)> = self.conn.query_row("SELECT kind,at FROM telling WHERE name=?1", [name], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(broken)?;
         match t { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some((k, _)) if k != "said" => return Err(Refused::NotUnderstood("only something said to be so can stop".into())), Some((_, Some(since))) if until <= since => return Err(Refused::NotUnderstood("it stopped before it began".into())), _ => {} }
-        let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let tx = self.conn.unchecked_transaction().map_err(broken)?;
-        let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, false)?; tx.commit().map_err(broken)?; Ok(n)
+        let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); self.marks(says, &from, &mut vec![])?; let tx = self.conn.unchecked_transaction().map_err(broken)?;
+        let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, None)?; tx.commit().map_err(broken)?; Ok(n)
     }
     /// Says that a telling was wrong. It names that one telling; whatever else says the same still stands.
     pub fn wrong(&self, step: Uuid, name: &str, says: &str, from: &[&str]) -> R<String> {
         let kind: Option<String> = self.conn.query_row("SELECT kind FROM telling WHERE name=?1", [name], |r| r.get(0)).optional().map_err(broken)?;
         match kind.as_deref() { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some("wrong") => return Err(Refused::NotUnderstood("that already says something was wrong: say the thing itself again instead".into())), _ => {} }
-        let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect();
+        let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); self.marks(says, &from, &mut vec![])?;
         let tx = self.conn.unchecked_transaction().map_err(broken)?;
-        let n = self.keep(step, "wrong", None, None, says, Some(name), &from, false)?;
+        let n = self.keep(step, "wrong", None, None, says, Some(name), &from, None)?;
         tx.commit().map_err(broken)?; Ok(n)
     }
     /// Takes back all that `step` told, as if it had never been told. For a step's down.
     pub fn undo(&self, step: Uuid) -> R<()> { self.conn.execute("INSERT OR IGNORE INTO undone SELECT name FROM telling WHERE step=?1", [step.to_string()]).map_err(broken).map(|_| ()) }
 
     #[allow(clippy::too_many_arguments)]
-    fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: bool) -> R<String> {
+    fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: Option<&String>) -> R<String> {
         let (a, w, b) = arrow.map_or((None, None, None), |(a, w, b)| (Some(a), Some(w), Some(b))); let step = step.to_string();
-        let same: Vec<String> = self.conn.prepare_cached("SELECT name FROM telling t WHERE step=?1 AND kind=?2 AND a IS ?3 AND word IS ?4 AND b IS ?5 AND at IS ?6 AND says=?7 AND about IS ?8 AND span=?9 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name)")
+        let same: Vec<String> = self.conn.prepare_cached("SELECT name FROM telling t WHERE step=?1 AND kind=?2 AND a IS ?3 AND word IS ?4 AND b IS ?5 AND at IS ?6 AND says=?7 AND about IS ?8 AND span IS ?9 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name)")
             .and_then(|mut q| q.query_map(params![step, kind, a, w, b, at, says, about, span], |r| r.get(0))?.collect()).map_err(broken)?;
         let mut from: Vec<String> = from.to_vec(); from.sort(); from.dedup();
         for n in same { if self.sources(&n)? == from { return Ok(n); } }
@@ -178,10 +186,10 @@ impl Armature {
         Ok(Opened::Told { telling, wrong: of("wrong")?, stopped })
     }
     /// Every telling that came from `name`, a telling or any other source: of whatever word, and whether or not it still holds.
-    pub fn rests_on(&self, name: &str) -> R<Vec<Telling>> {
-        let found = self.all(&self.some("SELECT s.telling FROM source s WHERE s.name=?1 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=s.telling) ORDER BY s.telling", &[name])?)?;
-        if found.is_empty() && self.telling(name)?.is_none() { self.thing(name)?; }
-        Ok(found)
+    pub fn rests_on(&self, name: &str) -> R<Rests> {
+        let mut also = vec![]; let name = self.which(name, None, &mut also)?;
+        let came = self.all(&self.some("SELECT s.telling FROM source s WHERE s.name=?1 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=s.telling) ORDER BY s.telling", &[&name])?)?;
+        Ok(Rests { came, also })
     }
     fn some(&self, sql: &str, v: &[&str]) -> R<Vec<String>> { self.conn.prepare_cached(sql).and_then(|mut q| q.query_map(params_from_iter(v), |r| r.get(0))?.collect()).map_err(broken) }
     fn all(&self, names: &[String]) -> R<Vec<Telling>> { names.iter().map(|n| self.telling(n)?.map(|t| t.0).ok_or(Refused::Broken)).collect() }
@@ -195,13 +203,13 @@ impl Armature {
         let mut lines = read::lines(text, given)?; let now = (self.now)();
         for l in &lines { self.word(&l.arrow.word)?; if l.since.is_some() || l.until.is_some() { return Err(Refused::NotUnderstood("since and until are for saying: ask with as of".into())); } }
         // In by a name: each becomes the thing it names. What `name` points to stays as text.
+        let mut also = vec![];
         for l in &mut lines {
-            if let End::Named(n) = &l.arrow.from { l.arrow.from = End::Named(self.which(n)?); }
-            if let End::Named(n) = &l.arrow.to { if l.arrow.word == NAME { self.thing(n)?; } else { l.arrow.to = End::Named(self.which(n)?); } }
-        }
-        for l in &lines {
-            if let Some(w) = &l.says && !self.is("SELECT 1 FROM telling t WHERE says=?1 AND NOT EXISTS(SELECT 1 FROM undone d WHERE d.telling=t.name)", w)? { return Err(Refused::NoSuchThing(w.clone())); }
-            for f in &l.sources { if !self.is("SELECT 1 FROM source WHERE name=?1 UNION ALL SELECT 1 FROM telling WHERE name=?1", f)? { return Err(Refused::NoSuchThing(f.clone())); } }
+            let known = l.known.clone(); let mut go = |x: &str| self.which(x, known.as_deref(), &mut also);
+            if let End::Named(n) = &l.arrow.from { l.arrow.from = End::Named(go(n)?); }
+            if let End::Named(n) = &l.arrow.to { if l.arrow.word == NAME { self.thing(n)?; } else { l.arrow.to = End::Named(go(n)?); } }
+            if let Some(w) = &l.says { l.says = Some(go(w)?); }
+            for f in &mut l.sources { *f = go(f)?; }
         }
         let none = |l: &Line| l.arrow.from == End::Nothing || l.arrow.to == End::Nothing;
         let mut v = Vals::default(); let (mut with, mut on) = (vec![], vec![]); let mut names: BTreeMap<&str, String> = BTreeMap::new();
@@ -256,7 +264,7 @@ impl Armature {
             let names: Vec<String> = q.query_map(params_from_iter(&v.0), |r| r.get(0)).and_then(Iterator::collect).map_err(broken)?; called.insert(thing.clone(), names);
         }
         called.retain(|_, n: &mut Vec<String>| !n.is_empty());
-        Ok(Answer { found, called, cut, undated: self.undated(&lines, &now)? })
+        Ok(Answer { found, also, called, cut, undated: self.undated(&lines, &now)? })
     }
     /// A shortest trail of tellings from `a` to `b`.
     fn trail(&self, i: usize, l: &Line, now: &str, a: &str, b: &str, trails: &mut HashMap<(usize, String), HashMap<String, (String, String)>>) -> R<Vec<Telling>> {

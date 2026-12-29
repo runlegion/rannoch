@@ -1,5 +1,5 @@
 //! A1 to A4 and A6, and the errors.
-use armature::{Answer, Armature, Opened, Refused, Word};
+use armature::{Also, Answer, Armature, Opened, Refused, Word};
 use rusqlite::Connection;
 use std::{cell::RefCell, rc::Rc};
 use uuid::Uuid;
@@ -107,7 +107,7 @@ impl T {
 }
 #[test] fn b3_all_that_rests_on_a_source() {
     let t = T::new(); let post = t.say("Ana -about-> bugs  says Ana  from post-9"); t.say(&format!("game -about-> bugs  since 2026-01-01  until 2026-05-01  says Ben  from {post}")); let f = t.say(&format!("Ben -knows-> Ana  says Ben  from {post}")); t.a.wrong(Uuid::now_v7(), &f, "Ben", &[&post]).unwrap();
-    assert_eq!(t.a.rests_on(&post).unwrap().len(), 4); assert_eq!(t.a.rests_on("post-9").unwrap().len(), 1); assert!(t.a.rests_on(&f).unwrap().is_empty()); assert_eq!(t.a.rests_on("post-8").unwrap_err(), Refused::NoSuchThing("post-8".into()));
+    assert_eq!(t.a.rests_on(&post).unwrap().came.len(), 4); assert_eq!(t.a.rests_on("post-9").unwrap().came.len(), 1); assert!(t.a.rests_on(&f).unwrap().came.is_empty()); assert_eq!(t.a.rests_on("post-8").unwrap_err(), Refused::NoSuchThing("post-8".into()));
 }
 #[test] fn b4_names_that_strangers_wrote() {
     let t = T::new(); let bad = "x\"  from \"hn:1\nline \\ two $a";
@@ -136,10 +136,12 @@ impl T {
 #[test] fn c2_saying_never_joins_two_things_by_a_name() {
     let t = T::new(); t.say("t1 -name-> tables  says legion"); let say = |s: &str| t.a.say(Uuid::now_v7(), s).unwrap_err().to_string();
     assert!(say("m2 -about-> tables  says rafters").contains("tables is a name, of t1")); assert!(say("tables -about-> m2  says rafters").contains("a name, of t1"));
-    t.say("m3 -about-> chairs  says rafters"); assert!(say("t3 -name-> chairs  says legion").contains("a thing here already"));
+    // What was used as a thing may still be somebody's name: the thing is meant, and the answer says so.
+    t.say("m3 -about-> chairs  says rafters"); t.say("t3 -name-> chairs  says legion"); let a = t.ask("?x -about-> chairs"); assert_eq!((a.found[0].names["x"].as_str(), &a.also), ("m3", &vec![Also { written: "chairs".into(), names: vec!["t3".into()] }]));
+    assert!(say("p1 -name-> Ana  says Ana").contains("After says comes the thing itself: p1"));
 }
 #[test] fn c3_a_new_name_leaves_the_old_way_in() {
-    let t = T::new(); t.on("2026-08-01"); t.say("p1 -name-> Ana  since 2026-01-01  until 2026-07-01  says Ana"); t.say("p1 -name-> Anna  since 2026-07-01  says Ana"); t.say("p1 -knows-> p2  says Ana");
+    let t = T::new(); t.on("2026-08-01"); t.say("p1 -name-> Ana  since 2026-01-01  until 2026-07-01  says p1"); t.say("p1 -name-> Anna  since 2026-07-01  says p1"); t.say("p1 -knows-> p2  says p1");
     assert_eq!(t.got("Ana -knows-> ?x", "x"), ["p2"]); assert_eq!(t.ask("?x -knows-> p2").called["p1"], ["Anna"]); assert_eq!(t.no("Anya -knows-> ?x"), Refused::NoSuchThing("Anya".into()));
 }
 #[test] fn c4_a_wrong_name_leads_nowhere() {
@@ -150,6 +152,29 @@ impl T {
 #[test] fn b6_a_span_in_the_past_leaves_the_undated_alone() {
     let t = T::new(); t.say("Ana -knows-> Ben  says Ana"); t.say("Ana -knows-> Ben  since 2012-01-01  until 2015-01-01  says Ana"); assert!(t.yes("Ana -knows-> Ben"));
     t.say("Ana -knows-> Ben  until 2026-05-01  says Ana"); assert!(!t.yes("Ana -knows-> Ben"));
+}
+
+#[test] fn c5_who_says_so_is_a_thing_too() {
+    let t = T::new(); t.on("2026-08-01"); for s in ["p1 -name-> Ana  says forum", "p2 -name-> Ana  says forum", "p2 -name-> Annie  says forum"] { t.say(s); } let no = |s: &str| t.a.say(Uuid::now_v7(), s).unwrap_err().to_string();
+    assert!(no("game -about-> lag  says Ana").contains("a name, of p1, p2")); assert!(no("game -about-> lag  says forum  from Annie").contains("a name, of p2"));
+    let n = t.say("game -about-> lag  since 2026-05-01  says p1  from p2"); assert_eq!(t.a.say(Uuid::now_v7(), "game -about-> lag  until 2026-07-01  says p2").unwrap().ended, Some(0));
+    assert!(matches!(t.no("game -about-> ?  says Ana"), Refused::WhichOne(..))); assert!(t.ask("game -about-> ?  says Annie").found.is_empty()); assert!(t.yes("game -about-> ?  says p1  from Annie"));
+    assert_eq!(t.a.rests_on("Annie").unwrap().came[0].name, n); assert!(matches!(t.a.rests_on("Ana"), Err(Refused::WhichOne(..)))); assert!(t.a.wrong(Uuid::now_v7(), &n, "Annie", &[]).is_err());
+}
+#[test] fn c6_known_goes_in_by_the_names_known_then() {
+    let t = T::new(); t.say("t1 -name-> tables  says legion"); t.say("m1 -about-> t1  says legion"); t.on("2026-06-20"); t.say("t2 -name-> tables  says legion");
+    assert!(matches!(t.no("?x -about-> tables"), Refused::WhichOne(..))); assert_eq!(t.got("?x -about-> tables  known 2026-06-10", "x"), ["m1"]);
+}
+#[test] fn c7_joining_machines_hides_no_name() {
+    let (one, two) = (T::new(), T::new()); one.say("t1 -name-> tables  says legion"); one.say("m1 -about-> t1  says legion"); two.say("m9 -about-> tables  says rafters"); one.a.bring(&two.a).unwrap();
+    let a = one.ask("?x -about-> tables"); assert_eq!((a.found.len(), a.found[0].names["x"].as_str(), a.also[0].names[0].as_str()), (1, "m9", "t1"));
+}
+#[test] fn b7_a_span_ends_only_what_began_inside_it() {
+    for longer in ["since 2010-01-01  until 2020-01-01", "since 2010-01-01"] { for first in [true, false] {
+        let t = T::new(); let mut l = vec![format!("Ana -knows-> Ben  {longer}  says Ana"), "Ana -knows-> Ben  since 2012-01-01  until 2015-01-01  says Ana".to_owned()]; if first { l.reverse(); } for s in l { t.say(&s); }
+        assert!(t.yes("Ana -knows-> Ben  as of 2017-01-01"), "{longer} {first}");
+    } }
+    let t = T::new(); t.say("Ana -knows-> Ben  since 2012-01-01  says Ana"); t.say("Ana -knows-> Ben  since 2012-01-01  until 2015-01-01  says Ana"); assert!(!t.yes("Ana -knows-> Ben"));
 }
 
 #[test] fn a3_three_different_answers() {
