@@ -6,7 +6,8 @@
 //! kind three steps for the app's flows and one query, together:
 //!
 //! - `<kind>.guess` and `<kind>.ask`: have we been here before, and how did it go? The same
-//!   [`Guess`], as a step in a flow and as a query. It predicts nothing and chooses nothing.
+//!   [`Guess`], as a step in a flow, with its lists cut short, and as a query, whole. It predicts
+//!   nothing and chooses nothing.
 //! - `<kind>.predict`: keeps what is expected before the act, as an open prediction the app
 //!   carries to the witness.
 //! - `<kind>.witness`: keeps what somebody saw. It is told what happened, and never whether that
@@ -69,11 +70,13 @@
 mod guess;
 mod keep;
 mod kind;
+mod maths;
 mod queries;
 mod steps;
 
-pub use guess::{Act, Claim, Guess, Sighting, Way, claims};
+pub use guess::{Act, Before, Claim, Guess, LeftOut, Often, Sighting, State, Way, claims};
 pub use kind::{Kind, Right, Worked};
+pub use maths::{Beta, FLAT, Range};
 pub use steps::{Asked, Open, Predicted, Refusal, Seen, Thought, register};
 
 /// Where this crate's migratr migrations directory is, for the app's `build.rs`.
