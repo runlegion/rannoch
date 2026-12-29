@@ -1,7 +1,6 @@
 //! A5 and A6: every answer is the one that reading each telling by hand gives. Nothing here shares code with the crate.
 use armature::{Armature, Refused, Word};
-use rusqlite::Connection;
-use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex}};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)] enum What { Said { a: usize, w: usize, b: usize, since: Option<u32> }, Stopped { a: usize, w: usize, b: usize, at: u32, span: Option<u32>, own: Option<String> }, Wrong(String), Ended { of: String, at: u32 } }
@@ -34,16 +33,16 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
     let mut x = 20_261_229u64; let mut roll = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; ((x >> 20) % n as u64) as usize };
     let (mut asked, mut full, mut refused, mut wrong, mut trails, mut undated, mut nothings, mut which) = (0, 0, 0, vec![], 0, 0, 0, 0);
     for h in 0..500 {
-        let clock = Rc::new(RefCell::new(1u32));
+        let clock = Arc::new(Mutex::new(1u32));
         // Every third history says much of little: one arrow, two tellers, and mostly spans. It is asked about that arrow.
         let narrow = h % 3 == 0;
-        let make = || { let c = clock.clone(); Armature::new(Connection::open_in_memory().unwrap(), &[Word::Schema("knows"), Word::Schema("about")]).unwrap().with_clock(move || format!("{}T12:00:00.000Z", day(*c.borrow()))) };
+        let make = || { let c = clock.clone(); Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows"), Word::Schema("about")]).with_clock(move || format!("{}T12:00:00.000Z", day(*c.lock().unwrap()))) };
         let m = [make(), make()]; let mut all: Vec<Told> = vec![]; let mut steps: Vec<(Uuid, usize)> = vec![];
         // Some things have names, and some names are shared.
         let mut names: Vec<Vec<&str>> = vec![vec![]; 4]; for (i, has) in names.iter_mut().enumerate() { for n in ["N", "M", "O"] { if roll(4) == 0 { m[roll(2)].say(Uuid::now_v7(), &format!("{} -name-> {n}  says z", T[i])).unwrap(); has.push(n); } } }
         for _ in 0..14 {
-            if roll(3) == 0 { let mut c = clock.borrow_mut(); *c = (*c + 1 + roll(4) as u32).min(28); }
-            let now = *clock.borrow(); let mc = roll(2); let step = Uuid::now_v7(); let who = roll(3);
+            if roll(3) == 0 { let mut c = clock.lock().unwrap(); *c = (*c + 1 + roll(4) as u32).min(28); }
+            let now = *clock.lock().unwrap(); let mc = roll(2); let step = Uuid::now_v7(); let who = roll(3);
             let from: Vec<String> = match roll(4) { 0 => vec!["post".into()], 1 if !all.is_empty() => vec![all[roll(all.len())].name.clone()], _ => vec![] };
             let from_text: String = from.iter().map(|f| format!("  from {f}")).collect(); let (a, w, b) = (roll(4), roll(2), roll(4));
             let mine: Vec<usize> = (0..all.len()).filter(|i| steps.iter().any(|s| s.0 == all[*i].step && s.1 == mc) && !matches!(all[*i].what, What::Wrong(_) | What::Ended { .. })).collect();
@@ -67,7 +66,7 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
         }
         // Joined in both orders, and once more for nothing.
         let (one, two) = (make(), make()); one.bring(&m[0]).unwrap(); one.bring(&m[1]).unwrap(); one.bring(&m[0]).unwrap(); two.bring(&m[1]).unwrap(); two.bring(&m[0]).unwrap();
-        let now = 28; *clock.borrow_mut() = now;
+        let now = 28; *clock.lock().unwrap() = now;
         for _ in 0..12 {
             let n = 1 + roll(2); let mut anon = 0;
             let qs: Vec<Q> = (0..n).map(|_| { let mut end = |side: usize| match roll(5) { 0 | 1 => { let i = if narrow { side } else { roll(4) }; (Some(i), T[i].to_owned()) } 2 => { anon += 1; (None, format!("{anon}")) } _ => { (None, ["x", "y"][roll(2)].to_owned()) } }; let (l, ln) = end(0); let (r, rn) = end(1); let back = roll(3) == 0;

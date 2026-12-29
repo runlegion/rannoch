@@ -1,14 +1,13 @@
 //! A1 to A4 and A6, and the errors.
 use armature::{Also, Answer, Armature, Opened, Refused, Word};
-use rusqlite::Connection;
-use std::{cell::RefCell, rc::Rc};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const WORDS: &[Word] = &[Word::Schema("knows"), Word::Schema("about"), Word::Schema("author"), Word::Schema("parentItem"), Word::Schema("homeLocation"), Word::Own("wants", "said that they want it"), Word::Own("voice", "the one person behind an account"), Word::Own("talksAbout", "has said something of it")];
-struct T { a: Armature, day: Rc<RefCell<String>> }
+struct T { a: Armature, day: Arc<Mutex<String>> }
 impl T {
-    fn new() -> Self { let day = Rc::new(RefCell::new("2026-06-01".to_owned())); let d = day.clone(); Self { a: Armature::new(Connection::open_in_memory().unwrap(), WORDS).unwrap().with_clock(move || format!("{}T12:00:00.000Z", d.borrow())), day } }
-    fn on(&self, day: &str) { *self.day.borrow_mut() = day.into(); }
+    fn new() -> Self { let day = Arc::new(Mutex::new("2026-06-01".to_owned())); let d = day.clone(); Self { a: Armature::new(armature::alone(None).unwrap(), WORDS).with_clock(move || format!("{}T12:00:00.000Z", d.lock().unwrap())), day } }
+    fn on(&self, day: &str) { *self.day.lock().unwrap() = day.into(); }
     fn say(&self, s: &str) -> String { self.a.say(Uuid::now_v7(), s).unwrap().names.pop().unwrap() }
     fn ask(&self, s: &str) -> Answer { self.a.ask(s).unwrap() }
     fn got(&self, s: &str, k: &str) -> Vec<String> { self.ask(s).found.iter().map(|f| f.names[k].clone()).collect() }

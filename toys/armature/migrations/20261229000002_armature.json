@@ -1,0 +1,27 @@
+{"up": [
+  {"op": "create_table", "table": "_armature_telling", "columns": [
+    {"name": "name", "type": "TEXT", "primary_key": 1},
+    {"name": "step", "type": "TEXT", "not_null": true},
+    {"name": "kind", "type": "TEXT", "not_null": true, "check": "kind IN ('said', 'stopped', 'wrong')"},
+    {"name": "a", "type": "TEXT"},
+    {"name": "word", "type": "TEXT"},
+    {"name": "b", "type": "TEXT"},
+    {"name": "at", "type": "TEXT"},
+    {"name": "learned", "type": "TEXT", "not_null": true},
+    {"name": "says", "type": "TEXT", "not_null": true},
+    {"name": "about", "type": "TEXT"},
+    {"name": "span", "type": "TEXT"}]},
+  {"op": "create_table", "table": "_armature_source", "columns": [
+    {"name": "telling", "type": "TEXT", "primary_key": 1},
+    {"name": "name", "type": "TEXT", "primary_key": 2}]},
+  {"op": "create_table", "table": "_armature_undone", "columns": [
+    {"name": "telling", "type": "TEXT", "primary_key": 1}]},
+  {"op": "create_index", "name": "_armature_telling_ahead", "table": "_armature_telling", "columns": ["word", "a", "kind", "b"]},
+  {"op": "create_index", "name": "_armature_telling_back", "table": "_armature_telling", "columns": ["word", "b", "kind", "a"]},
+  {"op": "create_index", "name": "_armature_telling_a", "table": "_armature_telling", "columns": ["a"]},
+  {"op": "create_index", "name": "_armature_telling_b", "table": "_armature_telling", "columns": ["b"]},
+  {"op": "create_index", "name": "_armature_telling_about", "table": "_armature_telling", "columns": ["about"]},
+  {"op": "create_index", "name": "_armature_telling_step", "table": "_armature_telling", "columns": ["step"]},
+  {"op": "create_index", "name": "_armature_telling_says", "table": "_armature_telling", "columns": ["says"]},
+  {"op": "create_index", "name": "_armature_source_name", "table": "_armature_source", "columns": ["name"]}
+]}

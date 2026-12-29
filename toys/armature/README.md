@@ -8,7 +8,8 @@ The arrows, and what answers them. An app lists its words (schema.org's, or its 
     cargo test -- --nocapture      everything, with the timings
 
 - `src/read.rs` reads the arrows, and knows nothing of how anything is kept.
-- `src/kept.rs` is the only file that does.
+- `src/kept.rs` is the only file that does, and `src/queries.rs` has every statement it asks the store.
+- `../armature-on-rannoch` is an app on rannoch that says and asks with it.
 - `PREDICTIONS.md` was written before the code. `RESULTS.md` says what came of it, round by round.
 
 ## Things and names

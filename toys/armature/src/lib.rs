@@ -2,6 +2,7 @@
 //!
 //! An app lists its words, says things with them, and asks with them. How it is kept shows nowhere outside `kept.rs`.
 mod kept;
+pub mod queries;
 mod read;
 pub use kept::Armature;
 pub use read::{Given, written};
@@ -42,28 +43,37 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// One thing that was said, and all that came with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Telling { pub name: String, /** As it would be written. */ pub said: String, /** None when whoever said it did not know. */ pub since: Option<String>, pub until: Option<String>, pub learned: String, pub says: String, pub from: Vec<String> }
 
 /// What a telling's name opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum Opened { Told { telling: Telling, /** We were wrong about it, as these say. */ wrong: Vec<Telling>, /** It stopped, as these say. */ stopped: Vec<Telling> }, /** Its step was undone, and there is nothing more to say. */ Undone }
 
 /// What saying a line did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Said { /** The names of what was told. */ pub names: Vec<String>, /** With `until`: how many tellings it ended. None ended may be a slip, or the start may not have been heard yet. */ pub ended: Option<usize>, /** What was written as a thing and is also a name. */ pub also: Vec<Also> }
 
 /// One way the question holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Found { pub names: BTreeMap<String, String>, /** For each line, the tellings behind it. For a line that keeps going, a shortest trail, in order. */ pub behind: Vec<Vec<Telling>> }
 
 /// Something written as a thing is also the name of others. The thing itself was meant, unless you say otherwise.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Also { pub written: String, pub names: Vec<String> }
 /// What came from a source.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Rests { pub came: Vec<Telling>, pub also: Vec<Also> }
 
 /// What was found. Nothing found is an answer, with no `found`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Answer { pub found: Vec<Found>, /** What was written as a thing and is also a name. */ pub also: Vec<Also>, /** What each thing found is called now, for those that have a name. */ pub called: BTreeMap<String, Vec<String>>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }
+
+/// Where this crate's migration is, for the app's `build.rs`.
+pub const MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+/// A store with only this in it, at `path` or in memory, for the prompt and the tests.
+pub fn alone(path: Option<&str>) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> {
+    let at = path.map_or_else(|| format!("file:{}?mode=memory&cache=shared", uuid::Uuid::now_v7()), str::to_owned); let conn = rusqlite::Connection::open(&at)?;
+    migratr::Migrator::from_validated(&[("20261229000002_armature.json", include_str!("../migrations/20261229000002_armature.json"))]).up(&mut migratr::RusqliteExecutor::new(rusqlite::Connection::open(&at)?))?;
+    Ok(conn)
+}

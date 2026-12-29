@@ -50,7 +50,7 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let conn = std::env::args().nth(1).map_or_else(rusqlite::Connection::open_in_memory, rusqlite::Connection::open)?; let a = Armature::new(conn, WORDS)?;
+    let a = Armature::new(armature::alone(std::env::args().nth(1).as_deref())?, WORDS);
     let typed = std::io::stdin().is_terminal(); if typed { println!("{HELP}"); }
     loop {
         if typed { print!("> "); std::io::stdout().flush()?; }

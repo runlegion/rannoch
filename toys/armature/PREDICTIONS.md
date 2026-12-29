@@ -8,3 +8,14 @@
 - A6. Every answer brings the tellings behind it, for `+` too, as a trail that really joins one end to the other. 0.8
 - A7. Among 100,000 tellings, a question with 100 answers takes under 5 ms, and one that keeps going through 1,000 things under 50 ms. 0.6
 - A8. Two lines that share a name are where it gets slow, if anywhere. 0.6
+
+# Round 6: on rannoch itself. Predictions, written before the code (2026-12-29)
+
+- R1. A question needs no query of its own: a fixed set of statements, all in `queries.rs`, answers every one, with the joining and the going on done in Rust. All 35 tests pass unchanged. 0.8
+- R2. It is no slower: 100 answers under 2 ms, going on through 1,000 under 50 ms, two lines with 1,000 answers under 100 ms, from 119. 0.6
+- R3. A flow's step says something, and a query on a bypass lane is answered with it, and adds no event. 0.9
+- R4. When a later step fails for good, what the first step said is gone, as if never said. 0.85
+- R5. A step that fails once and runs again has said it once. 0.9
+- R6. On disk, after a restart, every answer is the same. 0.95
+- R7. Eight writers at once, each on a connection of its own, with others asking all the while: nothing fails, and nothing is lost or said twice. 0.7
+- R8. Rannoch itself needs no change. 0.8

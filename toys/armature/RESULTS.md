@@ -106,3 +106,33 @@ Also from eavesdrop:
 - `wrong` and `stopped` now say when the one who says so is also a name.
 
 35 tests pass. A third of the random histories now have many spans by one teller about one arrow: 6,000 questions, 0 wrong, and 21 wrong with the old rule put back. No arrow has changed since `nothing` in round 1.
+
+# Round 6: on rannoch itself (2026-12-29)
+
+`toys/armature-on-rannoch` is an app with flows, a queue, a query lane and a store on disk, against rannoch's main at 425b9f0. Its processors are `Say`, a flow's step, and `Ask`, a query.
+
+| | Came out |
+|---|---|
+| R1 | Held. A question needs no query of its own. All SQL is in `queries.rs`, 23 fixed statements, and a test prepares each against the migration. The joining and the going on are in Rust. The tests of rounds 1 to 5 pass, changed only in how the store is opened and in the clock's lock. 6,000 random questions, 0 wrong |
+| R2 | Held but for one that I had not named. In memory, 100,000 tellings: 100 answers 1.1 ms; going on through 1,000 45 ms; two lines with 1,000 answers 60 ms, from 119. A question with no end given, cut at 1,000 of 49,450, went from 74 to 178 ms, for all of it is read before it is cut |
+| R3 | Held. A query adds no event |
+| R4 | Held. When a later step fails for good, what the first said is gone, and what others said stays |
+| R5 | Held |
+| R6 | Held |
+| R7 | Held. Eight writers and four askers at once, each on its own connection: nothing failed, nothing lost, nothing said twice |
+| R8 | Held. Rannoch was not changed |
+
+Four faults put in on purpose were all caught. 7 tests here, 37 in `toys/armature`.
+
+On disk, with 20,000 tellings: saying one line, in a transaction of its own, 0.11 ms; 20 answers 0.3 ms; two lines with 400 answers 8 ms; going on through 4,420 things and giving 1,000, 45 ms. Not one of the predictions, so there is nothing to hold them to.
+
+**Settled by building it**
+- A refused line is an answer of the step, and not a failure: rannoch would try it again, only to have it refused again, and take the flow back. Nothing of that step is told, the result says which line and why, and a flow's `if` can test `ok`.
+- A step may say several lines. They are not one transaction: a line at a time is written, and a refusal or a down takes back the rest.
+- Names from strangers go in the payload beside the lines, as `given`.
+
+**Not tried**
+- A crash in the middle of a write, on a real process.
+- forgr's own check of the statements, which are put together by macros. The toy prepares each one itself.
+- More than 100,000 tellings, and stores that have run for months.
+- The hoods that rannoch-graph keeps warm. Armature does not use them, and reads the store each time.

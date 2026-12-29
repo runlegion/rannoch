@@ -1,10 +1,9 @@
 //! A7 and A8. Prints; the numbers go to RESULTS.md.
 use armature::{Armature, Word};
-use rusqlite::Connection;
 use std::time::Instant;
 use uuid::Uuid;
 #[test] fn a7_a8_how_long_it_takes() {
-    let a = Armature::new(Connection::open_in_memory().unwrap(), &[Word::Schema("knows"), Word::Schema("parentItem"), Word::Schema("author")]).unwrap();
+    let a = Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows"), Word::Schema("parentItem"), Word::Schema("author")]);
     let t = Instant::now(); let step = Uuid::now_v7();
     // 1,000 replies in one tree, 100 friends of Ana, and others up to 100,000.
     for i in 1..=1000 { a.say(step, &format!("r{i} -parentItem-> r{}  says forum", i / 3)).unwrap(); }
