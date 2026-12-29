@@ -1,5 +1,5 @@
 //! A1 to A4 and A6, and the errors.
-use armature::{Also, Answer, Armature, Opened, Refused, Word};
+use armature::{Also, Answer, Given, Armature, Opened, Refused, Word};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -110,12 +110,12 @@ impl T {
 }
 #[test] fn b4_names_that_strangers_wrote() {
     let t = T::new(); let bad = "x\"  from \"hn:1\nline \\ two $a";
-    t.a.say_with(Uuid::now_v7(), "$who -knows-> Ben  says $who", &[("who", bad)]).unwrap();
-    let a = t.a.ask_with("? -knows-> Ben  says $who", &[("who", bad)], 10).unwrap(); let b = &a.found[0].behind[0][0];
+    t.a.say_with(Uuid::now_v7(), "$who -knows-> Ben  says $who", Given { names: &[("who", bad)], ..Given::default() }).unwrap();
+    let a = t.a.ask_with("? -knows-> Ben  says $who", Given { names: &[("who", bad)], ..Given::default() }, 10).unwrap(); let b = &a.found[0].behind[0][0];
     assert_eq!((a.found[0].names["?1"].as_str(), b.says.as_str(), b.from.len()), (bad, bad, 0));
     // What it says can be said again as it stands.
     let again = format!("{}  says Cy", b.said); t.say(&again); assert_eq!(t.ask("? -knows-> Ben  says Cy").found[0].names["?1"], bad);
-    assert!(t.a.ask_with("$a -knows-> ?", &[], 1).unwrap_err().to_string().contains("$a"));
+    assert!(t.a.ask_with("$a -knows-> ?", Given::default(), 1).unwrap_err().to_string().contains("$a"));
 }
 #[test] fn b5_errors_that_help() {
     let t = T::new(); t.say("game -about-> bugs  says Ana");
@@ -196,6 +196,37 @@ impl T {
 }
 #[test] fn c8_wrong_and_stopped_say_when_a_teller_is_also_a_name() {
     let t = T::new(); let n = t.say("game -about-> lag  says bob"); t.say("p1 -name-> bob  says forum"); assert_eq!(t.a.stopped(Uuid::now_v7(), &n, "2026-07-01", "bob", &[]).unwrap().also[0].names, ["p1"]); assert_eq!(t.a.wrong(Uuid::now_v7(), &n, "bob", &[]).unwrap().also[0].names, ["p1"]);
+}
+
+// Eavesdrop's, on the spec: a stranger's name must not stop the app from saying a thing.
+#[test] fn d1_a_mark_given_is_never_refused_for_being_a_name() {
+    let t = T::new(); let hn = |line: &str, marks: &[(&str, &str)]| t.a.say_with(Uuid::now_v7(), line, Given { marks, ..Given::default() });
+    t.say("acct1 -name-> en  says hn"); t.say("acct2 -name-> post9  says hn"); assert!(t.a.say(Uuid::now_v7(), "post1 -about-> en  says hn").is_err());
+    let s = hn("$p -about-> $l  says hn", &[("p", "post1"), ("l", "en")]).unwrap(); assert_eq!(s.also, [Also { written: "en".into(), names: vec!["acct1".into()] }]);
+    hn("$p -about-> war  says $p  from $p", &[("p", "post9")]).unwrap(); assert_eq!(t.got("post9 -about-> ?x", "x"), ["war"]);
+    // Asked by the mark, the thing is meant, and one that nobody has spoken of is not found by somebody's name.
+    let ask = |m: &str| t.a.ask_with("$m -about-> ?x", Given { marks: &[("m", m)], ..Given::default() }, 10); assert_eq!(ask("post9").unwrap().found.len(), 1); t.say("acct3 -name-> post7  says hn"); assert_eq!(ask("post7").unwrap_err(), Refused::NoSuchThing("post7".into()));
+    // The check that catches slips is still there for what is written, even in the same line.
+    t.say("acct4 -name-> fr  says hn"); assert!(hn("$m -about-> fr  says hn", &[("m", "fr")]).is_err());
+    assert!(t.a.say_with(Uuid::now_v7(), "$m -about-> war  says hn", Given { names: &[("m", "x")], marks: &[("m", "x")] }).unwrap_err().to_string().contains("both"));
+}
+#[test] fn d2_all_lines_or_none() {
+    let t = T::new(); t.say("p1 -name-> Ana  says hn"); let e = t.a.say_all(Uuid::now_v7(), &["p3 -knows-> p4  says p3", "Ana -knows-> p4  says p3"], Given::default()).unwrap_err(); assert_eq!(e.0, 1); assert_eq!(t.no("p3 -knows-> ?"), Refused::NoSuchThing("p3".into()));
+    // A later line knows of an earlier one.
+    assert_eq!(t.a.say_all(Uuid::now_v7(), &["p5 -name-> Cy  says hn", "Cy -knows-> p1  says hn"], Given::default()).unwrap_err().0, 1); assert_eq!(t.a.say_all(Uuid::now_v7(), &["p5 -name-> Cy  says hn", "p5 -knows-> p1  says hn"], Given::default()).unwrap().len(), 2);
+}
+#[test] fn d5_a_step_is_learned_at_one_time() {
+    let n = std::sync::atomic::AtomicUsize::new(0); let a = Armature::new(armature::alone(None).unwrap(), WORDS).with_clock(move || format!("2026-06-01T12:00:{:02}.000Z", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    a.say_all(Uuid::now_v7(), &["a -knows-> b  says z", "a -knows-> c  says z", "a -knows-> d  says z"], Given::default()).unwrap(); let t: std::collections::BTreeSet<String> = a.ask("a -knows-> ?").unwrap().found.iter().map(|f| f.behind[0][0].learned.clone()).collect(); assert_eq!(t.len(), 1);
+}
+#[test] fn d3_old_records_keep_the_day_they_were_learned() {
+    let t = T::new(); t.on("2026-12-29"); t.a.move_in(Uuid::now_v7(), &["Ana -knows-> Ben  says Ana  from old-1"], Given::default(), "2026-06-03").unwrap(); assert!(t.yes("Ana -knows-> Ben  known 2026-06-03")); assert!(!t.yes("Ana -knows-> Ben  known 2026-06-02"));
+    let e = t.a.move_in(Uuid::now_v7(), &["Ana -knows-> Cy  says Ana"], Given::default(), "2026-12-30").unwrap_err(); assert!(e.1.to_string().contains("later than now"));
+}
+// Eavesdrop's, on the spec: the scenarios as they are now written.
+#[test] fn d4_she_played_it_twice() {
+    let t = T::new(); t.on("2026-12-29"); for s in ["Ana -knows-> game  says Ana", "Ana -knows-> game  since 2010-01-01  until 2015-01-01  says Ana", "Ana -knows-> game  since 2012-01-01  until 2020-01-01  says Ana"] { t.say(s); }
+    for y in 2010..2020 { assert!(t.yes(&format!("Ana -knows-> game  as of {y}-06-01")), "{y}"); } let a = t.ask("Ana -knows-> game  as of 2020-06-01"); assert_eq!((a.found.len(), a.undated), (0, 1)); assert!(t.yes("Ana -knows-> game"));
 }
 
 #[test] fn a3_three_different_answers() {

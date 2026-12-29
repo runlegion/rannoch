@@ -135,20 +135,34 @@ impl Armature {
         }
         match things.len() { 0 => Err(Refused::NoSuchThing(x.to_owned())), 1 => Ok(things.remove(0)), _ => Err(Refused::WhichOne(x.to_owned(), things)) }
     }
+    /// The thing with the mark `x`, whatever anybody is called.
+    fn sure(&self, x: &str, also: &mut Vec<Also>) -> R<()> { let mut names = self.called(x, "9999")?; names.retain(|t| t != x); let new = Also { written: x.to_owned(), names }; if !new.names.is_empty() && !also.contains(&new) { also.push(new); } Ok(()) }
     /// Refuses a name where a thing must be said, so that two things never become one by being called the same.
     fn mark(&self, x: &str, also: &mut Vec<Also>) -> R<()> {
         match self.which(x, None, also) {
             Err(Refused::NoSuchThing(_)) => Ok(()), Ok(t) if t == x => Ok(()), Err(Refused::Broken) => Err(Refused::Broken),
-            _ => Err(Refused::NotUnderstood(format!("{x} is a name, of {}. Say which thing you mean, or a new one", self.called(x, "9999")?.join(", ")))),
+            _ => Err(Refused::NotUnderstood(format!("{x} is a name, of {}. Say which thing you mean, or give it beside the line as a mark", self.called(x, "9999")?.join(", ")))),
         }
     }
     fn marks(&self, says: &str, from: &[String], also: &mut Vec<Also>) -> R<()> { self.mark(says, also)?; for f in from { self.mark(f, also)?; } Ok(()) }
 
     /// Says one line, for the step `step`: `Ana -knows-> Ben  since 2026-06-01  says Ana  from "a letter"`. With `until`, it says
     /// that it stopped, which ends what the same teller said. The same step saying the same again says it once.
-    pub fn say(&self, step: Uuid, text: &str) -> R<Said> { self.say_with(step, text, &[]) }
-    /// Says one line, with names given beside it: `$who -knows-> Ben  says $who`. For names that strangers wrote.
-    pub fn say_with(&self, step: Uuid, text: &str, given: Given<'_>) -> R<Said> {
+    pub fn say(&self, step: Uuid, text: &str) -> R<Said> { self.say_with(step, text, Given::default()) }
+    /// Says one line, with names and marks given beside it: `$who -knows-> Ben  says $who`. For what strangers wrote.
+    pub fn say_with(&self, step: Uuid, text: &str, given: Given<'_>) -> R<Said> { Ok(self.say_all(step, &[text], given).map_err(|e| e.1)?.remove(0)) }
+    /// Says every line, or none of them: nobody who asks ever sees a part. When one is refused, it gives which, and why.
+    pub fn say_all(&self, step: Uuid, lines: &[&str], given: Given<'_>) -> Result<Vec<Said>, (usize, Refused)> { self.say_at(step, lines, given, None) }
+    /// Moves in what the app kept before it had Armature: says every line as learned on the day it was learned then.
+    pub fn move_in(&self, step: Uuid, lines: &[&str], given: Given<'_>, learned: &str) -> Result<Vec<Said>, (usize, Refused)> { let learned = read::learned(learned, &(self.now)()).map_err(|e| (0, e))?; self.say_at(step, lines, given, Some(learned)) }
+    fn say_at(&self, step: Uuid, lines: &[&str], given: Given<'_>, learned: Option<String>) -> Result<Vec<Said>, (usize, Refused)> {
+        let tx = self.whole().map_err(|e| (0, e))?;
+        // One time for the whole step, taken once no other writer can come between.
+        let learned = learned.unwrap_or_else(|| (self.now)());
+        let said = lines.iter().enumerate().map(|(i, l)| self.say_one(step, l, given, &learned).map_err(|e| (i, e))).collect::<Result<_, _>>()?;
+        tx.commit().map_err(|e| (0, broken(e)))?; Ok(said)
+    }
+    fn say_one(&self, step: Uuid, text: &str, given: Given<'_>, learned: &str) -> R<Said> {
         let no = |w: &str| Err(Refused::NotUnderstood(w.to_owned()));
         let mut all = read::lines(text, given)?; if all.len() != 1 { return no("say one line at a time"); }
         let l = all.remove(0); self.word(&l.arrow.word)?;
@@ -156,18 +170,18 @@ impl Armature {
         if l.arrow.keep_going { return no("+ is for asking: say each arrow by itself"); }
         if l.as_of.is_some() || l.known.is_some() { return no("as of and known are for asking: say it with since, or until"); }
         let Some(says) = &l.says else { return no("who says so? Add: says, and a name"); };
-        let mut also = vec![]; self.mark(a, &mut also)?; if l.arrow.word != NAME { self.mark(b, &mut also)?; }
-        if l.arrow.word == NAME && says == b && a != b { return Err(Refused::NotUnderstood(format!("{b} is the name being given here. After says comes the thing itself: {a}, if it is the same one"))); }
-        self.marks(says, &l.sources, &mut also)?;
+        let mut also = vec![]; let mut stand = |x: &str, sure: bool| if sure { self.sure(x, &mut also) } else { self.mark(x, &mut also) };
+        stand(a, l.sure[0])?; if l.arrow.word != NAME { stand(b, l.sure[1])?; }
+        if l.arrow.word == NAME && says == b && a != b && !l.sure[2] { return Err(Refused::NotUnderstood(format!("{b} is the name being given here. After says comes the thing itself: {a}, if it is the same one"))); }
+        stand(says, l.sure[2])?; for (f, sure) in l.sources.iter().zip(&l.sure_sources) { stand(f, *sure)?; }
         if let (Some(s), Some(u)) = (&l.since, &l.until) && u <= s { return no("it stopped before it began"); }
         let mut told = vec![];
         if l.since.is_some() || l.until.is_none() { told.push(("said", l.since.as_ref())); }
         if l.until.is_some() { told.push(("stopped", l.until.as_ref())); }
-        let tx = self.whole()?;
         let mut names: Vec<String> = vec![];
-        for (kind, at) in told { let (of, span) = if kind == "stopped" { (names.first().cloned(), l.since.as_ref()) } else { (None, None) }; names.push(self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, of.as_deref(), &l.sources, span)?); }
+        for (kind, at) in told { let (of, span) = if kind == "stopped" { (names.first().cloned(), l.since.as_ref()) } else { (None, None) }; names.push(self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, of.as_deref(), &l.sources, span, learned)?); }
         let ended = if l.until.is_some() { Some(self.ends(&names[names.len() - 1])?) } else { None };
-        tx.commit().map_err(broken)?; Ok(Said { names, ended, also })
+        Ok(Said { names, ended, also })
     }
     fn ends(&self, name: &str) -> R<usize> { let n: i64 = self.conn.query_row(queries::ENDS, [name], |r| r.get(0)).map_err(broken)?; Ok(usize::try_from(n).unwrap_or(0)) }
     /// Says that one telling stopped being so, whoever told it.
@@ -176,7 +190,7 @@ impl Armature {
         let t: Option<(String, Option<String>)> = self.conn.query_row(queries::KIND, [name], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(broken)?;
         match t { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some((k, _)) if k != "said" => return Err(Refused::NotUnderstood("only something said to be so can stop".into())), Some((_, Some(since))) if until <= since => return Err(Refused::NotUnderstood("it stopped before it began".into())), _ => {} }
         let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let mut also = vec![]; self.marks(says, &from, &mut also)?; let tx = self.whole()?;
-        let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, None)?; tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
+        let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, None, &(self.now)())?; tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
     }
     /// Says that a telling was wrong. It names that one telling; whatever else says the same still stands.
     pub fn wrong(&self, step: Uuid, name: &str, says: &str, from: &[&str]) -> R<Said> {
@@ -184,20 +198,20 @@ impl Armature {
         match kind.as_deref() { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some("wrong") => return Err(Refused::NotUnderstood("that already says something was wrong: say the thing itself again instead".into())), _ => {} }
         let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let mut also = vec![]; self.marks(says, &from, &mut also)?;
         let tx = self.whole()?;
-        let n = self.keep(step, "wrong", None, None, says, Some(name), &from, None)?;
+        let n = self.keep(step, "wrong", None, None, says, Some(name), &from, None, &(self.now)())?;
         tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
     }
     /// Takes back all that `step` told, as if it had never been told. For a step's down.
     pub fn undo(&self, step: Uuid) -> R<()> { self.conn.execute(queries::UNDO, [step.to_string()]).map_err(broken).map(|_| ()) }
 
     #[allow(clippy::too_many_arguments)]
-    fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: Option<&String>) -> R<String> {
+    fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: Option<&String>, learned: &str) -> R<String> {
         let (a, w, b) = arrow.map_or((None, None, None), |(a, w, b)| (Some(a), Some(w), Some(b))); let step = step.to_string();
         let same: Vec<String> = self.conn.prepare_cached(queries::SAME).and_then(|mut q| q.query_map(params![step, kind, a, w, b, at, says, about, span], |r| r.get(0))?.collect()).map_err(broken)?;
         let mut from: Vec<String> = from.to_vec(); from.sort(); from.dedup();
         for n in same { if self.sources(&n)? == from { return Ok(n); } }
         let name = (self.id)().to_string();
-        self.conn.prepare_cached(queries::TELL).and_then(|mut q| q.execute(params![name, step, kind, a, w, b, at, (self.now)(), says, about, span])).map_err(broken)?;
+        self.conn.prepare_cached(queries::TELL).and_then(|mut q| q.execute(params![name, step, kind, a, w, b, at, learned, says, about, span])).map_err(broken)?;
         for f in &from { self.conn.prepare_cached(queries::SOURCE).and_then(|mut q| q.execute([&name, f])).map_err(broken)?; }
         Ok(name)
     }
@@ -223,20 +237,22 @@ impl Armature {
     pub fn rests_on(&self, name: &str) -> R<Rests> { let mut also = vec![]; let name = self.which(name, None, &mut also)?; Ok(Rests { came: self.all(&self.some(queries::RESTS, &[&name])?)?, also }) }
 
     /// Asks. Each line must hold. At most 1,000 are given, and the answer says when there were more.
-    pub fn ask(&self, text: &str) -> R<Answer> { self.ask_with(text, &[], MOST) }
+    pub fn ask(&self, text: &str) -> R<Answer> { self.ask_with(text, Given::default(), MOST) }
     /// Asks, for at most `most`.
-    pub fn ask_most(&self, text: &str, most: usize) -> R<Answer> { self.ask_with(text, &[], most) }
+    pub fn ask_most(&self, text: &str, most: usize) -> R<Answer> { self.ask_with(text, Given::default(), most) }
     /// Asks with names given beside the text: `? -knows-> $who`. For names that strangers wrote.
     pub fn ask_with(&self, text: &str, given: Given<'_>, most: usize) -> R<Answer> {
-        let not = |w: &str| Refused::NotUnderstood(w.to_owned()); let mut lines = read::lines(text, given)?; let now = (self.now)(); let mut also = vec![];
+        let not = |w: &str| Refused::NotUnderstood(w.to_owned()); let mut lines = read::lines(text, given)?; let mut also = vec![];
+        // All of it is read as it was at one moment, however many lines there are and whoever is saying something meanwhile.
+        let _still = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred).map_err(broken)?; let now = (self.now)();
         for l in &lines { self.word(&l.arrow.word)?; if l.since.is_some() || l.until.is_some() { return Err(not("since and until are for saying: ask with as of")); } }
         // In by a name: each becomes the thing it names. What `name` points to stays as text.
         for l in &mut lines {
-            let known = l.known.clone(); let mut go = |x: &str| self.which(x, known.as_deref(), &mut also);
-            if let End::Named(n) = &l.arrow.from { l.arrow.from = End::Named(go(n)?); }
-            if let End::Named(n) = &l.arrow.to { if l.arrow.word == NAME { self.thing(n)?; } else { l.arrow.to = End::Named(go(n)?); } }
-            if let Some(w) = &l.says { l.says = Some(go(w)?); }
-            for f in &mut l.sources { *f = go(f)?; }
+            let known = l.known.clone(); let mut go = |x: &str, sure: bool| if sure { if self.itself(x)? { self.sure(x, &mut also)?; Ok(x.to_owned()) } else { Err(Refused::NoSuchThing(x.to_owned())) } } else { self.which(x, known.as_deref(), &mut also) };
+            if let End::Named(n) = &l.arrow.from { l.arrow.from = End::Named(go(n, l.sure[0])?); }
+            if let End::Named(n) = &l.arrow.to { if l.arrow.word == NAME { self.thing(n)?; } else { l.arrow.to = End::Named(go(n, l.sure[1])?); } }
+            if let Some(w) = &l.says { l.says = Some(go(w, l.sure[2])?); }
+            for (f, sure) in l.sources.iter_mut().zip(&l.sure_sources) { *f = go(f, *sure)?; }
         }
         let (nones, mut todo): (Vec<usize>, Vec<usize>) = (0..lines.len()).partition(|i| lines[*i].arrow.from == End::Nothing || lines[*i].arrow.to == End::Nothing);
         let unknowns: BTreeSet<&str> = todo.iter().flat_map(|i| [&lines[*i].arrow.from, &lines[*i].arrow.to]).filter_map(|e| if let End::Unknown(n) = e { Some(n.as_str()) } else { None }).collect();
@@ -273,7 +289,7 @@ impl Armature {
             rows = kept;
         }
         rows.sort_by(|a, b| a.0.cmp(&b.0)); let cut = rows.len() > most; rows.truncate(most);
-        let mut found = vec![]; let mut called = BTreeMap::new(); let name = Line { arrow: read::Arrow { from: End::Nothing, word: NAME.to_owned(), to: End::Nothing, keep_going: false }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![] };
+        let mut found = vec![]; let mut called = BTreeMap::new(); let name = Line { arrow: read::Arrow { from: End::Nothing, word: NAME.to_owned(), to: End::Nothing, keep_going: false }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![], sure: [false; 3], sure_sources: vec![] };
         for (names, behind) in rows {
             let behind = behind.iter().enumerate().map(|(i, b)| asking.behind(i, b)).collect::<R<_>>()?;
             // Out with a name.

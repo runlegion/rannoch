@@ -9,6 +9,7 @@ dependencies = [
  "jiff",
  "migratr",
  "rusqlite",
+ "serde",
  "serde_json",
  "uuid",
 ]

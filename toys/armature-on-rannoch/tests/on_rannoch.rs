@@ -1,5 +1,5 @@
 //! R3 to R8: an app with flows, a queue and a store on disk. The app is as rannoch-uncertainty's tests start theirs.
-use armature::Word;
+use armature::{Given, Word};
 use armature_on_rannoch::{Ask, Say, Saying, Told, armature};
 use rannoch_core::{Ask as Asks, Config, Event, Rannoch, Status, Storage, clock::new_id};
 use rannoch_events::Events; use rannoch_flow::Wired; use rannoch_processor::{Processor, Registry}; use rannoch_queue::Queue; use rannoch_store::{Opened, Store};
@@ -55,7 +55,7 @@ fn found(a: &Value, k: &str) -> Vec<String> { a["found"].as_array().unwrap().ite
 
 #[tokio::test(start_paused = true)] async fn r3_a_step_says_and_a_query_answers() -> R<()> {
     let _one = alone().await; let w = World::new(&[("say.json", r#"{"name":"tell","steps":[{"do":"say","next":[{"if":{"ok":true},"next":"done"},{"next":"boom"}]},{"do":"done"},{"do":"boom"}]}"#)])?; let app = w.start()?;
-    app.send(SAY, json!({ "lines": ["p1 -name-> Ana  says forum", "p1 -location-> kitchen  since 2026-06-01  says p1", "p1 -name-> $n  says forum"], "given": { "n": "a \"b\"" } }))?; w.settle().await?;
+    app.send(SAY, json!({ "lines": ["p1 -name-> Ana  says forum", "p1 -location-> kitchen  since 2026-06-01  says p1", "p1 -name-> $n  says forum"], "names": { "n": "a \"b\"" } }))?; w.settle().await?;
     let before = w.events()?; let a = app.ask("Ana -location-> ?where").await?; assert_eq!((found(&a, "where"), a["found"][0]["behind"][0][0]["says"].as_str()), (vec!["kitchen".to_owned()], Some("p1")));
     let e = app.ask("Anna -location-> ?").await.unwrap_err().to_string(); assert!(e.contains("no such thing: Anna"), "{e}"); assert_eq!(w.events()?, before); app.stop().await
 }
@@ -96,4 +96,23 @@ fn found(a: &Value, k: &str) -> Vec<String> { a["found"].as_array().unwrap().ite
     let t = std::time::Instant::now(); for i in 0..20_000 { a.say(new_id(), &format!("t{i} -containedInPlace-> t{}  since 2026-01-01  says z", i / 20))?; } println!("one say on disk, a transaction each: {:.3} ms", ms(t) / 20_000.0);
     for (what, q) in [("20 answers", "t7 <-containedInPlace- ?x"), ("keeps going through 4,420, given 1,000", "t2 <-containedInPlace-+ ?x"), ("two lines", "?x -containedInPlace-> t7\n?y -containedInPlace-> ?x")] { let mut all: Vec<f64> = (0..7).map(|_| { let t = std::time::Instant::now(); a.ask(q).unwrap(); ms(t) }).collect(); all.sort_by(f64::total_cmp); println!("{what}: {:.2} ms, {} found", all[3], a.ask(q)?.found.len()); }
     Ok(())
+}
+/// Eavesdrop's, on the spec: nobody who asks ever sees a part of a step, nor a step that was refused.
+#[tokio::test] async fn r9_an_asker_never_sees_part_of_a_step() -> R<()> {
+    let _one = alone().await; let _w = World::new(&[])?; let start = Barrier::new(8); let left = AtomicUsize::new(4); armature(WORDS)?.say(new_id(), "p1 -name-> Ana  says z")?; armature(WORDS)?.say(new_id(), "x -location-> all  says z")?; armature(WORDS)?.say(new_id(), "x -knows-> x  says z")?;
+    let (parts, seen): (Vec<String>, usize) = std::thread::scope(|s| {
+        let writers: Vec<_> = (0..4).map(|w| { let (start, left) = (&start, &left); s.spawn(move || { let a = armature(WORDS).unwrap(); start.wait(); for n in 0..120 { let g = format!("w{w}n{n}"); let mut l: Vec<String> = (0..9).map(|i| format!("{g}i{i} -knows-> {g}  says z")).collect(); l.push(format!("{g} -location-> all  says z")); let bad = n % 2 == 0; if bad { l.push("Ana -knows-> x  says z".into()); } let l: Vec<&str> = l.iter().map(String::as_str).collect(); assert_eq!(a.say_all(new_id(), &l, Given::default()).is_err(), bad); } left.fetch_sub(1, Ordering::SeqCst); }) }).collect();
+        let askers: Vec<_> = (0..4).map(|_| { let (start, left) = (&start, &left); s.spawn(move || { let a = armature(WORDS).unwrap(); let (mut bad, mut most) = (vec![], 0); start.wait(); while left.load(Ordering::SeqCst) > 0 { let f = a.ask_most("?g -location-> all\n?m -knows-> ?g", 100_000).unwrap().found; let mut by: std::collections::BTreeMap<&str, usize> = Default::default(); for x in &f { *by.entry(&x.names["g"]).or_default() += 1; } for (g, n) in &by { if *g != "x" && *n != 9 { bad.push(format!("{g}: {n}")); } } most = most.max(by.len()); } (bad, most) }) }).collect();
+        for w in writers { w.join().unwrap(); } let mut bad = vec![]; let mut most = 0; for x in askers { let (b, m) = x.join().unwrap(); bad.extend(b); most = most.max(m); } (bad, most)
+    });
+    assert_eq!(parts, Vec::<String>::new()); assert!(seen > 20, "{seen}"); assert_eq!(armature(WORDS)?.ask_most("? -location-> all", 5000)?.found.len(), 4 * 60 + 1); Ok(())
+}
+/// Somebody moves between two rooms, a step at a time. Whoever asks whether they are in both is always told no.
+#[tokio::test] async fn r10_a_question_is_read_at_one_moment() -> R<()> {
+    let _one = alone().await; let _w = World::new(&[])?; let left = AtomicUsize::new(1); let moment = || format!("{:.3}", rannoch_core::clock::now()); let a = armature(WORDS)?; a.say(new_id(), &format!("p -location-> kitchen  since {}  says p", moment()))?; a.say(new_id(), "p0 -location-> garden  says p0")?;
+    let (both, asked) = std::thread::scope(|s| {
+        let left = &left; s.spawn(move || { let a = armature(WORDS).unwrap(); let (mut here, mut there) = ("kitchen", "garden"); for _ in 0..60 { std::thread::sleep(Duration::from_millis(2)); let t = format!("{:.3}", rannoch_core::clock::now()); let mut l = vec![format!("p -location-> {here}  until {t}  says p")]; l.extend((0..200).map(|i| format!("f{i} -knows-> f  says z"))); l.push(format!("p -location-> {there}  since {t}  says p")); let l: Vec<&str> = l.iter().map(String::as_str).collect(); a.say_all(new_id(), &l, Given::default()).unwrap(); std::mem::swap(&mut here, &mut there); } left.store(0, Ordering::SeqCst); });
+        let askers: Vec<_> = (0..4).map(|_| s.spawn(move || { let a = armature(WORDS).unwrap(); let (mut both, mut n) = (0, 0); while left.load(Ordering::SeqCst) > 0 { both += a.ask("?p -location-> kitchen\n?p -location-> garden").unwrap().found.len(); n += 1; } (both, n) })).collect(); askers.into_iter().map(|x| x.join().unwrap()).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+    });
+    println!("asked {asked} times"); assert_eq!(both, 0); assert!(asked > 200); Ok(())
 }

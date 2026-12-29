@@ -133,6 +133,19 @@ On disk, with 20,000 tellings: saying one line, in a transaction of its own, 0.1
 
 **Not tried**
 - A crash in the middle of a write, on a real process.
-- forgr's own check of the statements, which are put together by macros. The toy prepares each one itself.
+- (Tried in round 7: forgr's own check of the statements.)
 - More than 100,000 tellings, and stores that have run for months.
 - The hoods that rannoch-graph keeps warm. Armature does not use them, and reads the store each time.
+
+# Round 7: eavesdrop and legion on the spec (2026-12-29)
+
+Legion agreed the four requirements, having run the first loop of its next version on Armature and rannoch-uncertainty together. Eavesdrop agreed one, and found by reading the rest against the toy:
+
+| Found | Now |
+|---|---|
+| An account called `en` stopped the app from ever saying that a post is in `en`, and one refused line refused the whole step | What is given beside a line is a mark or a name. A mark is the thing itself, and is never refused for being somebody's name. What is written in the line is still checked |
+| "All lines or none" was a line at a time, taken back on a refusal, so an asker could see a part | `say_all`: one transaction, learned at one time. A question is read as it was at one moment |
+| Legion: what it knew before Armature would all be learned on the day of the move | `move_in` gives the day it was learned then |
+| "It has not been tried whether forgr can check the statements" | It has now. Put together by macros, 14 are checked and 7 are not. Written out in full, all 23 are, and a renamed column is caught in each that uses it. The crate has to write them out |
+
+42 tests here, one of them the 6,000 random questions, and 9 on rannoch. The first test of "nobody sees a part" was too weak: two of three faults put in on purpose got past it, and it has two sharper ones beside it now. Without reading at one moment, 12 of 60,315 questions found somebody in two rooms at once.
