@@ -104,14 +104,14 @@ pub const MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migration
 
 ### The app's build
 
-The app's store holds one schema, rannoch's tables and the app's together, so the app's `build.rs` gathers every crate's migrations into the app's own `migrations/` directory, which the app commits as it commits `Cargo.lock`. It build-depends on each crate with tables: rannoch-events and its ontology crate.
+The app's store holds one schema, rannoch's tables and the app's together, so the app's `build.rs` gathers every crate's migrations into the app's own `migrations/` directory, which the app commits as it commits `Cargo.lock`. It build-depends on each crate with tables: rannoch-events, its ontology crate, and each optional rannoch crate it adds that has tables. rannoch-uncertainty is one: it keeps tables of its own, whose names begin `_uncertainty_`, beside those of the app's ontology crate, and an app that does not add it has none of them. See [What we expected, and what came of it](uncertainty.md).
 
 ```rust
 /// The migrations directory of every crate with tables.
 const CRATES: &[&str] = &[rannoch_events::MIGRATIONS_DIR, onto_pay::MIGRATIONS_DIR];
 ```
 
-For each directory it prints `cargo:rerun-if-changed`, and copies each migration into `migrations/`, writing a file only when its bytes differ and removing one that no crate has any more. It then applies them in memory with migratr's `load_dir` and `up`, and writes `schema.json` beside them with `write_schema`, again only when its bytes differ. rannoch-core's `build.rs` does the same for rannoch's own crates.
+For each directory it prints `cargo:rerun-if-changed`, and copies each migration into `migrations/`, writing a file only when its bytes differ and removing one that no crate has any more. It then applies them in memory with migratr's `load_dir` and `up`, and writes `schema.json` beside them with `write_schema`, again only when its bytes differ. rannoch-core's `build.rs` does the same for the rannoch crates whose tables every app has.
 
 ### The app's store
 

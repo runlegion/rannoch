@@ -1,0 +1,18 @@
+# Changelog
+
+What changed in rannoch-uncertainty, for whoever builds an app on it. The format is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate has rannoch's version.
+
+Every pull request that changes this crate adds to `## [Unreleased]`, in words an app's author would use. A release moves those lines under its version and date.
+
+## [Unreleased]
+
+### Added
+
+- An app describes each kind of thing it does as a `Kind`, and `register` gives that kind three steps for its flows and one query, all four or none.
+- `<kind>.predict` keeps what somebody expects before a thing is done, with how sure they are when they say so, and gives an open prediction to carry to the witness.
+- `<kind>.witness` keeps what somebody saw: what happened, who saw it and when. It answers an open prediction, or stands alone. It is never told whether anything was right.
+- `<kind>.guess`, a step, and `<kind>.ask`, a query, say what happened before, for each way the kind says another case can be like this one: which acts were done, how often each worked, and each time it did not, with who saw it and when.
+- What a predictor says of its own prediction is shown as its own word, and counts for nothing.
+- `claims` gives each prediction that said how sure it was, and whether it came true.
+- A kind names a case it knows to be bad. A kind whose witness cannot say no to it is refused when the app starts, and none of its steps can be used.
+- The crate's tables come with its own migration. An app has them only when it adds the crate to its `build.rs`.

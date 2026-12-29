@@ -208,13 +208,14 @@ pub fn migrator() -> migratr::Migrator {
     migratr::embed!("migrations")
 }
 
-/// Test data from the store's schema, for this crate's tests and, through
-/// `testing`, every other crate's.
+/// Test data from a schema kept for tests, `testing/schema.json`, for this crate's tests and,
+/// through `testing`, every other crate's. It has the tables [`migrator`] gives every app, and
+/// those of rannoch's optional crates, which an app has only when it adds the crate.
 #[cfg(any(test, feature = "testing"))]
 // The items come from forgr's `schema!` macro and cannot take a doc comment here.
 #[allow(missing_docs)]
 pub mod forgr {
-    forgr::schema!("migrations/schema.json");
+    forgr::schema!("testing/schema.json");
 }
 
 #[cfg(test)]
