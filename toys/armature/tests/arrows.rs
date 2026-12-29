@@ -125,6 +125,33 @@ impl T {
     assert_eq!(t.a.say(Uuid::now_v7(), "gmae -about-> bugs  until 2026-05-01  says Ana").unwrap().ended, Some(0));
 }
 
+// Legion's: a name is not a thing. In by a name, and out with one.
+#[test] fn c1_two_things_called_the_same_stay_two() {
+    let t = T::new(); for s in ["t1 -name-> tables  says legion", "t2 -name-> tables  says rafters", "m1 -about-> t1  says legion", "m2 -about-> t2  says rafters", "t1 -name-> \"rannoch's tables\"  says legion"] { t.say(s); }
+    assert_eq!(t.no("?x -about-> tables"), Refused::WhichOne("tables".into(), vec!["t1".into(), "t2".into()])); assert_eq!(t.no("?x -about-> tables").to_string(), "tables is the name of 2 things: t1, t2. Which one?");
+    assert_eq!(t.got("?x -about-> \"rannoch's tables\"", "x"), ["m1"]); assert_eq!(t.got("?x -about-> t2", "x"), ["m2"]);
+    let a = t.ask("m1 -about-> ?t"); assert_eq!((a.found[0].names["t"].as_str(), &a.called["t1"]), ("t1", &vec!["rannoch's tables".to_owned(), "tables".into()]));
+    assert_eq!(t.got("?t -name-> tables\n?x -about-> ?t", "x"), ["m1", "m2"]);
+}
+#[test] fn c2_saying_never_joins_two_things_by_a_name() {
+    let t = T::new(); t.say("t1 -name-> tables  says legion"); let say = |s: &str| t.a.say(Uuid::now_v7(), s).unwrap_err().to_string();
+    assert!(say("m2 -about-> tables  says rafters").contains("tables is a name, of t1")); assert!(say("tables -about-> m2  says rafters").contains("a name, of t1"));
+    t.say("m3 -about-> chairs  says rafters"); assert!(say("t3 -name-> chairs  says legion").contains("a thing here already"));
+}
+#[test] fn c3_a_new_name_leaves_the_old_way_in() {
+    let t = T::new(); t.on("2026-08-01"); t.say("p1 -name-> Ana  since 2026-01-01  until 2026-07-01  says Ana"); t.say("p1 -name-> Anna  since 2026-07-01  says Ana"); t.say("p1 -knows-> p2  says Ana");
+    assert_eq!(t.got("Ana -knows-> ?x", "x"), ["p2"]); assert_eq!(t.ask("?x -knows-> p2").called["p1"], ["Anna"]); assert_eq!(t.no("Anya -knows-> ?x"), Refused::NoSuchThing("Anya".into()));
+}
+#[test] fn c4_a_wrong_name_leads_nowhere() {
+    let t = T::new(); let n = t.say("p1 -name-> Ana  says Ben"); t.say("p2 -name-> Ana  says Cy"); t.say("p1 -knows-> p2  says Ben"); t.say("p2 -knows-> p1  says Cy");
+    t.a.wrong(Uuid::now_v7(), &n, "Ben", &[]).unwrap(); assert_eq!(t.got("Ana -knows-> ?x", "x"), ["p1"]); assert!(!t.ask("Ana -knows-> ?x").called.contains_key("p1"));
+}
+// Eavesdrop's: "I play it", and later "I played from 2012 to 2015".
+#[test] fn b6_a_span_in_the_past_leaves_the_undated_alone() {
+    let t = T::new(); t.say("Ana -knows-> Ben  says Ana"); t.say("Ana -knows-> Ben  since 2012-01-01  until 2015-01-01  says Ana"); assert!(t.yes("Ana -knows-> Ben"));
+    t.say("Ana -knows-> Ben  until 2026-05-01  says Ana"); assert!(!t.yes("Ana -knows-> Ben"));
+}
+
 #[test] fn a3_three_different_answers() {
     let t = T::new(); t.say("Ana -knows-> Ben  says Ana");
     assert_eq!(t.no("Ana -knwos-> ?x"), Refused::NoSuchWord("knwos".into()));

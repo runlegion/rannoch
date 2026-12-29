@@ -20,6 +20,8 @@ pub enum Refused {
     NoSuchThing(String),
     /// This is not the name of a telling, though it may be a thing.
     NoSuchTelling(String),
+    /// The name fits more than one thing, and these are the things. Ask again with one of them.
+    WhichOne(String, Vec<String>),
     /// It cannot be read as arrows, and why.
     NotUnderstood(String),
     /// The store itself failed. What it said is logged, never handed on.
@@ -31,6 +33,7 @@ impl std::fmt::Display for Refused {
             Self::NoSuchWord(w) => write!(f, "no such word: {w}. This app does not list it"),
             Self::NoSuchThing(t) => write!(f, "no such thing: {t}. Nobody has said anything of it"),
             Self::NoSuchTelling(t) => write!(f, "{t} is not a telling's name. An answer gives the names of the tellings behind it"),
+            Self::WhichOne(n, things) => write!(f, "{n} is the name of {} things: {}. Which one?", things.len(), things.join(", ")),
             Self::NotUnderstood(w) => f.write_str(w),
             Self::Broken => f.write_str("the store failed, and this was not answered"),
         }
@@ -56,4 +59,4 @@ pub struct Found { pub names: BTreeMap<String, String>, /** For each line, the t
 
 /// What was found. Nothing found is an answer, with no `found`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer { pub found: Vec<Found>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }
+pub struct Answer { pub found: Vec<Found>, /** What each thing found is called now, for those that have a name. */ pub called: BTreeMap<String, Vec<String>>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }

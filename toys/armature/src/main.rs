@@ -1,5 +1,5 @@
 //! A prompt to try the arrows at: `cargo run`, or `cargo run -- a-file` to keep what is said.
-use armature::{Armature, Opened, Refused, Telling, Word};
+use armature::{Armature, Opened, Refused, Telling, Word, written};
 use std::io::{BufRead, IsTerminal, Write};
 use uuid::Uuid;
 
@@ -16,12 +16,15 @@ const HELP: &str = "  say Ana -knows-> Ben  since 2026-06-01  says Ana  from \"a
   rests on <name>                                       all that came from it
   stopped <name> 2026-07-01 <who says so>               that one telling stopped, whoever told it
   wrong <name> <who says so>                            we were wrong about that one
+  say t1 -name-> Ana  says Ben                          what a thing is called; then ask by the name
   words, help";
 
 fn told(t: &Telling) -> String {
-    let more = [t.since.as_ref().map(|s| format!("since {s}")), t.until.as_ref().map(|s| format!("until {s}")), Some(format!("says {}", t.says)), (!t.from.is_empty()).then(|| format!("from {}", t.from.join(", "))), Some(format!("learned {}", &t.learned[..16]))];
+    let more = [t.since.as_ref().map(|s| format!("since {s}")), t.until.as_ref().map(|s| format!("until {s}")), Some(format!("says {}", written(&t.says))), (!t.from.is_empty()).then(|| t.from.iter().map(|f| format!("from {}", written(f))).collect::<Vec<_>>().join("  ")), Some(format!("learned {}", &t.learned[..16]))];
     format!("{}  {}  [{}]", t.said, more.into_iter().flatten().collect::<Vec<_>>().join("  "), t.name)
 }
+/// `;` between lines, but not inside quotes.
+fn lines(s: &str) -> String { let (mut quoted, mut escaped) = (false, false); s.chars().map(|c| { let was = escaped; escaped = c == '\\' && !was; if c == '"' && !was { quoted = !quoted; } if c == ';' && !quoted { '\n' } else { c } }).collect() }
 fn run(a: &Armature, line: &str) -> Result<(), Refused> {
     let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
     match first {
@@ -33,10 +36,10 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
         "rests" => { let r = a.rests_on(rest.trim().trim_start_matches("on "))?; if r.is_empty() { println!("  nothing found"); } for t in r { println!("  {}", told(&t)); } }
         "stopped" => { let p: Vec<&str> = rest.split_whitespace().collect(); let [name, until, who] = p[..] else { return Err(Refused::NotUnderstood("stopped needs a telling's name, a day, and who says so".into())) }; println!("  told  [{}]", a.stopped(Uuid::now_v7(), name, until, who, &[])?); }
         _ => {
-            let r = a.ask(&line.replace(';', "\n"))?;
+            let r = a.ask(&lines(line))?;
             if r.found.is_empty() { println!("  nothing found"); }
             for f in &r.found {
-                let names: Vec<String> = f.names.iter().map(|(k, v)| format!("{k} = {}", armature::written(v))).collect(); println!("  {}", if names.is_empty() { "yes".to_owned() } else { names.join(", ") });
+                let names: Vec<String> = f.names.iter().map(|(k, v)| format!("{k} = {}{}", written(v), r.called.get(v).map(|n| format!(" ({})", n.join(", "))).unwrap_or_default())).collect(); println!("  {}", if names.is_empty() { "yes".to_owned() } else { names.join(", ") });
                 for t in f.behind.iter().flatten() { println!("      {}", told(t)); }
             }
             if r.cut { println!("  and more"); } if r.undated > 0 { println!("  {} left out: nobody said since when", r.undated); }

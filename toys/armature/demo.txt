@@ -1,13 +1,15 @@
-say Ana -location-> kitchen  since 2026-06-01  says Ana
-say Ana -location-> kitchen  until 2026-07-01  says Ben  from "a letter"
-say Ana -location-> garden  since 2026-07-01  says Ben  from "a letter"
+say p1 -name-> Ana  says Ben
+say p1 -location-> kitchen  since 2026-06-01  says Ana
+say p1 -location-> kitchen  until 2026-07-01  says Ana  from "a letter"
+say p1 -location-> garden  since 2026-07-01  says Ana  from "a letter"
 say kitchen -containedInPlace-> house  says Ben
 say house -containedInPlace-> "the old town"  says Ben
 Ana -location-> ?
 Ana -location-> ?  as of 2026-06-15
 "the old town" <-containedInPlace-+ ?
-Ana -location-> ?where ; ?where -containedInPlace->+ house
 Ana -loction-> ?
 Anna -location-> ?
 house -location-> ?
-the old town -containedInPlace-> ?
+say p2 -name-> Ana  says Cy
+Ana -location-> ?
+say Ana -knows-> Ben  says Cy

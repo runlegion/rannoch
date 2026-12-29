@@ -52,3 +52,25 @@
 - Each line has its own time. `known` on the second line leaves the first at now.
 - `nothing` says that one arrow is missing. "Which comments did the author never answer?" needs two missing together, and cannot be written. Ask for all, and for the answered, and compare.
 - "How many people say it?", when two accounts are one person: read the tellers from the answer, and look each one up.
+
+# Round 3: legion put its talk with Sean in, and eavesdrop its threads again (2026-12-29)
+
+Legion: 32 statements, 130 tellings, 7 of 7 questions right on rounds 1 and 2. Eavesdrop: both threads right again, and 3,840 questions over taking back that it laid on its own thread, 0 different from its own Python. Both say yes to the arrows. No arrow changed. Now 27 tests pass, and the 6,000 random questions are 0 wrong. Of four faults put in on purpose the tests caught three. The fourth, a wrong name that still led in, has a test now.
+
+| Found | Now |
+|---|---|
+| Legion: a name was the thing, so two things called the same became one for good | A thing is known by something of its own, which the app gives it: `p1 -name-> Ana`. You go in by a name and come out with one, as Sean said on 2026-12-28 |
+| | A name that fits two things says so, and asks which |
+| | A name is refused where a thing must be said, and a thing's own mark cannot be given as another's name, so nothing is joined by a shared name without a word |
+| Eavesdrop: "from 2012 to 2015" ended the same teller's "I play it", which had no since | A stop told with a since of its own is about that span, and leaves alone what has none |
+| Eavesdrop, at the prompt: who and from what had no quotes, and `;` split a line inside them | Both put right |
+
+`name` is schema.org's word, and every app has it without listing it. An old name still leads in, and the answer comes out with what the thing is called now.
+
+**Known, and only written down**
+- An app that uses names as the marks of its things gets what legion got. Marks should come from the source: a post's number, an account's id.
+- `says` and `from` hold text. Two tellers called Ana are one teller, unless the app gives their marks there.
+- `sameAs` is a word like any other. Finding out that two things are one does not join them yet.
+- Joining two machines can bring together a mark and another thing's name that are the same. The mark then wins.
+
+Going in and out by names was not in the random histories, only in written tests. Timings are as before, but for saying 100,000 things: 4.3 s, from 1.7 s, because each one is now checked for being a name.
