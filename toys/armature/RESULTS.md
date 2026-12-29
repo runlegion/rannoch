@@ -149,3 +149,5 @@ Legion agreed the four requirements, having run the first loop of its next versi
 | "It has not been tried whether forgr can check the statements" | It has now. Put together by macros, 14 are checked and 7 are not. Written out in full, all 23 are, and a renamed column is caught in each that uses it. The crate has to write them out |
 
 42 tests here, one of them the 6,000 random questions, and 9 on rannoch. The first test of "nobody sees a part" was too weak: two of three faults put in on purpose got past it, and it has two sharper ones beside it now. Without reading at one moment, 12 of 60,315 questions found somebody in two rooms at once.
+
+**Marks beside a line are not in the spec.** Sean told eavesdrop the same day that it keeps people anonymous, so what they call themselves never goes in as a name, and nobody else needs it. The toy still has them, and they work, should an app ever store such names.
