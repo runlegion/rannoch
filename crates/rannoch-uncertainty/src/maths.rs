@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use microlp::{ComparisonOp, OptimizationDirection, Problem, SolveOutcome};
 use serde::Serialize;
-use statrs::distribution::{Beta as Distribution, Continuous, ContinuousCDF, Normal};
+use statrs::distribution::{Beta as Distribution, ContinuousCDF, Normal};
 
 use crate::judged::Claim;
 
@@ -262,6 +262,9 @@ pub fn steady<T: Clone>(
         })
         .collect();
     drawn.sort_by(f64::total_cmp);
+    if drawn[0].total_cmp(&drawn[times - 1]).is_eq() {
+        return None;
+    }
 
     let normal = Normal::new(0.0, 1.0).ok()?;
     let under =
@@ -299,6 +302,11 @@ pub fn quantile_line(x: &[Vec<f64>], y: &[f64], q: f64) -> Option<Vec<f64>> {
     if x.len() != y.len() || x.iter().any(|row| row.len() != columns) {
         return None;
     }
+    // The solver takes what is very small for nothing, so it is given amounts of at most 1.
+    let largest = y
+        .iter()
+        .fold(0.0_f64, |most, amount| most.max(amount.abs()));
+    let size = if largest > 0.0 { largest } else { 1.0 };
     let mut problem = Problem::new(OptimizationDirection::Minimize);
     let any = (f64::NEG_INFINITY, f64::INFINITY);
     let line: Vec<_> = (0..=columns).map(|_| problem.add_var(0.0, any)).collect();
@@ -307,10 +315,10 @@ pub fn quantile_line(x: &[Vec<f64>], y: &[f64], q: f64) -> Option<Vec<f64>> {
         let under = problem.add_var(1.0 - q, (0.0, f64::INFINITY));
         let mut terms = vec![(line[0], 1.0), (over, 1.0), (under, -1.0)];
         terms.extend(line[1..].iter().copied().zip(row.iter().copied()));
-        problem.add_constraint(&terms, ComparisonOp::Eq, *amount);
+        problem.add_constraint(&terms, ComparisonOp::Eq, *amount / size);
     }
     match problem.solve() {
-        Ok(SolveOutcome::Solution(found)) => Some(line.iter().map(|v| found[*v]).collect()),
+        Ok(SolveOutcome::Solution(found)) => Some(line.iter().map(|v| found[*v] * size).collect()),
         _ => None,
     }
 }
@@ -329,13 +337,17 @@ pub fn quantile_line(x: &[Vec<f64>], y: &[f64], q: f64) -> Option<Vec<f64>> {
 )]
 pub fn promise(misses: &[f64], level: f64) -> Result<f64, usize> {
     // A little is taken off, so that 9 of 10 at 0.9 is the ninth and not the tenth.
-    let place = ((misses.len() + 1) as f64 * level - 1e-9).ceil() as usize;
-    if place > misses.len() || misses.is_empty() {
-        return Err((level / (1.0 - level) - 1e-9).ceil() as usize);
+    let place = |answers: usize| ((answers + 1) as f64 * level - 1e-9).ceil() as usize;
+    if place(misses.len()) > misses.len() || misses.is_empty() {
+        let mut needs = (level / (1.0 - level)).ceil() as usize;
+        while needs > 1 && place(needs - 1) < needs {
+            needs -= 1;
+        }
+        return Err(needs);
     }
     let mut far: Vec<f64> = misses.iter().map(|miss| miss.abs()).collect();
     far.sort_by(f64::total_cmp);
-    Ok(far[place.max(1) - 1])
+    Ok(far[place(misses.len()).max(1) - 1])
 }
 
 /// Which of two has been right more often, and how sure that is.
@@ -357,13 +369,15 @@ pub fn tie(first: &Beta, second: &Beta, sure: f64) -> Better {
     let (Ok(first), Ok(second)) = (of(first), of(second)) else {
         return Better::CannotTell(0.5);
     };
-    // The chance that the first is right more often than the second, summed over how often.
+    // The chance that the first is right more often than the second, summed over how often. Each
+    // step has the whole of the first's chance that lies in it, however narrow that is.
     let steps = 4000;
     let each = (0..steps).map(|n| {
-        let often = (f64::from(n) + 0.5) / f64::from(steps);
-        first.pdf(often) * second.cdf(often)
+        let (from, to) = (f64::from(n) / 4000.0, f64::from(n + 1) / 4000.0);
+        let lies_here = first.cdf(to) - first.cdf(from);
+        lies_here * f64::midpoint(second.cdf(from), second.cdf(to))
     });
-    let chance = each.sum::<f64>() / f64::from(steps);
+    let chance = each.sum::<f64>();
     if chance >= sure {
         Better::First(chance)
     } else if chance <= 1.0 - sure {

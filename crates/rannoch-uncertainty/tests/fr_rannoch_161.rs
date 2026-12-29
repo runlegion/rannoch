@@ -305,25 +305,30 @@ async fn two_say_different_things() -> Result<()> {
     let _one = one_at_a_time().await;
     let world = World::new("two", &[])?;
     let conn = world.connection()?;
-    let answered = |kind: &'static str, right: usize, answers: usize| -> Result<()> {
-        let model = Alike {
-            kind,
-            way: "door",
-            by: "front",
-        };
-        let (front, at) = (json!("front"), now().as_millisecond());
-        for n in 0..answers {
-            let says = (&json!(true), Some(0.8));
-            let id = model.claimed(&conn, &front, (kind, at), says)?;
-            model.seen(&conn, (&front, Some(&id)), &json!(n < right), (DOOR, at))?;
+    // Both say of each of `acts` doors whether it opens: the first is right of so many of them,
+    // the second of so many, and one door opens or does not for both.
+    let answered = |acts: usize, first_right: usize, second_right: usize| -> Result<()> {
+        let at = now().as_millisecond();
+        for n in 0..acts {
+            let door = format!("door {n}");
+            let opened = n < first_right;
+            let second = if n < second_right { opened } else { !opened };
+            for (kind, says) in [(Says::<1>::NAME, true), (Says::<2>::NAME, second)] {
+                let model = Alike {
+                    kind,
+                    way: "door",
+                    by: &door,
+                };
+                let (case, says) = (json!(door), (&json!(says), Some(0.8)));
+                let id = model.claimed(&conn, &case, (kind, at), says)?;
+                model.seen(&conn, (&case, Some(&id)), &json!(opened), (DOOR, at))?;
+            }
         }
         Ok(())
     };
-    let (one, other) = (Says::<1>::NAME, Says::<2>::NAME);
     // Given two models that say different things about the same act, one right 3 times of 3 and the
     // other 2 of 3
-    answered(one, 3, 3)?;
-    answered(other, 2, 3)?;
+    answered(3, 3, 2)?;
 
     // When the app asks which to believe
     // Then it is told that nobody can tell yet
@@ -331,8 +336,7 @@ async fn two_say_different_things() -> Result<()> {
     assert!(matches!(which, Better::CannotTell(_)), "{which:?}");
 
     // When the first has been right 45 times of 50, and the second 30 of 50
-    answered(one, 42, 47)?;
-    answered(other, 28, 47)?;
+    answered(47, 42, 28)?;
 
     // Then it is told the first, and how sure that is
     let which = tie(&record::<1>(&conn)?, &record::<2>(&conn)?, 0.95);

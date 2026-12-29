@@ -28,7 +28,7 @@ Every pull request that changes this crate adds to `## [Unreleased]`, in words a
 - `brier` says how much of a score is being too sure, how much is telling right from wrong, and how much nobody could have known. With no claims there is none.
 - `Drift` says when claims do not mean what they say, and may be asked after every answer. It is quiet until it is sure.
 - `steady` says whether a number would hold up with slightly different cases. It gives no range when all cases are alike.
-- `quantile_line` gives the usual range of an amount.
+- `quantile_line` gives the usual range of an amount. With no amounts, or not one row for each, it gives none.
 - `promise` gives a range to count on, such as nine times in ten. With too few answers it says how many it needs.
 - `tie` says which of two that disagree has been right more often, or that it cannot tell.
 - A kind names a case it knows to be bad. A kind whose witness cannot say no to it is refused when the app starts, and none of its steps can be used.

@@ -154,7 +154,9 @@ fn the_bootstrap_is_scipys_and_takes_subjects_whole() {
         range.high - range.low
     };
     assert!(wide(&five_times) > 1.5 * wide(&as_if_apart));
+    // All alike, at a value whose mean rounds and at one whose does not.
     assert_eq!(steady(&named(&[1.0; 5]), mean, 0.95, 1000), None);
+    assert_eq!(steady(&named(&[0.1; 3]), mean, 0.95, 1000), None);
 }
 
 #[test]
@@ -173,6 +175,13 @@ fn quantile_lines_fit_as_well_as_scikit_learns() {
         });
         near(each.sum::<f64>() / y.len() as f64, loss, 1e-6);
     }
+    // Amounts as small as a price for one token have the same line, as small.
+    let rows = vec![Vec::new(); 100];
+    let line = |size: f64| {
+        let amounts: Vec<f64> = (0..100).map(|n| (100.0 + f64::from(n)) * size).collect();
+        quantile_line(&rows, &amounts, 0.25).unwrap()[0] / size
+    };
+    near(line(1e-9), line(1.0), 1e-6);
 }
 
 #[test]
@@ -182,6 +191,8 @@ fn a_promise_is_mapies_and_is_refused_when_there_is_too_little() {
     }
     assert_eq!(promise(&[1.0; 8], 0.9), Err(9));
     assert_eq!(promise(&[1.0; 9], 0.9), Ok(1.0));
+    assert_eq!(promise(&vec![1.0; 9998], 0.9999), Err(9999));
+    assert_eq!(promise(&vec![1.0; 9999], 0.9999), Ok(1.0));
 }
 
 #[test]
@@ -195,4 +206,20 @@ fn a_tie_is_broken_by_the_chance_that_one_is_ahead() {
         };
         near(ours, theirs, 1e-4);
     }
+    // A long and nearly perfect record is narrower than any step.
+    let record = |right: f64, answers: f64| Beta::new(FLAT, right, answers);
+    let ahead = tie(&record(60_000.0, 60_000.0), &record(30.0, 50.0), 0.95);
+    assert!(
+        matches!(ahead, Better::First(sure) if sure > 0.999 && sure <= 1.0 + 1e-9),
+        "{ahead:?}"
+    );
+    let level = tie(
+        &record(20_000.0, 20_000.0),
+        &record(20_000.0, 20_000.0),
+        0.95,
+    );
+    assert!(
+        matches!(level, Better::CannotTell(chance) if (chance - 0.5).abs() < 1e-6),
+        "{level:?}"
+    );
 }
