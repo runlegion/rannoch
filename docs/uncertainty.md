@@ -56,6 +56,7 @@ When `can_be_seen` says that nothing could ever show whether a prediction was ri
 - **It is told what happened, and never whether that was right.** That is worked out, from what the kind says.
 - **The witness is not the predictor.** What `by` says of its own prediction is shown as its own word and counts for nothing.
 - **A witness may stand alone,** with `open` null: something went badly, though nobody predicted anything. Give it a name in `sighting`, and it counts once however often it is told.
+- **Send it as an event of its own, with no source.** rannoch takes a failed flow back by following sources, so a witness whose source is the act can undo the act when it fails for good. The open prediction in the payload is what joins the two.
 
 ## Asking
 
@@ -86,6 +87,22 @@ Each act says how many times it `worked`; each time it `failed`, with what happe
 **An app that changes its types keeps what it learned.** A case, or something that happened, that no longer reads is counted as `unreadable` and in nothing else, and the rest still answer.
 
 `rannoch_uncertainty::claims::<K>` gives each prediction that said how sure it was, and whether it came true. Predictions of an amount, which `right` says were missed by so much, are not in it.
+
+## What nobody has looked at
+
+A witness that has died cannot say so. `rannoch_uncertainty::waiting(&mut registry, 5)?` registers one more query for the app, `uncertainty.overdue`, which needs nothing of any witness. It gives, for each kind with any, `waiting`, the predictions that nobody but the predictor has seen the end of in time, the longest overdue first, and `left_out`, how many more there are. Each has all that whoever looks needs: its `id`, which is the `open` to give the witness, `about`, `says`, `sure`, `by`, what `settles` it, who `looks`, and when it was `due`. It gives 3 of each kind; asked for one, `{ "kind": "opening" }`, it gives all of it.
+
+Looking for the overdue at set times, and telling somebody, is the app's.
+
+## When something is taken back
+
+What is kept is only added to. A step's down takes back what that step told, and nothing any other step did, and what was taken back says nothing more: every answer is as if only what still stands had ever been told. When a prediction is taken back, what others saw of it still counts, since it happened; only the claim, the predictor's own word, and the waiting go.
+
+Silence is never kept. Whether a prediction is overdue is worked out when somebody asks, so a late witness always counts.
+
+## An app on several machines
+
+The crate moves nothing between machines. An app that joins them brings to each machine the rows of `_uncertainty_predicted`, `_uncertainty_seen` and `_uncertainty_alike` that it lacks, by their `row`, in any order: both then give the same answers, and one machine's silence never hides what another saw. It leaves `_uncertainty_watching` out, for that says since when one machine has been watching.
 
 ## What changed
 

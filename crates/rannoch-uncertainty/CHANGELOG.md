@@ -19,6 +19,9 @@ Every pull request that changes this crate adds to `## [Unreleased]`, in words a
 - A step's lists are short and say how many they leave out. The query's are whole.
 - Kept cases that an app's types no longer read are counted as unreadable, and the rest still answer.
 - `Beta`, how often something is right from a few answers, for an app's own use.
+- `waiting` registers `uncertainty.overdue`, a query for the predictions nobody has looked at in time, of every kind, with what would settle each and who looks. It answers even when the witness has died.
+- When a flow is taken back, what it told goes with it and counts for nothing, and what others told stays. When a prediction is taken back, what others saw of it still counts.
+- An app that joins machines brings the rows each lacks, in any order, and leaves `_uncertainty_watching` out. The machines then give the same answers.
 - What a predictor says of its own prediction is shown as its own word, and counts for nothing.
 - `claims` gives each prediction that said how sure it was, and whether it came true. Predictions of an amount are not in it.
 - A kind names a case it knows to be bad. A kind whose witness cannot say no to it is refused when the app starts, and none of its steps can be used.
