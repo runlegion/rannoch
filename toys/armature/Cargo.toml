@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "armature"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jiff = "0.2"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v7"] }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

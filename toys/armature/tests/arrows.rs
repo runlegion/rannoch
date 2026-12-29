@@ -1,0 +1,124 @@
+//! A1 to A4 and A6, and the errors.
+use armature::{Answer, Armature, Opened, Refused, Word};
+use rusqlite::Connection;
+use std::{cell::RefCell, rc::Rc};
+use uuid::Uuid;
+
+const WORDS: &[Word] = &[Word::Schema("knows"), Word::Schema("about"), Word::Schema("author"), Word::Schema("parentItem"), Word::Schema("homeLocation"), Word::Own("wants", "said that they want it"), Word::Own("voice", "the one person behind an account"), Word::Own("talksAbout", "has said something of it")];
+struct T { a: Armature, day: Rc<RefCell<String>> }
+impl T {
+    fn new() -> Self { let day = Rc::new(RefCell::new("2026-06-01".to_owned())); let d = day.clone(); Self { a: Armature::new(Connection::open_in_memory().unwrap(), WORDS).unwrap().with_clock(move || format!("{}T12:00:00.000Z", d.borrow())), day } }
+    fn on(&self, day: &str) { *self.day.borrow_mut() = day.into(); }
+    fn say(&self, s: &str) -> String { self.a.say(Uuid::now_v7(), s).unwrap().pop().unwrap() }
+    fn ask(&self, s: &str) -> Answer { self.a.ask(s).unwrap() }
+    fn got(&self, s: &str, k: &str) -> Vec<String> { self.ask(s).found.iter().map(|f| f.names[k].clone()).collect() }
+    fn yes(&self, s: &str) -> bool { !self.ask(s).found.is_empty() }
+    fn no(&self, s: &str) -> Refused { self.a.ask(s).unwrap_err() }
+}
+
+#[test] fn a1_how_many_different_people_want_this() {
+    let t = T::new();
+    for (acc, voice) in [("u1", "Ana"), ("u2", "Ana"), ("u3", "Ben"), ("u4", "Cy")] { t.say(&format!("{acc} -voice-> {voice}  says eavesdrop")); }
+    for acc in ["u1", "u2", "u3"] { t.say(&format!("{acc} -wants-> \"character creator\"  says {acc}  from post-{acc}")); }
+    let a = t.ask("?account -wants-> \"character creator\"\n?account -voice-> ?voice");
+    let voices: std::collections::BTreeSet<_> = a.found.iter().map(|f| f.names["voice"].clone()).collect();
+    assert_eq!((a.found.len(), voices.len(), a.cut), (3, 2, false));
+}
+#[test] fn a1_what_else_do_they_talk_about() {
+    let t = T::new();
+    for (v, x) in [("Ana", "Exodus"), ("Ana", "Anthem"), ("Ben", "Anthem"), ("Cy", "Exodus")] { t.say(&format!("{v} -talksAbout-> {x}  says {v}")); }
+    assert_eq!(t.got("?voice -talksAbout-> Exodus\n?voice -talksAbout-> ?other", "other"), ["Anthem", "Exodus", "Exodus"]);
+}
+#[test] fn a1_who_says_so_and_from_what_back_to_the_voices() {
+    let t = T::new();
+    let post = t.say("Ana -wants-> pets  since 2026-03-03  says Ana  from post-1");
+    let found = t.say(&format!("players -wants-> pets  says eavesdrop  from {post}"));
+    let a = t.ask("players -wants-> ?x"); let b = &a.found[0].behind[0][0];
+    assert_eq!((b.says.as_str(), b.from[0].as_str(), b.name.as_str()), ("eavesdrop", post.as_str(), found.as_str()));
+    let Opened::Stands(p) = t.a.open(&b.from[0]).unwrap() else { panic!() };
+    assert_eq!((p.said.as_str(), p.says.as_str(), p.from[0].as_str(), p.since.as_deref()), ("Ana -wants-> pets", "Ana", "post-1", Some("2026-03-03")));
+    // What rests on it, once we were wrong about it.
+    t.a.wrong(Uuid::now_v7(), &post, "eavesdrop", &["she was joking"]).unwrap();
+    assert_eq!(t.got(&format!("?who -wants-> ?what  from {post}"), "who"), ["players"]);
+    assert!(matches!(t.a.open(&post).unwrap(), Opened::Wrong(_, why) if why[0].from == ["she was joking"]));
+}
+#[test] fn a1_everything_under_a_post_and_by_whom() {
+    let t = T::new();
+    for (r, p, w) in [("r1", "p7", "Ana"), ("r2", "r1", "Ben"), ("r3", "r2", "Ana"), ("x", "p8", "Cy")] { t.say(&format!("{r} -parentItem-> {p}  says forum")); t.say(&format!("{r} -author-> {w}  says forum")); }
+    let a = t.ask("?reply -parentItem->+ p7\n?reply -author-> ?who");
+    let got: Vec<_> = a.found.iter().map(|f| (f.names["reply"].as_str(), f.names["who"].as_str())).collect();
+    assert_eq!(got, [("r1", "Ana"), ("r2", "Ben"), ("r3", "Ana")]);
+    // A6: the trail joins one end to the other, in order.
+    assert_eq!(a.found[2].behind[0].iter().map(|b| b.said.as_str()).collect::<Vec<_>>(), ["r3 -parentItem-> r2", "r2 -parentItem-> r1", "r1 -parentItem-> p7"]);
+    assert_eq!(t.got("p7 <-parentItem-+ ?reply", "reply"), ["r1", "r2", "r3"]);
+    assert_eq!(t.got("r3 -parentItem->+ ?up", "up"), ["p7", "r1", "r2"]);
+}
+
+/// A2: eavesdrop's table. Told on 1 June, looked at from August.
+#[test] fn a2_stopped_wrong_and_undone() {
+    let q = |t: &T| (t.yes("Ana -homeLocation-> Rome"), t.yes("Ana -homeLocation-> Rome  as of 2026-06-15"), t.yes("Ana -homeLocation-> Rome  known 2026-06-15"));
+    let start = || { let t = T::new(); let step = Uuid::now_v7(); let n = t.a.say(step, "Ana -homeLocation-> Rome  since 2026-06-01  says Ana").unwrap().remove(0); t.say("Ana -knows-> Rome  says Ana"); t.on("2026-08-01"); (t, step, n) };
+    let (t, ..) = start(); assert_eq!(q(&t), (true, true, true));
+    let (t, ..) = start(); t.say("Ana -homeLocation-> Rome  until 2026-07-01  says Ana"); assert_eq!(q(&t), (false, true, true));
+    let (t, _, n) = start(); t.a.wrong(Uuid::now_v7(), &n, "Ben", &[]).unwrap(); assert_eq!(q(&t), (false, false, true));
+    let (t, step, n) = start(); t.a.undo(step).unwrap(); assert_eq!(q(&t), (false, false, false)); assert_eq!(t.a.open(&n).unwrap(), Opened::Undone);
+}
+#[test] fn a2_both_times_on_one_line() {
+    let t = T::new(); let n = t.say("Ana -homeLocation-> Rome  since 2026-01-01  says Ana"); t.on("2026-11-20"); t.a.wrong(Uuid::now_v7(), &n, "Ben", &[]).unwrap(); t.on("2026-12-01");
+    assert!(t.yes("Ana -homeLocation-> Rome  as of 2026-10-01  known 2026-11-01")); assert!(!t.yes("Ana -homeLocation-> Rome  as of 2026-10-01  known 2026-11-30"));
+}
+#[test] fn a2_one_wrong_telling_leaves_the_others() {
+    let t = T::new(); let n = t.say("Ana -wants-> pets  says Ana  from post-1"); t.say("Ana -wants-> pets  says Ana  from post-2"); t.a.wrong(Uuid::now_v7(), &n, "Ben", &[]).unwrap();
+    let a = t.ask("Ana -wants-> ?x"); assert_eq!((a.found.len(), a.found[0].behind[0].len(), a.found[0].behind[0][0].from[0].as_str()), (1, 1, "post-2"));
+}
+#[test] fn a2_a_step_that_runs_again_says_it_once() {
+    let t = T::new(); let s = Uuid::now_v7(); let line = "Ana -knows-> Ben  says Ana";
+    t.a.say(s, line).unwrap(); t.a.say(s, line).unwrap(); assert_eq!(t.ask("Ana -knows-> ?x").found[0].behind[0].len(), 1);
+    t.a.undo(s).unwrap(); assert_eq!(t.no("Ana -knows-> ?x"), Refused::NoSuchThing("Ana".into())); t.a.say(s, line).unwrap(); assert_eq!(t.ask("Ana -knows-> ?x").found[0].behind[0].len(), 1);
+}
+
+#[test] fn a1_what_has_nobody_answered() {
+    let t = T::new();
+    for p in ["q1", "q2", "q3"] { t.say(&format!("{p} -about-> Armature  says legion")); }
+    t.say("r1 -parentItem-> q1  says legion"); let wrong = t.say("r2 -parentItem-> q2  says legion");
+    let q = "?x -about-> Armature\n?x <-parentItem- nothing";
+    assert_eq!(t.got(q, "x"), ["q3"]); t.a.wrong(Uuid::now_v7(), &wrong, "legion", &[]).unwrap(); assert_eq!(t.got(q, "x"), ["q2", "q3"]);
+    assert!(t.yes("q3 <-parentItem- nothing")); assert!(!t.yes("q1 <-parentItem- nothing"));
+    for (q, has) in [("?x -about-> nothing", "another line"), ("nothing -about-> nothing", "both ends"), ("q1 <-parentItem-+ nothing", "leave out the +")] { assert!(t.no(q).to_string().contains(has)); }
+    assert!(t.a.say(Uuid::now_v7(), "q1 -about-> nothing  says legion").unwrap_err().to_string().contains("nothing"));
+}
+#[test] fn a1_what_sean_said_as_far_as_we_knew() {
+    let t = T::new(); for (x, d) in [("s1", "2026-12-28"), ("s2", "2026-12-29")] { t.on(d); t.say(&format!("{x} -author-> Sean  says legion  from \"the talk\"")); t.say(&format!("{x} -about-> \"rannoch's tables\"  says legion")); }
+    assert_eq!(t.got("?x -author-> Sean\n?x -about-> \"rannoch's tables\"  known 2026-12-28", "x"), ["s1"]);
+}
+
+#[test] fn a3_three_different_answers() {
+    let t = T::new(); t.say("Ana -knows-> Ben  says Ana");
+    assert_eq!(t.no("Ana -knwos-> ?x"), Refused::NoSuchWord("knwos".into()));
+    assert_eq!(t.no("Anna -knows-> ?x"), Refused::NoSuchThing("Anna".into()));
+    assert_eq!(t.no("Ana -knows-> ?x  says Bne"), Refused::NoSuchThing("Bne".into()));
+    assert!(t.ask("Ben -knows-> ?x").found.is_empty());
+    assert_eq!(t.a.say(Uuid::now_v7(), "Ana -likes-> Ben  says Ana").unwrap_err(), Refused::NoSuchWord("likes".into()));
+}
+#[test] fn a3_what_cannot_be_read_says_why() {
+    let t = T::new(); t.say("Ana -knows-> Ben  says Ana");
+    for (q, has) in [("the house -knows-> ?", "\"the house\""), ("Ana -knows-> the house", "needs quotes"), ("Ana -knows ?", "expected an arrow"), ("Ana -knows->", "both ends"), ("Ana -knows-> ?  as of June", "2026-06-01"), ("Ana -knows-> ?  since 2026-06-01", "as of"), ("Ana -knows-> ?  known 2026-13-01", "write a day"), ("", "nothing here"), ("Ana -kn'ows-> ?", "expected an arrow"), ("\"Ana -knows-> ?", "not closed")] {
+        let e = t.no(q).to_string(); assert!(e.contains(has), "{q}: {e}");
+        for s in ["SELECT", "telling", "sql", "table", "column", "syntax"] { assert!(!e.to_lowercase().contains(&s.to_lowercase()), "{q}: {e}"); }
+    }
+    for (s, has) in [("Ana -knows-> Ben", "who says so"), ("Ana -knows-> ?x  says Ana", "unknown"), ("Ana -knows->+ Ben  says Ana", "+ is for asking"), ("Ana -knows-> Ben  as of 2026-06-01  says Ana", "for asking"), ("Ana -knows-> Ben  since 2026-06-02  until 2026-06-01  says Ana", "before it began")] { let e = t.a.say(Uuid::now_v7(), s).unwrap_err().to_string(); assert!(e.contains(has), "{s}: {e}"); }
+}
+#[test] fn a3_a_name_cannot_break_out() {
+    let t = T::new(); t.say("\"x'; DROP TABLE telling; --\" -knows-> \"Ben %_'\"  says \"o'Brien\"");
+    assert_eq!(t.got("? -knows-> ?who  says \"o'Brien\"", "who"), ["Ben %_'"]);
+}
+#[test] fn a4_going_in_a_circle_ends() {
+    let t = T::new(); for (a, b) in [("a", "b"), ("b", "c"), ("c", "a"), ("c", "d")] { t.say(&format!("{a} -knows-> {b}  says x")); }
+    let a = t.ask("a -knows->+ ?x"); assert_eq!(a.found.iter().map(|f| (f.names["x"].as_str(), f.behind[0].len())).collect::<Vec<_>>(), [("a", 3), ("b", 1), ("c", 2), ("d", 3)]);
+    assert_eq!(t.ask("?x -knows->+ ?y").found.len(), 12); assert_eq!(t.got("?x -knows->+ ?x", "x"), ["a", "b", "c"]);
+}
+#[test] fn cut_and_undated_say_so() {
+    let t = T::new(); for i in 0..5 { t.say(&format!("Ana -knows-> f{i}  since 2026-01-01  says Ana")); } t.say("Ana -knows-> Ben  says Ana");
+    let a = t.a.ask_most("Ana -knows-> ?x", 3).unwrap(); assert_eq!((a.found.len(), a.cut, a.undated), (3, true, 0));
+    let a = t.ask("Ana -knows-> ?x  as of 2026-02-01"); assert_eq!((a.found.len(), a.cut, a.undated), (5, false, 1));
+}

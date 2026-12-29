@@ -1,0 +1,95 @@
+//! Reading the arrows. Nothing here knows how anything is kept.
+use crate::Refused;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End { Named(String), /** An unknown: `?who`, or `?` alone, which is numbered. */ Unknown(String), /** `nothing`: no such arrow has been told of. */ Nothing }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrow { pub from: End, pub word: String, pub to: End, pub keep_going: bool }
+/// One line: an arrow, and what is said after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line { pub arrow: Arrow, pub as_of: Option<String>, pub known: Option<String>, pub since: Option<String>, pub until: Option<String>, pub says: Option<String>, pub sources: Vec<String> }
+
+fn no(why: impl Into<String>) -> Refused { Refused::NotUnderstood(why.into()) }
+
+struct Read<'a> { rest: &'a str, unnamed: &'a mut usize }
+impl Read<'_> {
+    fn skip(&mut self) { self.rest = self.rest.trim_start(); }
+    /// A name: one word, or anything in quotes. The flag says whether it was quoted.
+    fn name(&mut self) -> Result<Option<(String, bool)>, Refused> {
+        self.skip();
+        if let Some(inside) = self.rest.strip_prefix('"') {
+            let end = inside.find('"').ok_or_else(|| no(format!("a quote is not closed: \"{inside}")))?;
+            if end == 0 { return Err(no("a name is empty")); }
+            let name = inside[..end].to_owned(); self.rest = &inside[end + 1..];
+            return Ok(Some((name, true)));
+        }
+        let end = self.rest.find(char::is_whitespace).unwrap_or(self.rest.len());
+        if end == 0 { return Ok(None); }
+        let name = self.rest[..end].to_owned(); self.rest = &self.rest[end..];
+        Ok(Some((name, false)))
+    }
+    fn end(&mut self) -> Result<End, Refused> {
+        let (name, quoted) = self.name()?.ok_or_else(|| no("an arrow needs something at both ends"))?;
+        if quoted { return Ok(End::Named(name)); }
+        if name.starts_with('-') || name.starts_with("<-") { return Err(no(format!("an arrow needs something before it: {name}"))); }
+        if name == "nothing" { return Ok(End::Nothing); }
+        match name.strip_prefix('?') {
+            Some("") => { *self.unnamed += 1; Ok(End::Unknown(format!("?{}", self.unnamed))) }
+            Some(n) if n.chars().all(char::is_alphanumeric) && !n.starts_with(|c: char| c.is_ascii_digit()) => Ok(End::Unknown(n.to_owned())),
+            Some(n) => Err(no(format!("?{n} is not a name for an unknown: use letters, then letters or digits"))),
+            None => Ok(End::Named(name)),
+        }
+    }
+    /// The word, whether it points back, and whether it keeps going.
+    fn link(&mut self, after: &End) -> Result<(String, bool, bool), Refused> {
+        self.skip();
+        let end = self.rest.find(char::is_whitespace).unwrap_or(self.rest.len());
+        let link = &self.rest[..end]; self.rest = &self.rest[end..];
+        let (link, keep) = link.strip_suffix('+').map_or((link, false), |l| (l, true));
+        let ahead = link.strip_prefix('-').and_then(|l| l.strip_suffix("->")).map(|w| (w, false));
+        let back = link.strip_prefix("<-").and_then(|l| l.strip_suffix('-')).map(|w| (w, true));
+        match ahead.or(back) {
+            Some((w, b)) if !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || ":._".contains(c)) => Ok((w.to_owned(), b, keep)),
+            _ => {
+                let n = match after { End::Named(n) => n.clone(), End::Unknown(n) => format!("?{n}"), End::Nothing => "nothing".to_owned() };
+                Err(no(format!("after {n} I expected an arrow, such as -knows-> or <-knows-, and found: {link}. A name of more than one word needs quotes, such as \"the house\"")))
+            }
+        }
+    }
+    fn when(&mut self, what: &str) -> Result<String, Refused> {
+        let (t, _) = self.name()?.ok_or_else(|| no(format!("{what} needs a date")))?;
+        let day = t.parse::<jiff::civil::Date>().is_ok() && t.len() == 10;
+        if day { return Ok(t); }
+        let at: jiff::Timestamp = t.parse().map_err(|_| no(format!("{what} {t}: write a day as 2026-06-01, or a moment as 2026-06-01T09:30:00Z")))?;
+        Ok(format!("{at:.3}"))
+    }
+    fn one(&mut self, what: &str) -> Result<String, Refused> { Ok(self.name()?.ok_or_else(|| no(format!("{what} needs a name")))?.0) }
+}
+
+/// Every line of `text`.
+pub fn lines(text: &str) -> Result<Vec<Line>, Refused> {
+    let mut unnamed = 0;
+    let all: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| line(l, &mut unnamed)).collect::<Result<_, _>>()?;
+    if all.is_empty() { return Err(no("there is nothing here")); }
+    Ok(all)
+}
+
+fn line(text: &str, unnamed: &mut usize) -> Result<Line, Refused> {
+    let mut r = Read { rest: text, unnamed };
+    let left = r.end()?; let (word, back, keep_going) = r.link(&left)?; let right = r.end()?;
+    let (from, to) = if back { (right, left) } else { (left, right) };
+    let mut l = Line { arrow: Arrow { from, word, to, keep_going }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![] };
+    while let Some((what, quoted)) = r.name()? {
+        let slot = match what.as_str() {
+            _ if quoted => return Err(no(format!("I do not know what \"{what}\" adds here"))),
+            "as" => { let (of, _) = r.name()?.unwrap_or_default(); if of != "of" { return Err(no("write it as: as of 2026-06-01")); } &mut l.as_of }
+            "known" => &mut l.known, "since" => &mut l.since, "until" => &mut l.until,
+            "says" => { if l.says.is_some() { return Err(no("says is written twice")); } l.says = Some(r.one("says")?); continue; }
+            "from" => { l.sources.push(r.one("from")?); continue; }
+            other => return Err(no(format!("I do not know what {other} adds here. A name of more than one word needs quotes. After an arrow come: as of, known, since, until, says, from"))),
+        };
+        if slot.is_some() { return Err(no(format!("{what} is written twice"))); }
+        *slot = Some(r.when(&what)?);
+    }
+    Ok(l)
+}
