@@ -209,3 +209,22 @@ Sean typed `ana -knows->sam->rage->ossus-?`, and it runs as he typed it. Arrows 
 | C3 | Held: no other index. With 100 words, one step 0.3 ms, three steps 0.8 ms, eight steps with `+` 1.9 ms |
 
 So a name with `->` or `<-` in it, or that ends in `-?`, has to be in quotes. No word at all is for asking: what is said has a word.
+
+# Round 12: rannoch-graph under the arrows, and warm (2026-12-29)
+
+Sean: "Using rannoch-graph for walks and how it relies on several indexes should not change", and "And warm". The toy had walked by itself for eleven rounds, beside a crate that does it. `toys/armature-on-rannoch/tests/warm.rs` puts `+` over `Hoods::walk_from`, with rannoch-graph unchanged. Each word has a view of what it holds: from, to, when, and a weight, 1 for what was said and -1 for its end.
+
+| | Came out |
+|---|---|
+| W1 | Held after a fix to the view: 7,200 walks over 120 random histories, now and as of a day, either way, and none differs from the toy's own. The first run had 1 of 2,400 wrong: the end of something with no since counted as of a day, and its beginning did not |
+| W2 | Held. 1,000 things: 8.9 ms cold and 0.28 ms warm. The toy's own walk takes 42.5 ms every time, but that is with who said each |
+| W3 | Held. Every walk was asked after each step, and what a step said, stopped or undid was there. With nothing reported by `wrote`, 876 of the 7,200 differ |
+| W4 | As expected: a walk goes by one clock |
+
+So what took rounds 2 to 5 to settle about stopping comes out as rannoch-graph's own rule, that a link holds while its weights do not sum to zero.
+
+**What rannoch-graph would have to give, for the arrows to stand on it whole:**
+- how it reached each thing (issue #302). A hood has every link of it in memory already
+- `known` as well as `as of`
+
+**Not tried:** an arrow with no word, as a walk over every word's view at once; what a person says or was wrong about, in one walk; or a view made by migratr.

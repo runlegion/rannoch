@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 armature = { path = "../armature" }
 rannoch-core = { path = "../../crates/rannoch-core" }
+rannoch-graph = { path = "../../crates/rannoch-graph" }
 rannoch-processor = { path = "../../crates/rannoch-processor" }
 rannoch-store = { path = "../../crates/rannoch-store" }
 serde = { version = "1", features = ["derive"] }

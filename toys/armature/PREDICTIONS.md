@@ -46,3 +46,12 @@ Sean typed `ana -knows->sam->rage->ossus-?`. Read as: arrows in a row are lines 
 - C1. Arrows in a row need nothing but the reader. 0.9
 - C2. An arrow with no word can be turned, kept going and asked for nothing, as any other. `ana ->+ ossus` then says how the two are connected. 0.8
 - C3. It needs no other index: each step starts at something known. With 100 words a step takes under 2 ms. 0.6
+
+# Round 12: rannoch-graph under the arrows, and warm (written before the code, 2026-12-29)
+
+Sean: rannoch-graph walks, by its own indexes, and that does not change. "And warm." Each word gets a view of what it holds: from, to, when, and a weight, 1 for what was said and -1 for its end.
+
+- W1. `+` is `Hoods::walk_from` over that view, with rannoch-graph unchanged, and reaches the same things as the toy's own walk, now and as of any day, on random histories. 0.7
+- W2. Warm, 1,000 things take under 1 ms, where the toy takes 41 every time. 0.85
+- W3. After a step says something, stops something or is undone, the next warm walk has it, by `wrote`. 0.75
+- W4. `known` cannot be asked of it. 0.95

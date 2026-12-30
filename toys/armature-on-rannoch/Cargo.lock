@@ -22,6 +22,7 @@ dependencies = [
  "rannoch-core",
  "rannoch-events",
  "rannoch-flow",
+ "rannoch-graph",
  "rannoch-processor",
  "rannoch-queue",
  "rannoch-settings",
