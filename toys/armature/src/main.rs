@@ -29,7 +29,7 @@ fn run(a: &Armature, words: &[Word], line: &str) -> Result<(), Refused> {
     let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
     match first {
         "help" => println!("{HELP}"),
-        "words" => for w in words { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}") } },
+        "words" => for w in words { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}"), Word::Made(n, m, a) => println!("  {n}  made: {m}  [{}]", a.replace('\n', ";")) } },
         "say" => { let s = a.say(Uuid::now_v7(), rest)?; println!("  told  [{}]{}", s.names.join("] ["), match s.ended { Some(0) => "  but it ends nothing that was said so far", _ => "" }); more(&s.also); }
         "wrong" => { let (name, who) = rest.trim().split_once(' ').ok_or_else(|| Refused::NotUnderstood("wrong needs a telling's name, and who says so".into()))?; let s = a.wrong(Uuid::now_v7(), name, who.trim(), &[])?; println!("  told  [{}]", s.names[0]); more(&s.also); }
         "open" => match a.open(rest.trim())? { Opened::Undone => println!("  undone"), Opened::Told { telling, wrong, stopped } => { println!("  {}", told(&telling)); for (what, ts) in [("we were wrong", wrong), ("it stopped", stopped)] { for t in ts { println!("    {what}: {}", told(&t)); } } } },

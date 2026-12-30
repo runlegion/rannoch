@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 /// A word an app uses.
 #[derive(Debug, Clone)]
-pub enum Word { /** schema.org's, and it means what schema.org says. */ Schema(String), /** The app's own, with what it means. */ Own(String, String) }
-impl Word { /** As it stands in an arrow. */ pub fn name(&self) -> &str { match self { Self::Schema(n) | Self::Own(n, _) => n } } }
+pub enum Word { /** schema.org's, and it means what schema.org says. */ Schema(String), /** The app's own, with what it means. */ Own(String, String), /** The app's own, made of others: what it means, and the arrows it stands for, from `?from` to `?to`. */ Made(String, String, String) }
+impl Word { /** As it stands in an arrow. */ pub fn name(&self) -> &str { match self { Self::Schema(n) | Self::Own(n, _) | Self::Made(n, ..) => n } } }
 
 /// Why something was not said, or not asked.
 #[derive(Debug, Clone, PartialEq, Eq)]

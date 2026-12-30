@@ -19,3 +19,13 @@
 - R6. On disk, after a restart, every answer is the same. 0.95
 - R7. Eight writers at once, each on a connection of its own, with others asking all the while: nothing fails, and nothing is lost or said twice. 0.7
 - R8. Rannoch itself needs no change. 0.8
+
+# Round 9: a word made of arrows (written before the code, 2026-12-29)
+
+Sean: an arrow is a macro. So an app may make a word out of others, in its file, in arrows: `grandparent` is `?from -parent-> ?x ; ?x -parent-> ?to`.
+
+- M1. A made word can be asked with as any other: turned, with `+`, with `nothing`, in several lines, and inside another made word. 0.85
+- M2. `as of`, `known`, `says` and `from` after it hold for every arrow it is made of. 0.85
+- M3. It brings the tellings behind it, and is never told itself: saying with it is refused. 0.9
+- M4. One that is made of itself is refused when the file is read. 0.95
+- M5. The engine changes by fewer than 60 lines, and no test that was there changes. 0.6

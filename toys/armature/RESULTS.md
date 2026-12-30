@@ -157,3 +157,22 @@ Legion agreed the four requirements, having run the first loop of its next versi
 Sean: "we need to hold this all in a file, yes?", "like an rdf file". `words.jsonld` is the ontology of this toy: JSON-LD, in the shape schema.org publishes its own words in, read by `src/words.rs` with serde_json and nothing else. A word of schema.org's is only named, and has to be one of the 1,468 properties of release 30.1 that it has not replaced, whose names are in `src/schema_org_30_1.txt`. A word of the app's own is an `rdf:Property` that says what it means. Every fault is told at once, and a context from elsewhere is refused and never fetched. `hasPrecondition` listed as schema.org's is refused, which would have caught its author.
 
 44 tests here and 9 on rannoch pass with the words read this way. Not tried: the file in an app's settings on rannoch, or another program reading the same file.
+
+# Round 9: words made of arrows (2026-12-29)
+
+Sean: "The shape of the arrows is macros." So an app can make a word of others, in its ontology file, in arrows from `?from` to `?to`:
+
+    { "@id": "own:cousin", "@type": "rdf:Property", "rdfs:comment": "...",
+      "arm:arrows": "?from -uncle-> ?u ; ?u -child-> ?to" }
+
+| | Came out |
+|---|---|
+| M1 | Held: turned, with `+`, with `nothing`, in several lines, and made of other made words |
+| M2 | Held: `as of`, `known`, `says` and `from` hold for every arrow it is made of |
+| M3 | Held: it brings all the tellings behind it, and saying with it is refused |
+| M4 | Held, and every other fault in one is told when the file is read |
+| M5 | Not quite. The engine grew by 21 lines, and 68 were written or moved. No test that was there changed |
+
+RDF has a way of its own to say "this, then that" (owl:propertyChainAxiom), and no more than that. Arrows say all that a question can, so they are used, under a property of Armature's. Another program that reads the file still finds the word and what it means.
+
+**Not tried:** a word that holds in either of two ways, one with a named thing inside it, or how long one takes on a large store.

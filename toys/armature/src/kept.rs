@@ -14,7 +14,7 @@ const MOST: usize = 1000;
 /// The word that gives a thing its name. What it points to is text, and not a thing.
 const NAME: &str = "name";
 
-pub struct Armature { conn: Connection, words: std::collections::HashSet<String>, now: Box<dyn Fn() -> String + Send>, id: Box<dyn Fn() -> Uuid + Send> }
+pub struct Armature { conn: Connection, words: std::collections::HashSet<String>, /** What the made words stand for. */ made: HashMap<String, Vec<Line>>, now: Box<dyn Fn() -> String + Send>, id: Box<dyn Fn() -> Uuid + Send> }
 
 /// The last moment of a day, so that a day holds all of itself.
 fn whole_day(t: &str) -> String { if t.len() == 10 { format!("{t}T23:59:59.999Z") } else { t.to_owned() } }
@@ -27,39 +27,40 @@ type Ahead = bool;
 /// The other ends of one thing's arrows, each with the tellings that say so.
 type Near = Rc<BTreeMap<String, Vec<String>>>;
 /// How each thing that can be got to was got to: from what, and by which telling.
-type Far = Rc<HashMap<String, (String, String)>>;
+type Far = Rc<HashMap<String, (String, Vec<String>)>>;
 /// What is behind one line of an answer, looked up only when it is given.
 #[derive(Clone)]
 enum Behind { Tellings(Vec<String>), Trail { ahead: Ahead, start: String, goal: String }, Nothing }
 
 /// One question being answered: what has been looked up so far, so that nothing is looked up twice.
 struct Asking<'a> { arm: &'a Armature, lines: &'a [Line], now: &'a str, near: HashMap<(usize, Ahead, String), Near>, far: HashMap<(usize, Ahead, String), Far>, every: HashMap<usize, Vec<String>> }
-impl Asking<'_> {
+impl<'a> Asking<'a> {
+    fn new(arm: &'a Armature, lines: &'a [Line], now: &'a str) -> Self { Self { arm, lines, now, near: HashMap::new(), far: HashMap::new(), every: HashMap::new() } }
     fn undated(l: &Line) -> Undated { if l.as_of.is_some() { Undated::Out } else { Undated::In } }
     fn near(&mut self, i: usize, ahead: Ahead, x: &str) -> R<Near> {
         let key = (i, ahead, x.to_owned()); if let Some(n) = self.near.get(&key) { return Ok(n.clone()); }
         // Every arrow has been looked up already: what is not there has none.
         if ahead && self.every.contains_key(&i) { return Ok(Rc::default()); }
         let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (a, b, name) in self.arm.held(&self.lines[i], self.now, Self::undated(&self.lines[i]), Some((ahead, x)))? { m.entry(if ahead { b } else { a }).or_default().push(name); }
-        for names in m.values_mut() { names.sort(); }
+        for (a, b, name) in self.arm.holds(&self.lines[i], self.now, Self::undated(&self.lines[i]), Some((ahead, x)))? { m.entry(if ahead { b } else { a }).or_default().push(name); }
+        for names in m.values_mut() { names.sort(); names.dedup(); }
         let n = Rc::new(m); self.near.insert(key, n.clone()); Ok(n)
     }
     /// Looks up every arrow of the line at once, and gives what they begin at.
     fn every(&mut self, i: usize) -> R<Vec<String>> {
         if !self.every.contains_key(&i) {
             let mut all: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-            for (a, b, name) in self.arm.held(&self.lines[i], self.now, Self::undated(&self.lines[i]), None)? { all.entry(a).or_default().entry(b).or_default().push(name); }
+            for (a, b, name) in self.arm.holds(&self.lines[i], self.now, Self::undated(&self.lines[i]), None)? { all.entry(a).or_default().entry(b).or_default().push(name); }
             self.every.insert(i, all.keys().cloned().collect());
-            for (a, mut m) in all { for names in m.values_mut() { names.sort(); } self.near.insert((i, true, a), Rc::new(m)); }
+            for (a, mut m) in all { for names in m.values_mut() { names.sort(); names.dedup(); } self.near.insert((i, true, a), Rc::new(m)); }
         }
         Ok(self.every[&i].clone())
     }
     fn far(&mut self, i: usize, ahead: Ahead, start: &str) -> R<Far> {
         let key = (i, ahead, start.to_owned()); if let Some(f) = self.far.get(&key) { return Ok(f.clone()); }
-        let mut came: HashMap<String, (String, String)> = HashMap::new(); let mut todo = VecDeque::from([start.to_owned()]);
+        let mut came: HashMap<String, (String, Vec<String>)> = HashMap::new(); let made = self.arm.made.contains_key(&self.lines[i].arrow.word); let mut todo = VecDeque::from([start.to_owned()]);
         while let Some(at) = todo.pop_front() {
-            for (n, names) in self.near(i, ahead, &at)?.iter() { if !came.contains_key(n) { came.insert(n.clone(), (at.clone(), names[0].clone())); if n != start { todo.push_back(n.clone()); } } }
+            for (n, names) in self.near(i, ahead, &at)?.iter() { if !came.contains_key(n) { came.insert(n.clone(), (at.clone(), if made { names.clone() } else { vec![names[0].clone()] })); if n != start { todo.push_back(n.clone()); } } }
         }
         let f = Rc::new(came); self.far.insert(key, f.clone()); Ok(f)
     }
@@ -72,6 +73,44 @@ impl Asking<'_> {
         let near = self.near(i, ahead, x)?;
         Ok(match other { Some(o) => near.get(o).map(|n| (o.to_owned(), Behind::Tellings(n.clone()))).into_iter().collect(), None => near.iter().map(|(o, n)| (o.clone(), Behind::Tellings(n.clone()))).collect() })
     }
+    /// Every way in which all the lines hold.
+    fn rows(&mut self) -> R<Vec<(BTreeMap<&'a str, String>, Vec<Behind>)>> {
+        let not = |w: &str| Refused::NotUnderstood(w.to_owned()); let lines = self.lines;
+        let (nones, mut todo): (Vec<usize>, Vec<usize>) = (0..lines.len()).partition(|i| lines[*i].arrow.from == End::Nothing || lines[*i].arrow.to == End::Nothing);
+        let unknowns: BTreeSet<&'a str> = todo.iter().flat_map(|i| [&lines[*i].arrow.from, &lines[*i].arrow.to]).filter_map(|e| if let End::Unknown(n) = e { Some(n.as_str()) } else { None }).collect();
+        for i in &nones {
+            let a = &lines[*i].arrow; if a.keep_going { return Err(not("nothing is already as far as it goes: leave out the +")); } if a.from == a.to { return Err(not("nothing cannot be at both ends")); }
+            for e in [&a.from, &a.to] { if let End::Unknown(n) = e && !unknowns.contains(n.as_str()) { return Err(not("nothing needs to know of what: name the unknown, and say in another line what it is")); } }
+        }
+        let mut rows: Vec<(BTreeMap<&'a str, String>, Vec<Behind>)> = vec![(BTreeMap::new(), vec![Behind::Nothing; lines.len()])]; let mut bound: BTreeSet<&'a str> = BTreeSet::new();
+        while !todo.is_empty() {
+            // The line that knows most of its ends goes first, and of those one whose end was given.
+            let weight = |i: &usize| { let a = &lines[*i].arrow; [&a.from, &a.to].iter().map(|e| match e { End::Named(_) => 3, End::Unknown(n) if bound.contains(n.as_str()) => 2, _ => 0 }).sum::<i32>() };
+            let at = (0..todo.len()).max_by_key(|k| (weight(&todo[*k]), std::cmp::Reverse(*k))).unwrap_or(0); let i = todo.remove(at); let arrow = &lines[i].arrow;
+            let mut next = vec![];
+            for (names, behind) in rows {
+                let is = |e: &End| match e { End::Named(n) => Some(n.clone()), End::Unknown(n) => names.get(n.as_str()).cloned(), End::Nothing => None };
+                let pairs: Vec<(String, String, Behind)> = match (is(&arrow.from), is(&arrow.to)) {
+                    (Some(a), b) => self.leads(i, true, &a, b.as_deref())?.into_iter().map(|(b, w)| (a.clone(), b, w)).collect(),
+                    (None, Some(b)) => self.leads(i, false, &b, None)?.into_iter().map(|(a, w)| (a, b.clone(), w)).collect(),
+                    (None, None) => { let mut all = vec![]; for a in self.every(i)? { all.extend(self.leads(i, true, &a, None)?.into_iter().map(|(b, w)| (a.clone(), b, w))); } all }
+                };
+                for (a, b, why) in pairs {
+                    if arrow.from == arrow.to && a != b { continue; }
+                    let (mut names, mut behind) = (names.clone(), behind.clone()); behind[i] = why;
+                    for (e, x) in [(&arrow.from, a), (&arrow.to, b)] { if let End::Unknown(n) = e { names.insert(n, x); } }
+                    next.push((names, behind));
+                }
+            }
+            rows = next; for e in [&arrow.from, &arrow.to] { if let End::Unknown(n) = e { bound.insert(n); } }
+        }
+        for i in &nones {
+            let a = &lines[*i].arrow; let (ahead, end) = if a.to == End::Nothing { (true, &a.from) } else { (false, &a.to) }; let mut kept = vec![];
+            for row in rows { let x = match end { End::Named(n) => n, End::Unknown(n) => &row.0[n.as_str()], End::Nothing => continue }; if self.near(*i, ahead, x)?.is_empty() { kept.push(row); } }
+            rows = kept;
+        }
+        Ok(rows)
+    }
     fn behind(&mut self, i: usize, b: &Behind) -> R<Vec<Telling>> {
         match b {
             Behind::Nothing => Ok(vec![]), Behind::Tellings(n) => self.arm.all(n),
@@ -79,13 +118,14 @@ impl Asking<'_> {
                 let came = self.far(i, *ahead, start)?; let mut names = vec![]; let mut at = goal.clone();
                 loop { let (before, name) = came.get(&at).ok_or(Refused::Broken)?; names.push(name.clone()); at.clone_from(before); if at == *start { break; } }
                 if *ahead { names.reverse(); }
-                self.arm.all(&names)
+                self.arm.all(&names.concat())
             }
         }
     }
     /// How many tellings `as of` left out of line `i` for having no since, that might have answered.
     fn left_out(&mut self, i: usize) -> R<usize> {
         let l = &self.lines[i]; if l.as_of.is_none() { return Ok(0); }
+        if let Some(parts) = self.arm.parts(l) { let mut n = 0; for p in &parts { n += Asking::new(self.arm, std::slice::from_ref(&Line { arrow: read::Arrow { from: End::Unknown("a".into()), to: End::Unknown("b".into()), ..p.arrow.clone() }, ..p.clone() }), self.now).left_out(0)?; } return Ok(n); }
         let named = |e: &End| if let End::Named(n) = e { Some(n.clone()) } else { None }; let (a, b) = (named(&l.arrow.from), named(&l.arrow.to));
         let (ahead, x, other) = match (a, b) { (Some(a), b) => (true, a, b), (None, Some(b)) => (false, b, None), (None, None) => return Ok(self.arm.held(l, self.now, Undated::Alone, None)?.len()) };
         if !l.arrow.keep_going { return Ok(self.arm.held(l, self.now, Undated::Alone, Some((ahead, &x)))?.iter().filter(|h| other.as_ref().is_none_or(|o| h.1 == *o)).count()); }
@@ -98,9 +138,9 @@ impl Asking<'_> {
 impl Armature {
     /// Armature over the app's own store, in which its migration has been applied, with the words the app uses.
     pub fn new(conn: Connection, words: &[Word]) -> Self {
-        let mut words: std::collections::HashSet<String> = words.iter().map(|w| w.name().to_owned()).collect(); words.insert(NAME.to_owned());
+        let made = words; let mut words: std::collections::HashSet<String> = words.iter().map(|w| w.name().to_owned()).collect(); words.insert(NAME.to_owned()); let made = made.iter().filter_map(|w| if let Word::Made(n, _, a) = w { read::lines(a, Given::default()).ok().map(|l| (n.clone(), l)) } else { None }).collect();
         conn.set_prepared_statement_cache_capacity(queries::all().len());
-        Self { conn, words, now: Box::new(|| format!("{:.3}", jiff::Timestamp::now())), id: Box::new(Uuid::now_v7) }
+        Self { conn, words, made, now: Box::new(|| format!("{:.3}", jiff::Timestamp::now())), id: Box::new(Uuid::now_v7) }
     }
     /// The same, with a clock of the caller's.
     pub fn with_clock(mut self, now: impl Fn() -> String + Send + 'static) -> Self { self.now = Box::new(now); self }
@@ -122,6 +162,19 @@ impl Armature {
             None => q.query_map(params![l.arrow.word, known, at, undated as i64, l.says, from], read)?.collect(),
             Some((_, x)) => q.query_map(params![l.arrow.word, known, at, undated as i64, l.says, from, x], read)?.collect(),
         }).map_err(broken)
+    }
+    /// The arrows that the made word of `l` stands for, each with what `l` says of when, who and from what.
+    fn parts(&self, l: &Line) -> Option<Vec<Line>> { Some(self.made.get(&l.arrow.word)?.iter().map(|p| Line { arrow: p.arrow.clone(), ..l.clone() }).collect()) }
+    /// `held`, for made words too: one of those holds where all that it is made of does.
+    fn holds(&self, l: &Line, now: &str, undated: Undated, end: Option<(Ahead, &str)>) -> R<Vec<(String, String, String)>> {
+        let Some(mut parts) = self.parts(l) else { return self.held(l, now, undated, end) };
+        if let Some((ahead, x)) = end { let known = End::Unknown(if ahead { "from" } else { "to" }.into()); for p in &mut parts { for e in [&mut p.arrow.from, &mut p.arrow.to] { if *e == known { *e = End::Named(x.to_owned()); } } } }
+        let mut asking = Asking::new(self, &parts, now); let mut out = vec![];
+        for (names, behind) in asking.rows()? {
+            let at = |k: &str, ahead: Ahead| names.get(k).cloned().or_else(|| end.filter(|e| e.0 == ahead).map(|e| e.1.to_owned())).ok_or(Refused::Broken); let (a, b) = (at("from", true)?, at("to", false)?);
+            for (i, w) in behind.iter().enumerate() { for t in asking.behind(i, w)? { out.push((a.clone(), b.clone(), t.name)); } }
+        }
+        Ok(out)
     }
     fn called(&self, name: &str, known: &str) -> R<Vec<String>> { self.some(queries::CALLED, &[name, known]) }
     fn itself(&self, x: &str) -> R<bool> { self.is(queries::ITSELF, x) }
@@ -165,7 +218,7 @@ impl Armature {
     fn say_one(&self, step: Uuid, text: &str, given: Given<'_>, learned: &str) -> R<Said> {
         let no = |w: &str| Err(Refused::NotUnderstood(w.to_owned()));
         let mut all = read::lines(text, given)?; if all.len() != 1 { return no("say one line at a time"); }
-        let l = all.remove(0); self.word(&l.arrow.word)?;
+        let l = all.remove(0); self.word(&l.arrow.word)?; if self.made.contains_key(&l.arrow.word) { return Err(Refused::NotUnderstood(format!("{} is made of other words, and is worked out from them: say it in those", l.arrow.word))); }
         let (End::Named(a), End::Named(b)) = (&l.arrow.from, &l.arrow.to) else { return no("only a question has an unknown in it, or nothing"); };
         if l.arrow.keep_going { return no("+ is for asking: say each arrow by itself"); }
         if l.as_of.is_some() || l.known.is_some() { return no("as of and known are for asking: say it with since, or until"); }
@@ -254,40 +307,8 @@ impl Armature {
             if let Some(w) = &l.says { l.says = Some(go(w, l.sure[2])?); }
             for (f, sure) in l.sources.iter_mut().zip(&l.sure_sources) { *f = go(f, *sure)?; }
         }
-        let (nones, mut todo): (Vec<usize>, Vec<usize>) = (0..lines.len()).partition(|i| lines[*i].arrow.from == End::Nothing || lines[*i].arrow.to == End::Nothing);
-        let unknowns: BTreeSet<&str> = todo.iter().flat_map(|i| [&lines[*i].arrow.from, &lines[*i].arrow.to]).filter_map(|e| if let End::Unknown(n) = e { Some(n.as_str()) } else { None }).collect();
-        for i in &nones {
-            let a = &lines[*i].arrow; if a.keep_going { return Err(not("nothing is already as far as it goes: leave out the +")); } if a.from == a.to { return Err(not("nothing cannot be at both ends")); }
-            for e in [&a.from, &a.to] { if let End::Unknown(n) = e && !unknowns.contains(n.as_str()) { return Err(not("nothing needs to know of what: name the unknown, and say in another line what it is")); } }
-        }
-        let mut asking = Asking { arm: self, lines: &lines, now: &now, near: HashMap::new(), far: HashMap::new(), every: HashMap::new() };
-        let mut rows: Vec<(BTreeMap<&str, String>, Vec<Behind>)> = vec![(BTreeMap::new(), vec![Behind::Nothing; lines.len()])]; let mut bound: BTreeSet<&str> = BTreeSet::new();
-        while !todo.is_empty() {
-            // The line that knows most of its ends goes first, and of those one whose end was given.
-            let weight = |i: &usize| { let a = &lines[*i].arrow; [&a.from, &a.to].iter().map(|e| match e { End::Named(_) => 3, End::Unknown(n) if bound.contains(n.as_str()) => 2, _ => 0 }).sum::<i32>() };
-            let at = (0..todo.len()).max_by_key(|k| (weight(&todo[*k]), std::cmp::Reverse(*k))).unwrap_or(0); let i = todo.remove(at); let arrow = &lines[i].arrow;
-            let mut next = vec![];
-            for (names, behind) in rows {
-                let is = |e: &End| match e { End::Named(n) => Some(n.clone()), End::Unknown(n) => names.get(n.as_str()).cloned(), End::Nothing => None };
-                let pairs: Vec<(String, String, Behind)> = match (is(&arrow.from), is(&arrow.to)) {
-                    (Some(a), b) => asking.leads(i, true, &a, b.as_deref())?.into_iter().map(|(b, w)| (a.clone(), b, w)).collect(),
-                    (None, Some(b)) => asking.leads(i, false, &b, None)?.into_iter().map(|(a, w)| (a, b.clone(), w)).collect(),
-                    (None, None) => { let mut all = vec![]; for a in asking.every(i)? { all.extend(asking.leads(i, true, &a, None)?.into_iter().map(|(b, w)| (a.clone(), b, w))); } all }
-                };
-                for (a, b, why) in pairs {
-                    if arrow.from == arrow.to && a != b { continue; }
-                    let (mut names, mut behind) = (names.clone(), behind.clone()); behind[i] = why;
-                    for (e, x) in [(&arrow.from, a), (&arrow.to, b)] { if let End::Unknown(n) = e { names.insert(n, x); } }
-                    next.push((names, behind));
-                }
-            }
-            rows = next; for e in [&arrow.from, &arrow.to] { if let End::Unknown(n) = e { bound.insert(n); } }
-        }
-        for i in &nones {
-            let a = &lines[*i].arrow; let (ahead, end) = if a.to == End::Nothing { (true, &a.from) } else { (false, &a.to) }; let mut kept = vec![];
-            for row in rows { let x = match end { End::Named(n) => n, End::Unknown(n) => &row.0[n.as_str()], End::Nothing => continue }; if asking.near(*i, ahead, x)?.is_empty() { kept.push(row); } }
-            rows = kept;
-        }
+        let mut asking = Asking::new(self, &lines, &now);
+        let mut rows = asking.rows()?;
         rows.sort_by(|a, b| a.0.cmp(&b.0)); let cut = rows.len() > most; rows.truncate(most);
         let mut found = vec![]; let mut called = BTreeMap::new(); let name = Line { arrow: read::Arrow { from: End::Nothing, word: NAME.to_owned(), to: End::Nothing, keep_going: false }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![], sure: [false; 3], sure_sources: vec![] };
         for (names, behind) in rows {
