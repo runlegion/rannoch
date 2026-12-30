@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS _armature_source(telling TEXT NOT NULL, name TEXT NOT
 CREATE TABLE IF NOT EXISTS _armature_undone(telling TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;\n");
     for word in words { let w = table(word); let i = |n: &str| format!("\"_word_{}_{n}\"", word.replace('"', ""));
         s += &format!("CREATE TABLE IF NOT EXISTS {w}(name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT, span TEXT) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS {} ON {w}(a,kind,b); CREATE INDEX IF NOT EXISTS {} ON {w}(b,kind,a); CREATE INDEX IF NOT EXISTS {} ON {w}(about) WHERE about IS NOT NULL;\n", i("ahead"), i("back"), i("about")); }
+    if words.contains(&"name") { s += &format!("CREATE INDEX IF NOT EXISTS _armature_called ON {}(b COLLATE NOCASE);\n", table("name")); }
     s
 }
 /// Whether anybody has spoken of ?1, in any of these words: at an end of an arrow, and with `whole` also as who said something, where
@@ -51,8 +52,8 @@ pub(crate) fn spoken(words: &[&str], whole: bool) -> String {
     for w in words { let t = table(w); for end in ["a", "b"] { if !(whole && *w == "name" && end == "b") { s.push(format!("SELECT 1 FROM {t} t WHERE t.{end}=?1 AND {}", undone("t.name"))); } } }
     s.join(" UNION ALL ")
 }
-/// The things called ?2, as known by ?1, whether or not they still are.
-pub(crate) fn called() -> String { format!("SELECT DISTINCT t.a FROM {} t WHERE t.b=?2 AND t.kind='said' AND {} ORDER BY t.a", table("name"), stands("t")) }
+/// The things called ?2, as known by ?1, whether or not they still are. Capitals do not count on the way in.
+pub(crate) fn called() -> String { format!("SELECT DISTINCT t.a FROM {} t WHERE t.b=?2 COLLATE NOCASE AND t.kind='said' AND {} ORDER BY t.a", table("name"), stands("t")) }
 pub(crate) fn about() -> String { format!("SELECT m.name FROM _armature_after m WHERE m.about=?1 AND m.kind=?2 AND {} ORDER BY m.name", undone("m.name")) }
 pub(crate) fn rests() -> String { format!("SELECT s.telling FROM _armature_source s WHERE s.name=?1 AND {} ORDER BY s.telling", undone("s.telling")) }
 pub(crate) fn same_after() -> String { format!("SELECT m.name FROM _armature_said s JOIN _armature_after m ON m.name=s.name WHERE s.step=?1 AND m.kind=?2 AND m.at IS ?3 AND m.says=?4 AND m.about=?5 AND {}", undone("m.name")) }

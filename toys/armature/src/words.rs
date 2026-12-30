@@ -16,19 +16,19 @@ pub fn words(text: &str) -> Result<Vec<Word>, Vec<String>> {
     let (mut words, mut wrong): (Vec<Word>, Vec<String>) = (vec![], vec![]);
     for w in graph {
         let Some(id) = w["@id"].as_str() else { wrong.push(format!("a word has no @id: {w}")); continue };
-        let full = whole(id); let name = id.rsplit([':', '/', '#']).next().unwrap_or(id).to_owned();
+        let full = whole(id); let name = id.rsplit([':', '/', '#']).next().unwrap_or(id).to_lowercase();
         let comment = w.as_object().into_iter().flatten().find(|(k, _)| whole(k) == COMMENT).and_then(|(_, v)| v.as_str()).filter(|s| !s.trim().is_empty());
         let word = if let Some(n) = full.strip_prefix(SCHEMA) {
-            if SCHEMA_ORG.lines().all(|l| l != n) { wrong.push(format!("schema.org has no property called {n}")); continue; }
+            if SCHEMA_ORG.lines().all(|l| !l.eq_ignore_ascii_case(n)) { wrong.push(format!("schema.org has no property called {n}")); continue; }
             if comment.is_some() { wrong.push(format!("{n} is schema.org's, and means what schema.org says. Give a word of your own another name")); continue; }
             Word::Schema(name)
         } else {
             if w["@type"].as_str().map(whole).as_deref() != Some(PROPERTY) { wrong.push(format!("{id} is not said to be an rdf:Property")); continue; }
             let Some(c) = comment else { wrong.push(format!("{id} does not say what it means: add an rdfs:comment")); continue };
-            if SCHEMA_ORG.lines().any(|l| l == name) { wrong.push(format!("{name} is schema.org's already: use schema:{name}, or another name")); continue; }
+            if SCHEMA_ORG.lines().any(|l| l.eq_ignore_ascii_case(&name)) { wrong.push(format!("{name} is schema.org's already: use schema:{name}, or another name")); continue; }
             match w.as_object().into_iter().flatten().find(|(k, _)| whole(k) == ARROWS).map(|(_, v)| v.as_str()) { None => Word::Own(name, c.to_owned()), Some(Some(a)) => Word::Made(name, c.to_owned(), a.replace(';', "\n")), Some(None) => { wrong.push(format!("{id}: what it is made of has to be written in arrows")); continue } }
         };
-        if let Some(o) = words.iter().find(|o| o.name().eq_ignore_ascii_case(word.name())) { wrong.push(if o.name() == word.name() { format!("{} is listed twice", word.name()) } else { format!("{} and {} differ only in capitals: give one another name", o.name(), word.name()) }); } else { words.push(word); }
+        if words.iter().any(|o| o.name() == word.name()) { wrong.push(format!("{} is listed twice", word.name())); } else { words.push(word); }
     }
     made(&words, &mut wrong);
     if words.is_empty() && wrong.is_empty() { wrong.push("no word is listed".into()); }

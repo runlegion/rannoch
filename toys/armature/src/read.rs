@@ -79,7 +79,7 @@ impl Read<'_> {
         let ahead = link.strip_prefix('-').and_then(|l| l.strip_suffix("->")).map(|w| (w, false));
         let back = link.strip_prefix("<-").and_then(|l| l.strip_suffix('-')).map(|w| (w, true));
         match ahead.or(back) {
-            Some((w, b)) if !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || ":._".contains(c)) => Ok((w.to_owned(), b, keep)),
+            Some((w, b)) if !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || ":._".contains(c)) => Ok((w.to_lowercase(), b, keep)),
             _ => {
                 let n = match after { End::Named(n) => n.clone(), End::Unknown(n) => format!("?{n}"), End::Nothing => "nothing".to_owned() };
                 Err(no(format!("after {n} I expected an arrow, such as -knows-> or <-knows-, and found: {link}. A name of more than one word needs quotes, such as \"the house\"")))

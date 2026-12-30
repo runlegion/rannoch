@@ -48,7 +48,7 @@ impl T {
     let got: Vec<_> = a.found.iter().map(|f| (f.names["reply"].as_str(), f.names["who"].as_str())).collect();
     assert_eq!(got, [("r1", "Ana"), ("r2", "Ben"), ("r3", "Ana")]);
     // A6: the trail joins one end to the other, in order.
-    assert_eq!(a.found[2].behind[0].iter().map(|b| b.said.as_str()).collect::<Vec<_>>(), ["r3 -parentItem-> r2", "r2 -parentItem-> r1", "r1 -parentItem-> p7"]);
+    assert_eq!(a.found[2].behind[0].iter().map(|b| b.said.as_str()).collect::<Vec<_>>(), ["r3 -parentitem-> r2", "r2 -parentitem-> r1", "r1 -parentitem-> p7"]);
     assert_eq!(t.got("p7 <-parentItem-+ ?reply", "reply"), ["r1", "r2", "r3"]);
     assert_eq!(t.got("r3 -parentItem->+ ?up", "up"), ["p7", "r1", "r2"]);
 }
@@ -227,6 +227,12 @@ impl T {
 #[test] fn d4_she_played_it_twice() {
     let t = T::new(); t.on("2026-12-29"); for s in ["Ana -knows-> game  says Ana", "Ana -knows-> game  since 2010-01-01  until 2015-01-01  says Ana", "Ana -knows-> game  since 2012-01-01  until 2020-01-01  says Ana"] { t.say(s); }
     for y in 2010..2020 { assert!(t.yes(&format!("Ana -knows-> game  as of {y}-06-01")), "{y}"); } let a = t.ask("Ana -knows-> game  as of 2020-06-01"); assert_eq!((a.found.len(), a.undated), (0, 1)); assert!(t.yes("Ana -knows-> game"));
+}
+
+// Sean's: everything is forced lower. Words are; a name leads in however it is written, and comes out as it was given.
+#[test] fn e1_capitals_do_not_count() {
+    let t = T::new(); t.say("p1 -NAME-> Ana  says forum"); t.say("p1 -HomeLocation-> Rome  says p1"); assert_eq!(t.got("p1 -homelocation-> ?x", "x"), ["Rome"]); let a = t.ask("ANA -homeLocation-> ?x"); assert_eq!(a.found.len(), 1); assert_eq!(t.ask("?p -homeLocation-> Rome").called["p1"], ["Ana"]);
+    t.say("p2 -name-> ana  says forum"); assert!(matches!(t.no("Ana -knows-> ?"), Refused::WhichOne(..)));
 }
 
 #[test] fn a3_three_different_answers() {

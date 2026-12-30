@@ -141,6 +141,7 @@ impl<'a> Asking<'a> {
 impl Armature {
     /// Armature over the app's own store, in which its migration has been applied, with the words the app uses.
     pub fn new(conn: Connection, words: &[Word]) -> Self {
+        let words: Vec<Word> = words.iter().map(Word::lower).collect(); let words = &words[..];
         let made = words; let mut words: std::collections::HashSet<String> = words.iter().map(|w| w.name().to_owned()).collect(); words.insert(NAME.to_owned()); let stands_for = made.iter().filter_map(|w| if let Word::Made(n, _, a) = w { read::lines(a, Given::default()).ok().map(|l| (n.clone(), l)) } else { None }).collect();
         conn.set_prepared_statement_cache_capacity(16 + 4 * words.len());
         let kept: Vec<&str> = made.iter().filter(|w| !matches!(w, Word::Made(..))).map(Word::name).chain([NAME]).collect::<BTreeSet<_>>().into_iter().collect(); let of = kept.iter().map(|w| ((*w).to_owned(), queries::Of::new(w))).collect(); let (spoken, heard) = (queries::spoken(&kept, true), queries::spoken(&kept, false));

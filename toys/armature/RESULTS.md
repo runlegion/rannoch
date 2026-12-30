@@ -193,3 +193,5 @@ One table for everything is out, on Sean's word. Each word that is not made of o
 Kept simple: who said it and when is in the word's own table. Beside it was the other way to try. With T2 as it is, there is little left for it to win, so it was not built.
 
 **Not tried:** tables made by migratr, a word that holds a value, or a word that comes into a store that is full.
+
+**Everything in lower case** (Sean, the same evening). A word is the same word however it is written, in a file or in an arrow, and so is its table. None of schema.org's 1,468 words becomes another by it. A name leads in however it is written, and comes out as it was given. A thing's mark is left as it is: marks come from elsewhere, and there `aB` and `ab` may be two things.

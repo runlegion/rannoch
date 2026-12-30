@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// A word an app uses.
 #[derive(Debug, Clone)]
 pub enum Word { /** schema.org's, and it means what schema.org says. */ Schema(String), /** The app's own, with what it means. */ Own(String, String), /** The app's own, made of others: what it means, and the arrows it stands for, from `?from` to `?to`. */ Made(String, String, String) }
-impl Word { /** As it stands in an arrow. */ pub fn name(&self) -> &str { match self { Self::Schema(n) | Self::Own(n, _) | Self::Made(n, ..) => n } } }
+impl Word { /** Words are in lower case, however they are written. */ fn lower(&self) -> Self { match self { Self::Schema(n) => Self::Schema(n.to_lowercase()), Self::Own(n, m) => Self::Own(n.to_lowercase(), m.clone()), Self::Made(n, m, a) => Self::Made(n.to_lowercase(), m.clone(), a.clone()) } } /** As it stands in an arrow. */ pub fn name(&self) -> &str { match self { Self::Schema(n) | Self::Own(n, _) | Self::Made(n, ..) => n } } }
 
 /// Why something was not said, or not asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,6 @@ pub struct Rests { pub came: Vec<Telling>, pub also: Vec<Also> }
 pub struct Answer { pub found: Vec<Found>, /** What was written as a thing and is also a name. */ pub also: Vec<Also>, /** What each thing found is called now, for those that have a name. */ pub called: BTreeMap<String, Vec<String>>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }
 
 /// Makes the tables of these words, by hand, until migratr makes them.
-pub fn make(conn: &rusqlite::Connection, words: &[Word]) -> rusqlite::Result<()> { let w: std::collections::BTreeSet<&str> = words.iter().filter(|w| !matches!(w, Word::Made(..))).map(Word::name).chain(["name"]).collect(); conn.execute_batch(&queries::tables(&w.into_iter().collect::<Vec<_>>())) }
+pub fn make(conn: &rusqlite::Connection, words: &[Word]) -> rusqlite::Result<()> { let words: Vec<Word> = words.iter().map(Word::lower).collect(); let w: std::collections::BTreeSet<&str> = words.iter().filter(|w| !matches!(w, Word::Made(..))).map(Word::name).chain(["name"]).collect(); conn.execute_batch(&queries::tables(&w.into_iter().collect::<Vec<_>>())) }
 /// A store with only this in it, at `path` or in memory, for the prompt and the tests.
 pub fn alone(path: Option<&str>, words: &[Word]) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> { let conn = path.map_or_else(rusqlite::Connection::open_in_memory, rusqlite::Connection::open)?; make(&conn, words)?; Ok(conn) }
