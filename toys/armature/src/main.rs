@@ -3,7 +3,6 @@ use armature::{Also, Armature, Opened, Refused, Telling, Word, written};
 use std::io::{BufRead, IsTerminal, Write};
 use uuid::Uuid;
 
-const WORDS: &[Word] = &[Word::Schema("knows"), Word::Schema("author"), Word::Schema("about"), Word::Schema("parentItem"), Word::Schema("isPartOf"), Word::Schema("containedInPlace"), Word::Schema("location"), Word::Own("because", "the reason somebody gave for it")];
 const HELP: &str = "  say Ana -knows-> Ben  since 2026-06-01  says Ana  from \"a letter\"
   say Ana -knows-> Ben  until 2026-07-01  says Ana      it stopped: ends what Ana said
   Ana -knows-> ?                                        ask
@@ -26,11 +25,11 @@ fn told(t: &Telling) -> String {
 fn more(also: &[Also]) { for a in also { println!("  {} is a thing here, and also the name of {}", written(&a.written), a.names.join(", ")); } }
 /// `;` between lines, but not inside quotes.
 fn lines(s: &str) -> String { let (mut quoted, mut escaped) = (false, false); s.chars().map(|c| { let was = escaped; escaped = c == '\\' && !was; if c == '"' && !was { quoted = !quoted; } if c == ';' && !quoted { '\n' } else { c } }).collect() }
-fn run(a: &Armature, line: &str) -> Result<(), Refused> {
+fn run(a: &Armature, words: &[Word], line: &str) -> Result<(), Refused> {
     let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
     match first {
         "help" => println!("{HELP}"),
-        "words" => for w in WORDS { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}") } },
+        "words" => for w in words { match w { Word::Schema(n) => println!("  {n}  schema.org's"), Word::Own(n, m) => println!("  {n}  our own: {m}") } },
         "say" => { let s = a.say(Uuid::now_v7(), rest)?; println!("  told  [{}]{}", s.names.join("] ["), match s.ended { Some(0) => "  but it ends nothing that was said so far", _ => "" }); more(&s.also); }
         "wrong" => { let (name, who) = rest.trim().split_once(' ').ok_or_else(|| Refused::NotUnderstood("wrong needs a telling's name, and who says so".into()))?; let s = a.wrong(Uuid::now_v7(), name, who.trim(), &[])?; println!("  told  [{}]", s.names[0]); more(&s.also); }
         "open" => match a.open(rest.trim())? { Opened::Undone => println!("  undone"), Opened::Told { telling, wrong, stopped } => { println!("  {}", told(&telling)); for (what, ts) in [("we were wrong", wrong), ("it stopped", stopped)] { for t in ts { println!("    {what}: {}", told(&t)); } } } },
@@ -50,12 +49,12 @@ fn run(a: &Armature, line: &str) -> Result<(), Refused> {
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a = Armature::new(armature::alone(std::env::args().nth(1).as_deref())?, WORDS);
+    let words = armature::words(&std::fs::read_to_string("words.jsonld")?).map_err(|w| w.join("\n"))?; let a = Armature::new(armature::alone(std::env::args().nth(1).as_deref())?, &words);
     let typed = std::io::stdin().is_terminal(); if typed { println!("{HELP}"); }
     loop {
         if typed { print!("> "); std::io::stdout().flush()?; }
         let mut line = String::new(); if std::io::stdin().lock().read_line(&mut line)? == 0 { return Ok(()); }
         let line = line.trim(); if line.is_empty() { continue; } if !typed { println!("> {line}"); }
-        if let Err(e) = run(&a, line) { println!("  {e}"); }
+        if let Err(e) = run(&a, &words, line) { println!("  {e}"); }
     }
 }

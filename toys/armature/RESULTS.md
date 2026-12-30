@@ -151,3 +151,9 @@ Legion agreed the four requirements, having run the first loop of its next versi
 42 tests here, one of them the 6,000 random questions, and 9 on rannoch. The first test of "nobody sees a part" was too weak: two of three faults put in on purpose got past it, and it has two sharper ones beside it now. Without reading at one moment, 12 of 60,315 questions found somebody in two rooms at once.
 
 **Marks beside a line are not in the spec.** Sean told eavesdrop the same day that it keeps people anonymous, so what they call themselves never goes in as a name, and nobody else needs it. The toy still has them, and they work, should an app ever store such names.
+
+# Round 8: the app's words in one file (2026-12-29)
+
+Sean: "we need to hold this all in a file, yes?", "like an rdf file". `words.jsonld` is the ontology of this toy: JSON-LD, in the shape schema.org publishes its own words in, read by `src/words.rs` with serde_json and nothing else. A word of schema.org's is only named, and has to be one of the 1,468 properties of release 30.1 that it has not replaced, whose names are in `src/schema_org_30_1.txt`. A word of the app's own is an `rdf:Property` that says what it means. Every fault is told at once, and a context from elsewhere is refused and never fetched. `hasPrecondition` listed as schema.org's is refused, which would have caught its author.
+
+44 tests here and 9 on rannoch pass with the words read this way. Not tried: the file in an app's settings on rannoch, or another program reading the same file.

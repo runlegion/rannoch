@@ -3,10 +3,10 @@ use armature::{Also, Answer, Given, Armature, Opened, Refused, Word};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-const WORDS: &[Word] = &[Word::Schema("knows"), Word::Schema("about"), Word::Schema("author"), Word::Schema("parentItem"), Word::Schema("homeLocation"), Word::Own("wants", "said that they want it"), Word::Own("voice", "the one person behind an account"), Word::Own("talksAbout", "has said something of it")];
+fn all_words() -> Vec<Word> { vec![Word::Schema("knows".into()), Word::Schema("about".into()), Word::Schema("author".into()), Word::Schema("parentItem".into()), Word::Schema("homeLocation".into()), Word::Own("wants".into(), "said that they want it".into()), Word::Own("voice".into(), "the one person behind an account".into()), Word::Own("talksAbout".into(), "has said something of it".into())] }
 struct T { a: Armature, day: Arc<Mutex<String>> }
 impl T {
-    fn new() -> Self { let day = Arc::new(Mutex::new("2026-06-01".to_owned())); let d = day.clone(); Self { a: Armature::new(armature::alone(None).unwrap(), WORDS).with_clock(move || format!("{}T12:00:00.000Z", d.lock().unwrap())), day } }
+    fn new() -> Self { let day = Arc::new(Mutex::new("2026-06-01".to_owned())); let d = day.clone(); Self { a: Armature::new(armature::alone(None).unwrap(), &all_words()).with_clock(move || format!("{}T12:00:00.000Z", d.lock().unwrap())), day } }
     fn on(&self, day: &str) { *self.day.lock().unwrap() = day.into(); }
     fn say(&self, s: &str) -> String { self.a.say(Uuid::now_v7(), s).unwrap().names.pop().unwrap() }
     fn ask(&self, s: &str) -> Answer { self.a.ask(s).unwrap() }
@@ -216,7 +216,7 @@ impl T {
     assert_eq!(t.a.say_all(Uuid::now_v7(), &["p5 -name-> Cy  says hn", "Cy -knows-> p1  says hn"], Given::default()).unwrap_err().0, 1); assert_eq!(t.a.say_all(Uuid::now_v7(), &["p5 -name-> Cy  says hn", "p5 -knows-> p1  says hn"], Given::default()).unwrap().len(), 2);
 }
 #[test] fn d5_a_step_is_learned_at_one_time() {
-    let n = std::sync::atomic::AtomicUsize::new(0); let a = Armature::new(armature::alone(None).unwrap(), WORDS).with_clock(move || format!("2026-06-01T12:00:{:02}.000Z", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let n = std::sync::atomic::AtomicUsize::new(0); let a = Armature::new(armature::alone(None).unwrap(), &all_words()).with_clock(move || format!("2026-06-01T12:00:{:02}.000Z", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     a.say_all(Uuid::now_v7(), &["a -knows-> b  says z", "a -knows-> c  says z", "a -knows-> d  says z"], Given::default()).unwrap(); let t: std::collections::BTreeSet<String> = a.ask("a -knows-> ?").unwrap().found.iter().map(|f| f.behind[0][0].learned.clone()).collect(); assert_eq!(t.len(), 1);
 }
 #[test] fn d3_old_records_keep_the_day_they_were_learned() {

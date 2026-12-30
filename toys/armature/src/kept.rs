@@ -14,7 +14,7 @@ const MOST: usize = 1000;
 /// The word that gives a thing its name. What it points to is text, and not a thing.
 const NAME: &str = "name";
 
-pub struct Armature { conn: Connection, words: HashMap<&'static str, Option<&'static str>>, now: Box<dyn Fn() -> String + Send>, id: Box<dyn Fn() -> Uuid + Send> }
+pub struct Armature { conn: Connection, words: std::collections::HashSet<String>, now: Box<dyn Fn() -> String + Send>, id: Box<dyn Fn() -> Uuid + Send> }
 
 /// The last moment of a day, so that a day holds all of itself.
 fn whole_day(t: &str) -> String { if t.len() == 10 { format!("{t}T23:59:59.999Z") } else { t.to_owned() } }
@@ -98,7 +98,7 @@ impl Asking<'_> {
 impl Armature {
     /// Armature over the app's own store, in which its migration has been applied, with the words the app uses.
     pub fn new(conn: Connection, words: &[Word]) -> Self {
-        let mut words: HashMap<_, _> = words.iter().map(|w| match w { Word::Schema(n) => (*n, None), Word::Own(n, means) => (*n, Some(*means)) }).collect(); words.insert(NAME, None);
+        let mut words: std::collections::HashSet<String> = words.iter().map(|w| w.name().to_owned()).collect(); words.insert(NAME.to_owned());
         conn.set_prepared_statement_cache_capacity(queries::all().len());
         Self { conn, words, now: Box::new(|| format!("{:.3}", jiff::Timestamp::now())), id: Box::new(Uuid::now_v7) }
     }
@@ -109,7 +109,7 @@ impl Armature {
 
     /// All of what is written until it commits, or none. It waits for another writer before it reads.
     fn whole(&self) -> R<Transaction<'_>> { Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(broken) }
-    fn word(&self, w: &str) -> R<()> { if self.words.contains_key(w) { Ok(()) } else { Err(Refused::NoSuchWord(w.to_owned())) } }
+    fn word(&self, w: &str) -> R<()> { if self.words.contains(w) { Ok(()) } else { Err(Refused::NoSuchWord(w.to_owned())) } }
     fn is(&self, sql: &str, x: &str) -> R<bool> { self.conn.prepare_cached(sql).and_then(|mut q| q.exists([x])).map_err(broken) }
     fn some(&self, sql: &str, v: &[&str]) -> R<Vec<String>> { self.conn.prepare_cached(sql).and_then(|mut q| q.query_map(params_from_iter(v), |r| r.get(0))?.collect()).map_err(broken) }
     fn thing(&self, x: &str) -> R<()> { if self.is(queries::HEARD, x)? { Ok(()) } else { Err(Refused::NoSuchThing(x.to_owned())) } }

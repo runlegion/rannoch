@@ -3,7 +3,7 @@ use armature::{Armature, Word};
 use std::time::Instant;
 use uuid::Uuid;
 #[test] fn a7_a8_how_long_it_takes() {
-    let a = Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows"), Word::Schema("parentItem"), Word::Schema("author")]);
+    let a = Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows".into()), Word::Schema("parentItem".into()), Word::Schema("author".into())]);
     let t = Instant::now(); let step = Uuid::now_v7();
     // 1,000 replies in one tree, 100 friends of Ana, and others up to 100,000.
     for i in 1..=1000 { a.say(step, &format!("r{i} -parentItem-> r{}  says forum", i / 3)).unwrap(); }

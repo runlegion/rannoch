@@ -1,0 +1,18 @@
+{
+  "@context": {
+    "schema": "https://schema.org/",
+    "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "own": "urn:armature-toy:"
+  },
+  "@graph": [
+    { "@id": "schema:knows" },
+    { "@id": "schema:author" },
+    { "@id": "schema:about" },
+    { "@id": "schema:parentItem" },
+    { "@id": "schema:isPartOf" },
+    { "@id": "schema:containedInPlace" },
+    { "@id": "schema:location" },
+    { "@id": "own:because", "@type": "rdf:Property", "rdfs:comment": "the reason somebody gave for it" }
+  ]
+}

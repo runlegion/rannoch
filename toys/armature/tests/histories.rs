@@ -36,7 +36,7 @@ fn go(p: &BTreeSet<(usize, usize)>) -> BTreeSet<(usize, usize)> { let mut c = p.
         let clock = Arc::new(Mutex::new(1u32));
         // Every third history says much of little: one arrow, two tellers, and mostly spans. It is asked about that arrow.
         let narrow = h % 3 == 0;
-        let make = || { let c = clock.clone(); Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows"), Word::Schema("about")]).with_clock(move || format!("{}T12:00:00.000Z", day(*c.lock().unwrap()))) };
+        let make = || { let c = clock.clone(); Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows".into()), Word::Schema("about".into())]).with_clock(move || format!("{}T12:00:00.000Z", day(*c.lock().unwrap()))) };
         let m = [make(), make()]; let mut all: Vec<Told> = vec![]; let mut steps: Vec<(Uuid, usize)> = vec![];
         // Some things have names, and some names are shared.
         let mut names: Vec<Vec<&str>> = vec![vec![]; 4]; for (i, has) in names.iter_mut().enumerate() { for n in ["N", "M", "O"] { if roll(4) == 0 { m[roll(2)].say(Uuid::now_v7(), &format!("{} -name-> {n}  says z", T[i])).unwrap(); has.push(n); } } }

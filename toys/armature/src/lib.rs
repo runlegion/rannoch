@@ -4,13 +4,16 @@
 mod kept;
 pub mod queries;
 mod read;
+mod words;
 pub use kept::Armature;
+pub use words::words;
 pub use read::{Given, written};
 use std::collections::BTreeMap;
 
 /// A word an app uses.
 #[derive(Debug, Clone)]
-pub enum Word { /** schema.org's, and it means what schema.org says. */ Schema(&'static str), /** The app's own, with what it means. */ Own(&'static str, &'static str) }
+pub enum Word { /** schema.org's, and it means what schema.org says. */ Schema(String), /** The app's own, with what it means. */ Own(String, String) }
+impl Word { /** As it stands in an arrow. */ pub fn name(&self) -> &str { match self { Self::Schema(n) | Self::Own(n, _) => n } } }
 
 /// Why something was not said, or not asked.
 #[derive(Debug, Clone, PartialEq, Eq)]

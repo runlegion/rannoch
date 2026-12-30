@@ -7,7 +7,7 @@ use rusqlite::Connection; use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, sync::{Arc, Barrier, OnceLock, atomic::{AtomicUsize, Ordering}}, time::Duration};
 use uuid::Uuid;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const WORDS: &[Word] = &[Word::Schema("knows"), Word::Schema("location"), Word::Schema("containedInPlace")];
+fn all_words() -> Vec<Word> { vec![Word::Schema("knows".into()), Word::Schema("location".into()), Word::Schema("containedInPlace".into())] }
 const SAY: u16 = 1; const ASK: u16 = 2; const BOOM: u16 = 3; const FLAKY: u16 = 4; const DONE: u16 = 5;
 
 /// Always fails.
@@ -36,7 +36,7 @@ impl World {
     fn conn(&self) -> R<Connection> { match rannoch_store::open(&self.db, &migrator()?)? { Opened::Ready(c) => Ok(c), Opened::Pending(p) => Err(format!("{p:?}").into()) } }
     fn events(&self) -> R<i64> { Ok(self.conn()?.query_row("SELECT count(*) FROM _events", [], |r| r.get(0))?) }
     fn start(&self) -> R<App> {
-        let mut r = Registry::<u16>::default(); r.register("say", SAY, Say::new(WORDS)?)?; r.register("ask", ASK, Ask::new(WORDS)?)?; r.register("boom", BOOM, Boom)?; r.register("flaky", FLAKY, Flaky(Say::new(WORDS)?, AtomicUsize::new(0)))?; r.register("done", DONE, Done)?;
+        let mut r = Registry::<u16>::default(); r.register("say", SAY, Say::new(&all_words())?)?; r.register("ask", ASK, Ask::new(&all_words())?)?; r.register("boom", BOOM, Boom)?; r.register("flaky", FLAKY, Flaky(Say::new(&all_words())?, AtomicUsize::new(0)))?; r.register("done", DONE, Done)?;
         let wired = Arc::new(Wired::<u16, Value>::read(r)?); let (signal, wake) = tokio::sync::mpsc::unbounded_channel(); let store: Arc<dyn Storage> = Arc::clone(&self.store) as _;
         let rannoch = Rannoch::open(Config { store: Some(store), append: Some(Arc::new(Events::new(self.conn()?, signal))), asks: Some(Arc::clone(&wired) as Arc<dyn Asks<u16, Value>>), settings: None })?;
         let queue = Queue::start(self.conn()?, wake, rannoch.sender(), wired, rannoch_queue::Settings { attempts: 3, ..rannoch_queue::Settings::new(Duration::from_millis(100)) }); Ok(App { rannoch, queue })
@@ -60,7 +60,7 @@ fn found(a: &Value, k: &str) -> Vec<String> { a["found"].as_array().unwrap().ite
     let e = app.ask("Anna -location-> ?").await.unwrap_err().to_string(); assert!(e.contains("no such thing: Anna"), "{e}"); assert_eq!(w.events()?, before); app.stop().await
 }
 #[tokio::test(start_paused = true)] async fn r4_a_flow_that_fails_for_good_never_said_it() -> R<()> {
-    let _one = alone().await; let w = World::new(&[("f.json", r#"{"name":"f","steps":[{"do":"say","next":"boom"},{"do":"boom"}]}"#)])?; let app = w.start()?; let other = armature(WORDS)?; other.say(new_id(), "p2 -knows-> p1  says p2")?;
+    let _one = alone().await; let w = World::new(&[("f.json", r#"{"name":"f","steps":[{"do":"say","next":"boom"},{"do":"boom"}]}"#)])?; let app = w.start()?; let other = armature(&all_words())?; other.say(new_id(), "p2 -knows-> p1  says p2")?;
     app.send(SAY, json!({ "lines": ["p1 -knows-> p2  says p1", "p1 -location-> kitchen  says p1"] }))?; w.settle().await?;
     assert!(app.ask("p1 -knows-> ?").await?["found"].as_array().unwrap().is_empty()); let e = app.ask("kitchen <-location- ?").await.unwrap_err().to_string(); assert!(e.contains("no such thing"), "{e}"); assert_eq!(found(&app.ask("p2 -knows-> ?x").await?, "x"), ["p1"]); app.stop().await
 }
@@ -72,7 +72,7 @@ fn found(a: &Value, k: &str) -> Vec<String> { a["found"].as_array().unwrap().ite
 }
 #[tokio::test(start_paused = true)] async fn r3_a_refused_line_is_an_answer_and_tells_nothing() -> R<()> {
     let _one = alone().await; let w = World::new(&[("say.json", r#"{"name":"tell","steps":[{"do":"say","next":[{"if":{"ok":true},"next":"boom"},{"next":"done"}]},{"do":"done"},{"do":"boom"}]}"#)])?; let app = w.start()?;
-    armature(WORDS)?.say(new_id(), "p1 -name-> Ana  says forum")?; app.send(SAY, json!({ "lines": ["p3 -knows-> p4  says p3", "Ana -knows-> p2  says p3"] }))?; w.settle().await?;
+    armature(&all_words())?.say(new_id(), "p1 -name-> Ana  says forum")?; app.send(SAY, json!({ "lines": ["p3 -knows-> p4  says p3", "Ana -knows-> p2  says p3"] }))?; w.settle().await?;
     let last: String = w.conn()?.query_row("SELECT data FROM _events WHERE ty = ?1 AND status = 2 ORDER BY id DESC", [DONE], |r| r.get(0))?; assert!(last.contains("Ana is a name, of p1"), "{last}"); assert!(app.ask("p3 -knows-> ?").await.is_err()); app.stop().await
 }
 #[tokio::test(start_paused = true)] async fn r6_the_same_answers_after_a_restart() -> R<()> {
@@ -81,38 +81,38 @@ fn found(a: &Value, k: &str) -> Vec<String> { a["found"].as_array().unwrap().ite
     let w = w.again()?; let app = w.start()?; for (q, b) in qs.iter().zip(before) { let now = app.ask(q).await?; assert!(!now["found"].as_array().unwrap().is_empty()); assert_eq!(now, b, "{q}"); } app.stop().await
 }
 #[tokio::test] async fn r7_eight_writers_and_four_askers_at_once() -> R<()> {
-    let _one = alone().await; let _w = World::new(&[])?; const EACH: usize = 150; let start = Barrier::new(12); armature(WORDS)?.say(new_id(), "hub -knows-> hub  says z")?;
+    let _one = alone().await; let _w = World::new(&[])?; const EACH: usize = 150; let start = Barrier::new(12); armature(&all_words())?.say(new_id(), "hub -knows-> hub  says z")?;
     let failed: Vec<String> = std::thread::scope(|s| {
         let mut all = vec![];
-        for w in 0..8 { let start = &start; all.push(s.spawn(move || { let a = armature(WORDS).unwrap(); let mut bad = vec![]; start.wait(); for n in 0..EACH { let step = new_id(); for _ in 0..2 { if let Err(e) = a.say(step, &format!("w{w}n{n} -knows-> hub  since 2026-01-01  says w{w}  from s{n}")) { bad.push(e.to_string()); } } if n % 3 == 0 && let Err(e) = a.undo(step) { bad.push(e.to_string()); } } bad })); }
-        for _ in 0..4 { let start = &start; all.push(s.spawn(move || { let a = armature(WORDS).unwrap(); let mut bad = vec![]; let mut most = 0; start.wait(); for _ in 0..60 { match a.ask_most("? -knows-> hub", 5000) { Ok(x) => { if x.found.iter().any(|f| f.behind[0].len() != 1) { bad.push("said twice".into()); } most = most.max(x.found.len()); } Err(e) => bad.push(e.to_string()) } } if most == 0 { bad.push("saw nothing".into()); } bad })); }
+        for w in 0..8 { let start = &start; all.push(s.spawn(move || { let a = armature(&all_words()).unwrap(); let mut bad = vec![]; start.wait(); for n in 0..EACH { let step = new_id(); for _ in 0..2 { if let Err(e) = a.say(step, &format!("w{w}n{n} -knows-> hub  since 2026-01-01  says w{w}  from s{n}")) { bad.push(e.to_string()); } } if n % 3 == 0 && let Err(e) = a.undo(step) { bad.push(e.to_string()); } } bad })); }
+        for _ in 0..4 { let start = &start; all.push(s.spawn(move || { let a = armature(&all_words()).unwrap(); let mut bad = vec![]; let mut most = 0; start.wait(); for _ in 0..60 { match a.ask_most("? -knows-> hub", 5000) { Ok(x) => { if x.found.iter().any(|f| f.behind[0].len() != 1) { bad.push("said twice".into()); } most = most.max(x.found.len()); } Err(e) => bad.push(e.to_string()) } } if most == 0 { bad.push("saw nothing".into()); } bad })); }
         all.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
-    assert_eq!(failed, Vec::<String>::new()); assert_eq!(armature(WORDS)?.ask_most("? -knows-> hub", 5000)?.found.len(), 8 * (EACH - EACH.div_ceil(3)) + 1); Ok(())
+    assert_eq!(failed, Vec::<String>::new()); assert_eq!(armature(&all_words())?.ask_most("? -knows-> hub", 5000)?.found.len(), 8 * (EACH - EACH.div_ceil(3)) + 1); Ok(())
 }
 /// Prints; the numbers go to armature's RESULTS.md.
 #[tokio::test] async fn r2_how_long_it_takes_on_disk() -> R<()> {
-    let _one = alone().await; let _w = World::new(&[])?; let a = armature(WORDS)?; let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let _one = alone().await; let _w = World::new(&[])?; let a = armature(&all_words())?; let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
     let t = std::time::Instant::now(); for i in 0..20_000 { a.say(new_id(), &format!("t{i} -containedInPlace-> t{}  since 2026-01-01  says z", i / 20))?; } println!("one say on disk, a transaction each: {:.3} ms", ms(t) / 20_000.0);
     for (what, q) in [("20 answers", "t7 <-containedInPlace- ?x"), ("keeps going through 4,420, given 1,000", "t2 <-containedInPlace-+ ?x"), ("two lines", "?x -containedInPlace-> t7\n?y -containedInPlace-> ?x")] { let mut all: Vec<f64> = (0..7).map(|_| { let t = std::time::Instant::now(); a.ask(q).unwrap(); ms(t) }).collect(); all.sort_by(f64::total_cmp); println!("{what}: {:.2} ms, {} found", all[3], a.ask(q)?.found.len()); }
     Ok(())
 }
 /// Eavesdrop's, on the spec: nobody who asks ever sees a part of a step, nor a step that was refused.
 #[tokio::test] async fn r9_an_asker_never_sees_part_of_a_step() -> R<()> {
-    let _one = alone().await; let _w = World::new(&[])?; let start = Barrier::new(8); let left = AtomicUsize::new(4); armature(WORDS)?.say(new_id(), "p1 -name-> Ana  says z")?; armature(WORDS)?.say(new_id(), "x -location-> all  says z")?; armature(WORDS)?.say(new_id(), "x -knows-> x  says z")?;
+    let _one = alone().await; let _w = World::new(&[])?; let start = Barrier::new(8); let left = AtomicUsize::new(4); armature(&all_words())?.say(new_id(), "p1 -name-> Ana  says z")?; armature(&all_words())?.say(new_id(), "x -location-> all  says z")?; armature(&all_words())?.say(new_id(), "x -knows-> x  says z")?;
     let (parts, seen): (Vec<String>, usize) = std::thread::scope(|s| {
-        let writers: Vec<_> = (0..4).map(|w| { let (start, left) = (&start, &left); s.spawn(move || { let a = armature(WORDS).unwrap(); start.wait(); for n in 0..120 { let g = format!("w{w}n{n}"); let mut l: Vec<String> = (0..9).map(|i| format!("{g}i{i} -knows-> {g}  says z")).collect(); l.push(format!("{g} -location-> all  says z")); let bad = n % 2 == 0; if bad { l.push("Ana -knows-> x  says z".into()); } let l: Vec<&str> = l.iter().map(String::as_str).collect(); assert_eq!(a.say_all(new_id(), &l, Given::default()).is_err(), bad); } left.fetch_sub(1, Ordering::SeqCst); }) }).collect();
-        let askers: Vec<_> = (0..4).map(|_| { let (start, left) = (&start, &left); s.spawn(move || { let a = armature(WORDS).unwrap(); let (mut bad, mut most) = (vec![], 0); start.wait(); while left.load(Ordering::SeqCst) > 0 { let f = a.ask_most("?g -location-> all\n?m -knows-> ?g", 100_000).unwrap().found; let mut by: std::collections::BTreeMap<&str, usize> = Default::default(); for x in &f { *by.entry(&x.names["g"]).or_default() += 1; } for (g, n) in &by { if *g != "x" && *n != 9 { bad.push(format!("{g}: {n}")); } } most = most.max(by.len()); } (bad, most) }) }).collect();
+        let writers: Vec<_> = (0..4).map(|w| { let (start, left) = (&start, &left); s.spawn(move || { let a = armature(&all_words()).unwrap(); start.wait(); for n in 0..120 { let g = format!("w{w}n{n}"); let mut l: Vec<String> = (0..9).map(|i| format!("{g}i{i} -knows-> {g}  says z")).collect(); l.push(format!("{g} -location-> all  says z")); let bad = n % 2 == 0; if bad { l.push("Ana -knows-> x  says z".into()); } let l: Vec<&str> = l.iter().map(String::as_str).collect(); assert_eq!(a.say_all(new_id(), &l, Given::default()).is_err(), bad); } left.fetch_sub(1, Ordering::SeqCst); }) }).collect();
+        let askers: Vec<_> = (0..4).map(|_| { let (start, left) = (&start, &left); s.spawn(move || { let a = armature(&all_words()).unwrap(); let (mut bad, mut most) = (vec![], 0); start.wait(); while left.load(Ordering::SeqCst) > 0 { let f = a.ask_most("?g -location-> all\n?m -knows-> ?g", 100_000).unwrap().found; let mut by: std::collections::BTreeMap<&str, usize> = Default::default(); for x in &f { *by.entry(&x.names["g"]).or_default() += 1; } for (g, n) in &by { if *g != "x" && *n != 9 { bad.push(format!("{g}: {n}")); } } most = most.max(by.len()); } (bad, most) }) }).collect();
         for w in writers { w.join().unwrap(); } let mut bad = vec![]; let mut most = 0; for x in askers { let (b, m) = x.join().unwrap(); bad.extend(b); most = most.max(m); } (bad, most)
     });
-    assert_eq!(parts, Vec::<String>::new()); assert!(seen > 20, "{seen}"); assert_eq!(armature(WORDS)?.ask_most("? -location-> all", 5000)?.found.len(), 4 * 60 + 1); Ok(())
+    assert_eq!(parts, Vec::<String>::new()); assert!(seen > 20, "{seen}"); assert_eq!(armature(&all_words())?.ask_most("? -location-> all", 5000)?.found.len(), 4 * 60 + 1); Ok(())
 }
 /// Somebody moves between two rooms, a step at a time. Whoever asks whether they are in both is always told no.
 #[tokio::test] async fn r10_a_question_is_read_at_one_moment() -> R<()> {
-    let _one = alone().await; let _w = World::new(&[])?; let left = AtomicUsize::new(1); let moment = || format!("{:.3}", rannoch_core::clock::now()); let a = armature(WORDS)?; a.say(new_id(), &format!("p -location-> kitchen  since {}  says p", moment()))?; a.say(new_id(), "p0 -location-> garden  says p0")?;
+    let _one = alone().await; let _w = World::new(&[])?; let left = AtomicUsize::new(1); let moment = || format!("{:.3}", rannoch_core::clock::now()); let a = armature(&all_words())?; a.say(new_id(), &format!("p -location-> kitchen  since {}  says p", moment()))?; a.say(new_id(), "p0 -location-> garden  says p0")?;
     let (both, asked) = std::thread::scope(|s| {
-        let left = &left; s.spawn(move || { let a = armature(WORDS).unwrap(); let (mut here, mut there) = ("kitchen", "garden"); for _ in 0..60 { std::thread::sleep(Duration::from_millis(2)); let t = format!("{:.3}", rannoch_core::clock::now()); let mut l = vec![format!("p -location-> {here}  until {t}  says p")]; l.extend((0..200).map(|i| format!("f{i} -knows-> f  says z"))); l.push(format!("p -location-> {there}  since {t}  says p")); let l: Vec<&str> = l.iter().map(String::as_str).collect(); a.say_all(new_id(), &l, Given::default()).unwrap(); std::mem::swap(&mut here, &mut there); } left.store(0, Ordering::SeqCst); });
-        let askers: Vec<_> = (0..4).map(|_| s.spawn(move || { let a = armature(WORDS).unwrap(); let (mut both, mut n) = (0, 0); while left.load(Ordering::SeqCst) > 0 { both += a.ask("?p -location-> kitchen\n?p -location-> garden").unwrap().found.len(); n += 1; } (both, n) })).collect(); askers.into_iter().map(|x| x.join().unwrap()).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+        let left = &left; s.spawn(move || { let a = armature(&all_words()).unwrap(); let (mut here, mut there) = ("kitchen", "garden"); for _ in 0..60 { std::thread::sleep(Duration::from_millis(2)); let t = format!("{:.3}", rannoch_core::clock::now()); let mut l = vec![format!("p -location-> {here}  until {t}  says p")]; l.extend((0..200).map(|i| format!("f{i} -knows-> f  says z"))); l.push(format!("p -location-> {there}  since {t}  says p")); let l: Vec<&str> = l.iter().map(String::as_str).collect(); a.say_all(new_id(), &l, Given::default()).unwrap(); std::mem::swap(&mut here, &mut there); } left.store(0, Ordering::SeqCst); });
+        let askers: Vec<_> = (0..4).map(|_| s.spawn(move || { let a = armature(&all_words()).unwrap(); let (mut both, mut n) = (0, 0); while left.load(Ordering::SeqCst) > 0 { both += a.ask("?p -location-> kitchen\n?p -location-> garden").unwrap().found.len(); n += 1; } (both, n) })).collect(); askers.into_iter().map(|x| x.join().unwrap()).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
     });
     println!("asked {asked} times"); assert_eq!(both, 0); assert!(asked > 200); Ok(())
 }
