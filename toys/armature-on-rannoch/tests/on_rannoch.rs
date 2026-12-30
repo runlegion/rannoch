@@ -19,7 +19,7 @@ struct Flaky(Say, AtomicUsize);
 impl Processor for Flaky { type Input = Saying; type Output = Told; fn up(&self, s: Saying, step: Uuid) -> Result<Told, String> { let t = self.0.up(s, step)?; if self.1.fetch_add(1, Ordering::SeqCst) == 0 { Err("cut short".into()) } else { Ok(t) } } fn down(&self, s: Saying, step: Uuid) -> Result<(), String> { self.0.down(s, step) } }
 
 fn migrator() -> R<migratr::Migrator> {
-    let mut s = vec![]; for dir in [rannoch_events::MIGRATIONS_DIR, armature::MIGRATIONS_DIR] { for e in fs::read_dir(dir)? { let p = e?.path(); s.push((p.file_name().unwrap().to_string_lossy().into_owned(), fs::read_to_string(&p)?)); } }
+    let mut s = vec![]; for dir in [rannoch_events::MIGRATIONS_DIR] { for e in fs::read_dir(dir)? { let p = e?.path(); s.push((p.file_name().unwrap().to_string_lossy().into_owned(), fs::read_to_string(&p)?)); } }
     Ok(migratr::Migrator::from_validated(&s.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>()))
 }
 fn home() -> PathBuf { Path::new(env!("CARGO_TARGET_TMPDIR")).join("armature") }
@@ -30,7 +30,7 @@ struct World { db: PathBuf, store: Arc<Store> }
 impl World {
     fn new(flows: &[(&str, &str)]) -> R<Self> {
         settings(); let f = home().join("flows"); for e in fs::read_dir(&f)? { fs::remove_file(e?.path())?; } for (n, j) in flows { fs::write(f.join(n), j)?; }
-        let dir = home().join("db").join(new_id().to_string()); fs::create_dir_all(&dir)?; let db = dir.join("store.db"); let store = Arc::new(Store::new(db.clone(), migrator()?)); if store.pending()? { store.apply()?; } Ok(Self { db, store })
+        let dir = home().join("db").join(new_id().to_string()); fs::create_dir_all(&dir)?; let db = dir.join("store.db"); let store = Arc::new(Store::new(db.clone(), migrator()?)); if store.pending()? { store.apply()?; } let w = Self { db, store }; armature::make(&w.conn()?, &all_words())?; Ok(w)
     }
     fn again(&self) -> R<Self> { Ok(Self { db: self.db.clone(), store: Arc::new(Store::new(self.db.clone(), migrator()?)) }) }
     fn conn(&self) -> R<Connection> { match rannoch_store::open(&self.db, &migrator()?)? { Opened::Ready(c) => Ok(c), Opened::Pending(p) => Err(format!("{p:?}").into()) } }
@@ -68,7 +68,7 @@ fn found(a: &Value, k: &str) -> Vec<String> { a["found"].as_array().unwrap().ite
     let _one = alone().await; let w = World::new(&[])?; let app = w.start()?; app.send(FLAKY, json!({ "lines": ["p1 -knows-> p2  says p1"] }))?; w.settle().await?;
     let a = app.ask("p1 -knows-> ?x").await?; assert_eq!((found(&a, "x"), a["found"][0]["behind"][0].as_array().unwrap().len()), (vec!["p2".to_owned()], 1));
     // It did run twice: one telling was undone.
-    let (told, undone): (i64, i64) = w.conn()?.query_row("SELECT (SELECT count(*) FROM _armature_telling), (SELECT count(*) FROM _armature_undone)", [], |r| Ok((r.get(0)?, r.get(1)?)))?; assert_eq!((told, undone), (2, 1)); app.stop().await
+    let (told, undone): (i64, i64) = w.conn()?.query_row("SELECT (SELECT count(*) FROM _armature_said), (SELECT count(*) FROM _armature_undone)", [], |r| Ok((r.get(0)?, r.get(1)?)))?; assert_eq!((told, undone), (2, 1)); app.stop().await
 }
 #[tokio::test(start_paused = true)] async fn r3_a_refused_line_is_an_answer_and_tells_nothing() -> R<()> {
     let _one = alone().await; let w = World::new(&[("say.json", r#"{"name":"tell","steps":[{"do":"say","next":[{"if":{"ok":true},"next":"boom"},{"next":"done"}]},{"do":"done"},{"do":"boom"}]}"#)])?; let app = w.start()?;

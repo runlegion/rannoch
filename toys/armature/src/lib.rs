@@ -2,7 +2,7 @@
 //!
 //! An app lists its words, says things with them, and asks with them. How it is kept shows nowhere outside `kept.rs`.
 mod kept;
-pub mod queries;
+mod queries;
 mod read;
 mod words;
 pub use kept::Armature;
@@ -72,11 +72,7 @@ pub struct Rests { pub came: Vec<Telling>, pub also: Vec<Also> }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Answer { pub found: Vec<Found>, /** What was written as a thing and is also a name. */ pub also: Vec<Also>, /** What each thing found is called now, for those that have a name. */ pub called: BTreeMap<String, Vec<String>>, /** There was more. */ pub cut: bool, /** Tellings that `as of` left out because nobody said since when. They might have answered. */ pub undated: usize }
 
-/// Where this crate's migration is, for the app's `build.rs`.
-pub const MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+/// Makes the tables of these words, by hand, until migratr makes them.
+pub fn make(conn: &rusqlite::Connection, words: &[Word]) -> rusqlite::Result<()> { let w: std::collections::BTreeSet<&str> = words.iter().filter(|w| !matches!(w, Word::Made(..))).map(Word::name).chain(["name"]).collect(); conn.execute_batch(&queries::tables(&w.into_iter().collect::<Vec<_>>())) }
 /// A store with only this in it, at `path` or in memory, for the prompt and the tests.
-pub fn alone(path: Option<&str>) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> {
-    let at = path.map_or_else(|| format!("file:{}?mode=memory&cache=shared", uuid::Uuid::now_v7()), str::to_owned); let conn = rusqlite::Connection::open(&at)?;
-    migratr::Migrator::from_validated(&[("20261229000002_armature.json", include_str!("../migrations/20261229000002_armature.json"))]).up(&mut migratr::RusqliteExecutor::new(rusqlite::Connection::open(&at)?))?;
-    Ok(conn)
-}
+pub fn alone(path: Option<&str>, words: &[Word]) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> { let conn = path.map_or_else(rusqlite::Connection::open_in_memory, rusqlite::Connection::open)?; make(&conn, words)?; Ok(conn) }

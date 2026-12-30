@@ -29,3 +29,12 @@ Sean: an arrow is a macro. So an app may make a word out of others, in its file,
 - M3. It brings the tellings behind it, and is never told itself: saying with it is refused. 0.9
 - M4. One that is made of itself is refused when the file is read. 0.95
 - M5. The engine changes by fewer than 60 lines, and no test that was there changes. 0.6
+
+# Round 10: a table for each word (written before the code, 2026-12-29)
+
+One table for everything is out (Sean). Each word that is not made of others has a table, made by hand here and by migratr later. What every telling has, whatever its word, is in one place beside them: which word it was said in, by which step and by whom.
+
+- T1. Every test that was there passes with nothing changed but how the store is opened, and the 6,000 random questions are 0 wrong. 0.85
+- T2. Two lines with `+` and 1,000 answers are faster than round 9's, by less than smugglr's three times, since most of the time goes to the tellings behind each answer. 0.6
+- T3. "Has anybody spoken of this?" is asked of every table. With 100 words it takes under 1 ms. 0.6
+- T4. On rannoch nothing changes. 0.9

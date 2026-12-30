@@ -5,7 +5,7 @@ fn file(own: &str) -> String { format!(r#"{{"@context":{{"schema":"https://schem
 fn made(n: &str, a: &str) -> String { format!(r#",{{"@id":"own:{n}","@type":"rdf:Property","rdfs:comment":"made for the test","arm:arrows":"{a}"}}"#) }
 fn family() -> Armature {
     let w = words(&file(&[made("grandparent", "?from -parent-> ?x ; ?x -parent-> ?to"), made("child", "?to -parent-> ?from"), made("uncle", "?from -parent-> ?p ; ?p -sibling-> ?to"), made("cousin", "?from -uncle-> ?u ; ?u -child-> ?to"), made("ancestor", "?from -parent->+ ?to")].concat())).unwrap();
-    let a = Armature::new(armature::alone(None).unwrap(), &w).with_clock(|| "2026-08-01T12:00:00.000Z".into());
+    let a = Armature::new(armature::alone(None, &w).unwrap(), &w).with_clock(|| "2026-08-01T12:00:00.000Z".into());
     for l in ["Ana -parent-> Ben  since 2000-01-01  says Ana", "Ben -parent-> Cy  since 1970-01-01  says Cy", "Cy -parent-> Di  since 1940-01-01  says Di", "Ben -sibling-> Eve  since 1975-01-01  says Cy", "Flo -parent-> Eve  since 2005-01-01  says Eve"] { a.say(Uuid::now_v7(), l).unwrap(); } a
 }
 fn got(a: &Armature, q: &str) -> Vec<String> { a.ask(q).unwrap().found.iter().map(|f| f.names.values().cloned().collect::<Vec<_>>().join(" ")).collect() }

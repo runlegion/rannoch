@@ -3,7 +3,7 @@ use armature::{Armature, Word};
 use std::time::Instant;
 use uuid::Uuid;
 #[test] fn a7_a8_how_long_it_takes() {
-    let a = Armature::new(armature::alone(None).unwrap(), &[Word::Schema("knows".into()), Word::Schema("parentItem".into()), Word::Schema("author".into())]);
+    let a = { let w = &[Word::Schema("knows".into()), Word::Schema("parentItem".into()), Word::Schema("author".into())]; Armature::new(armature::alone(None, w).unwrap(), w) };
     let t = Instant::now(); let step = Uuid::now_v7();
     // 1,000 replies in one tree, 100 friends of Ana, and others up to 100,000.
     for i in 1..=1000 { a.say(step, &format!("r{i} -parentItem-> r{}  says forum", i / 3)).unwrap(); }
@@ -14,4 +14,10 @@ use uuid::Uuid;
         let mut ms: Vec<f64> = (0..7).map(|_| { let t = Instant::now(); let n = a.ask(q).unwrap().found.len(); assert!(n > 0); t.elapsed().as_secs_f64() * 1000.0 }).collect(); ms.sort_by(f64::total_cmp);
         println!("{what}: {:.2} ms, {} found", ms[3], a.ask(q).unwrap().found.len());
     }
+}
+/// T3: 100 words, and a thing that nobody has spoken of.
+#[test] fn t3_a_hundred_words() {
+    let w: Vec<Word> = (0..100).map(|i| Word::Own(format!("w{i}"), "made for the test".into())).collect(); let a = Armature::new(armature::alone(None, &w).unwrap(), &w); let step = Uuid::now_v7();
+    for i in 0..20_000 { a.say(step, &format!("a{i} -w{}-> b{}  says z", i % 100, i % 700)).unwrap(); }
+    for (what, q) in [("nobody has spoken of it", "zz -w1-> ?"), ("spoken of", "a5 -w5-> ?")] { let mut ms: Vec<f64> = (0..9).map(|_| { let t = Instant::now(); let _ = a.ask(q); t.elapsed().as_secs_f64() * 1000.0 }).collect(); ms.sort_by(f64::total_cmp); println!("100 words, {what}: {:.2} ms", ms[4]); }
 }

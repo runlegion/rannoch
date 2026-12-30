@@ -176,3 +176,20 @@ Sean: "The shape of the arrows is macros." So an app can make a word of others, 
 RDF has a way of its own to say "this, then that" (owl:propertyChainAxiom), and no more than that. Arrows say all that a question can, so they are used, under a property of Armature's. Another program that reads the file still finds the word and what it means.
 
 **Not tried:** a word that holds in either of two ways, one with a named thing inside it, or how long one takes on a large store.
+
+# Round 10: a table for each word (2026-12-29)
+
+One table for everything is out, on Sean's word. Each word that is not made of others has a table of its own, all of one shape: the two ends, since, and who and when. Beside them is one place for which word a telling is in and by which step, one for what came after it, one for what it came from. The tables are made by hand here; migratr is to make them from the words.
+
+| | Came out |
+|---|---|
+| T1 | Held. The tests changed only in how the store is opened, but that `queries.rs` is no longer a set of fixed statements and its test is gone with it. 6,000 random questions, 0 wrong |
+| T2 | Held. Two lines with 1,000 answers: 54.6 ms, from 59.9. Most of the time goes to the tellings behind each answer, and not to the joining |
+| T3 | Held, and better than feared. With 100 words, "nobody has spoken of it" takes 0.19 ms |
+| T4 | Held. All 9 tests on rannoch pass |
+
+**What it costs:** the statements are made from the app's words when it starts, so forgr cannot check them ahead. The tables and the statements come from the same words, and the random questions are what shows that they fit.
+
+Kept simple: who said it and when is in the word's own table. Beside it was the other way to try. With T2 as it is, there is little left for it to win, so it was not built.
+
+**Not tried:** tables made by migratr, a word that holds a value, or a word that comes into a store that is full.

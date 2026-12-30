@@ -49,7 +49,7 @@ fn run(a: &Armature, words: &[Word], line: &str) -> Result<(), Refused> {
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let words = armature::words(&std::fs::read_to_string("words.jsonld")?).map_err(|w| w.join("\n"))?; let a = Armature::new(armature::alone(std::env::args().nth(1).as_deref())?, &words);
+    let words = armature::words(&std::fs::read_to_string("words.jsonld")?).map_err(|w| w.join("\n"))?; let a = Armature::new(armature::alone(std::env::args().nth(1).as_deref(), &words)?, &words);
     let typed = std::io::stdin().is_terminal(); if typed { println!("{HELP}"); }
     loop {
         if typed { print!("> "); std::io::stdout().flush()?; }

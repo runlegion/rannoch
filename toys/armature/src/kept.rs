@@ -14,10 +14,13 @@ const MOST: usize = 1000;
 /// The word that gives a thing its name. What it points to is text, and not a thing.
 const NAME: &str = "name";
 
-pub struct Armature { conn: Connection, words: std::collections::HashSet<String>, /** What the made words stand for. */ made: HashMap<String, Vec<Line>>, now: Box<dyn Fn() -> String + Send>, id: Box<dyn Fn() -> Uuid + Send> }
+pub struct Armature { conn: Connection, words: std::collections::HashSet<String>, /** What the made words stand for. */ made: HashMap<String, Vec<Line>>, /** What is asked of each word's table. */ of: HashMap<String, queries::Of>, spoken: String, heard: String, now: Box<dyn Fn() -> String + Send>, id: Box<dyn Fn() -> Uuid + Send> }
 
 /// The last moment of a day, so that a day holds all of itself.
 fn whole_day(t: &str) -> String { if t.len() == 10 { format!("{t}T23:59:59.999Z") } else { t.to_owned() } }
+
+/// One telling as it is kept. `said` is the arrow, or the name of the telling that it is about.
+struct Kept { kind: String, at: Option<String>, learned: String, says: String, said: String, word: Option<String>, undone: bool }
 
 /// What to do with a telling that has no since.
 #[derive(Clone, Copy)]
@@ -138,9 +141,10 @@ impl<'a> Asking<'a> {
 impl Armature {
     /// Armature over the app's own store, in which its migration has been applied, with the words the app uses.
     pub fn new(conn: Connection, words: &[Word]) -> Self {
-        let made = words; let mut words: std::collections::HashSet<String> = words.iter().map(|w| w.name().to_owned()).collect(); words.insert(NAME.to_owned()); let made = made.iter().filter_map(|w| if let Word::Made(n, _, a) = w { read::lines(a, Given::default()).ok().map(|l| (n.clone(), l)) } else { None }).collect();
-        conn.set_prepared_statement_cache_capacity(queries::all().len());
-        Self { conn, words, made, now: Box::new(|| format!("{:.3}", jiff::Timestamp::now())), id: Box::new(Uuid::now_v7) }
+        let made = words; let mut words: std::collections::HashSet<String> = words.iter().map(|w| w.name().to_owned()).collect(); words.insert(NAME.to_owned()); let stands_for = made.iter().filter_map(|w| if let Word::Made(n, _, a) = w { read::lines(a, Given::default()).ok().map(|l| (n.clone(), l)) } else { None }).collect();
+        conn.set_prepared_statement_cache_capacity(16 + 4 * words.len());
+        let kept: Vec<&str> = made.iter().filter(|w| !matches!(w, Word::Made(..))).map(Word::name).chain([NAME]).collect::<BTreeSet<_>>().into_iter().collect(); let of = kept.iter().map(|w| ((*w).to_owned(), queries::Of::new(w))).collect(); let (spoken, heard) = (queries::spoken(&kept, true), queries::spoken(&kept, false));
+        Self { conn, words, made: stands_for, of, spoken, heard, now: Box::new(|| format!("{:.3}", jiff::Timestamp::now())), id: Box::new(Uuid::now_v7) }
     }
     /// The same, with a clock of the caller's.
     pub fn with_clock(mut self, now: impl Fn() -> String + Send + 'static) -> Self { self.now = Box::new(now); self }
@@ -152,15 +156,15 @@ impl Armature {
     fn word(&self, w: &str) -> R<()> { if self.words.contains(w) { Ok(()) } else { Err(Refused::NoSuchWord(w.to_owned())) } }
     fn is(&self, sql: &str, x: &str) -> R<bool> { self.conn.prepare_cached(sql).and_then(|mut q| q.exists([x])).map_err(broken) }
     fn some(&self, sql: &str, v: &[&str]) -> R<Vec<String>> { self.conn.prepare_cached(sql).and_then(|mut q| q.query_map(params_from_iter(v), |r| r.get(0))?.collect()).map_err(broken) }
-    fn thing(&self, x: &str) -> R<()> { if self.is(queries::HEARD, x)? { Ok(()) } else { Err(Refused::NoSuchThing(x.to_owned())) } }
+    fn thing(&self, x: &str) -> R<()> { if self.is(&self.heard, x)? { Ok(()) } else { Err(Refused::NoSuchThing(x.to_owned())) } }
     /// The arrows of `l` that hold, by its times, who says so and from what: from one thing, to one, or all of them.
     fn held(&self, l: &Line, now: &str, undated: Undated, end: Option<(Ahead, &str)>) -> R<Vec<(String, String, String)>> {
         let known = whole_day(l.known.as_deref().unwrap_or(now)); let at = l.as_of.as_deref().map_or_else(|| known.clone(), whole_day);
         let from = serde_json::to_string(&l.sources).map_err(|_| Refused::Broken)?; let read = |r: &Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
-        let sql = match end { None => queries::EVERY, Some((true, _)) => queries::AHEAD, Some((false, _)) => queries::BACK };
+        let of = &self.of[&l.arrow.word]; let sql = match end { None => &of.every, Some((true, _)) => &of.ahead, Some((false, _)) => &of.back };
         self.conn.prepare_cached(sql).and_then(|mut q| match end {
-            None => q.query_map(params![l.arrow.word, known, at, undated as i64, l.says, from], read)?.collect(),
-            Some((_, x)) => q.query_map(params![l.arrow.word, known, at, undated as i64, l.says, from, x], read)?.collect(),
+            None => q.query_map(params![known, at, undated as i64, l.says, from], read)?.collect(),
+            Some((_, x)) => q.query_map(params![known, at, undated as i64, l.says, from, x], read)?.collect(),
         }).map_err(broken)
     }
     /// The arrows that the made word of `l` stands for, each with what `l` says of when, who and from what.
@@ -176,8 +180,8 @@ impl Armature {
         }
         Ok(out)
     }
-    fn called(&self, name: &str, known: &str) -> R<Vec<String>> { self.some(queries::CALLED, &[name, known]) }
-    fn itself(&self, x: &str) -> R<bool> { self.is(queries::ITSELF, x) }
+    fn called(&self, name: &str, known: &str) -> R<Vec<String>> { self.some(&queries::called(), &[known, name]) }
+    fn itself(&self, x: &str) -> R<bool> { self.is(&self.spoken, x) }
     /// The thing that `x` is, or is the name of. A line with `known` goes in by the names known then, and by today's when there were none.
     fn which(&self, x: &str, known: Option<&str>, also: &mut Vec<Also>) -> R<String> {
         let mut things = self.called(x, &whole_day(known.unwrap_or("9999-12-31")))?; if things.is_empty() && known.is_some() { things = self.called(x, "9999")?; }
@@ -233,21 +237,21 @@ impl Armature {
         if l.until.is_some() { told.push(("stopped", l.until.as_ref())); }
         let mut names: Vec<String> = vec![];
         for (kind, at) in told { let (of, span) = if kind == "stopped" { (names.first().cloned(), l.since.as_ref()) } else { (None, None) }; names.push(self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, of.as_deref(), &l.sources, span, learned)?); }
-        let ended = if l.until.is_some() { Some(self.ends(&names[names.len() - 1])?) } else { None };
+        let ended = if l.until.is_some() { Some(self.ends(&l.arrow.word, &names[names.len() - 1])?) } else { None };
         Ok(Said { names, ended, also })
     }
-    fn ends(&self, name: &str) -> R<usize> { let n: i64 = self.conn.query_row(queries::ENDS, [name], |r| r.get(0)).map_err(broken)?; Ok(usize::try_from(n).unwrap_or(0)) }
+    fn ends(&self, word: &str, name: &str) -> R<usize> { let n: i64 = self.conn.query_row(&self.of[word].ends, [name], |r| r.get(0)).map_err(broken)?; Ok(usize::try_from(n).unwrap_or(0)) }
     /// Says that one telling stopped being so, whoever told it.
     pub fn stopped(&self, step: Uuid, name: &str, until: &str, says: &str, from: &[&str]) -> R<Said> {
         let until = read::until(until)?;
-        let t: Option<(String, Option<String>)> = self.conn.query_row(queries::KIND, [name], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(broken)?;
+        let t = self.kept(name)?.map(|k| (k.kind, k.at));
         match t { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some((k, _)) if k != "said" => return Err(Refused::NotUnderstood("only something said to be so can stop".into())), Some((_, Some(since))) if until <= since => return Err(Refused::NotUnderstood("it stopped before it began".into())), _ => {} }
         let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let mut also = vec![]; self.marks(says, &from, &mut also)?; let tx = self.whole()?;
         let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, None, &(self.now)())?; tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
     }
     /// Says that a telling was wrong. It names that one telling; whatever else says the same still stands.
     pub fn wrong(&self, step: Uuid, name: &str, says: &str, from: &[&str]) -> R<Said> {
-        let kind: Option<String> = self.conn.query_row(queries::KIND, [name], |r| r.get(0)).optional().map_err(broken)?;
+        let kind = self.kept(name)?.map(|k| k.kind);
         match kind.as_deref() { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some("wrong") => return Err(Refused::NotUnderstood("that already says something was wrong: say the thing itself again instead".into())), _ => {} }
         let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let mut also = vec![]; self.marks(says, &from, &mut also)?;
         let tx = self.whole()?;
@@ -260,34 +264,41 @@ impl Armature {
     #[allow(clippy::too_many_arguments)]
     fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: Option<&String>, learned: &str) -> R<String> {
         let (a, w, b) = arrow.map_or((None, None, None), |(a, w, b)| (Some(a), Some(w), Some(b))); let step = step.to_string();
-        let same: Vec<String> = self.conn.prepare_cached(queries::SAME).and_then(|mut q| q.query_map(params![step, kind, a, w, b, at, says, about, span], |r| r.get(0))?.collect()).map_err(broken)?;
+        let ask = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> R<Vec<String>> { self.conn.prepare_cached(sql).and_then(|mut q| q.query_map(p, |r| r.get(0))?.collect()).map_err(broken) };
+        let same = match w { Some(w) => ask(&self.of[w.as_str()].same, params![step, w, kind, a, b, at, says, about, span])?, None => ask(&queries::same_after(), params![step, kind, at, says, about])? };
         let mut from: Vec<String> = from.to_vec(); from.sort(); from.dedup();
         for n in same { if self.sources(&n)? == from { return Ok(n); } }
         let name = (self.id)().to_string();
-        self.conn.prepare_cached(queries::TELL).and_then(|mut q| q.execute(params![name, step, kind, a, w, b, at, learned, says, about, span])).map_err(broken)?;
+        let put = |sql: &str, p: &[&dyn rusqlite::ToSql]| self.conn.prepare_cached(sql).and_then(|mut q| q.execute(p)).map_err(broken);
+        put(queries::SAID, params![name, w, step, says])?;
+        match w { Some(w) => put(&self.of[w.as_str()].tell, params![name, kind, a, b, at, learned, says, about, span])?, None => put(queries::AFTER, params![name, kind, at, learned, says, about])? };
         for f in &from { self.conn.prepare_cached(queries::SOURCE).and_then(|mut q| q.execute([&name, f])).map_err(broken)?; }
         Ok(name)
     }
     fn sources(&self, name: &str) -> R<Vec<String>> { self.some(queries::SOURCES, &[name]) }
+    /// The telling called `name`, wherever it is.
+    fn kept(&self, name: &str) -> R<Option<Kept>> {
+        let Some((word, undone)) = self.conn.prepare_cached(queries::WHERE).and_then(|mut q| q.query_row([name], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?))).optional()).map_err(broken)? else { return Ok(None) };
+        let (sql, one) = match &word { Some(w) => (self.of.get(w).ok_or_else(|| Refused::NoSuchWord(w.clone()))?.telling.as_str(), true), None => (queries::AFTERWARDS, false) };
+        let read = |r: &Row<'_>| { let n = if one { 2 } else { 0 }; let said = if let Some(w) = &word { format!("{} -{w}-> {}", read::written(&r.get::<_, String>(1)?), read::written(&r.get::<_, String>(2)?)) } else { r.get(4)? }; Ok(Kept { kind: r.get(0)?, at: r.get(1 + n)?, learned: r.get(2 + n)?, says: r.get(3 + n)?, said, word: word.clone(), undone }) };
+        self.conn.prepare_cached(sql).and_then(|mut q| q.query_row([name], read).optional()).map_err(broken)
+    }
     fn telling(&self, name: &str) -> R<Option<(Telling, bool)>> {
-        let read = |r: &Row<'_>| -> rusqlite::Result<(Telling, bool)> {
-            let kind: String = r.get(0)?; let at = r.get::<_, Option<String>>(4)?.map(read::day); let a: Option<String> = r.get(1)?;
-            let said = match a { Some(a) => format!("{} -{}-> {}", read::written(&a), r.get::<_, String>(2)?, read::written(&r.get::<_, String>(3)?)), None => format!("{} {}", r.get::<_, String>(7)?, if kind == "wrong" { "was wrong" } else { "stopped" }) };
-            let (since, until) = if kind == "stopped" { (None, at) } else { (at, None) };
-            Ok((Telling { name: name.to_owned(), said, since, until, learned: r.get(5)?, says: r.get(6)?, from: vec![] }, r.get(8)?))
-        };
-        let t = self.conn.prepare_cached(queries::TELLING).and_then(|mut q| q.query_row([name], read).optional()).map_err(broken)?;
-        t.map(|(mut t, undone)| { t.from = self.sources(name)?; Ok((t, undone)) }).transpose()
+        self.kept(name)?.map(|k| {
+            let at = k.at.map(read::day); let (since, until) = if k.kind == "stopped" { (None, at) } else { (at, None) };
+            let said = if k.word.is_some() { k.said } else { format!("{} {}", k.said, if k.kind == "wrong" { "was wrong" } else { "stopped" }) };
+            Ok((Telling { name: name.to_owned(), said, since, until, learned: k.learned, says: k.says, from: self.sources(name)? }, k.undone))
+        }).transpose()
     }
     fn all(&self, names: &[String]) -> R<Vec<Telling>> { names.iter().map(|n| self.telling(n)?.map(|t| t.0).ok_or(Refused::Broken)).collect() }
     /// What the telling called `name` said, who says so, from what, and whether it still stands.
     pub fn open(&self, name: &str) -> R<Opened> {
         let (telling, undone) = self.telling(name)?.ok_or_else(|| Refused::NoSuchTelling(name.to_owned()))?; if undone { return Ok(Opened::Undone); }
-        let mut stopped = self.all(&self.some(queries::ABOUT, &[name, "stopped"])?)?; stopped.extend(self.all(&self.some(queries::STOPS, &[name])?)?);
-        Ok(Opened::Told { telling, wrong: self.all(&self.some(queries::ABOUT, &[name, "wrong"])?)?, stopped })
+        let mut stopped = self.all(&self.some(&queries::about(), &[name, "stopped"])?)?; if let Some(w) = self.kept(name)?.and_then(|k| k.word) { let of = &self.of[&w]; stopped.extend(self.all(&self.some(&of.ends_of, &[name])?)?); stopped.extend(self.all(&self.some(&of.stops, &[name])?)?); }
+        Ok(Opened::Told { telling, wrong: self.all(&self.some(&queries::about(), &[name, "wrong"])?)?, stopped })
     }
     /// Every telling that came from `name`, a telling or any other source: of whatever word, and whether or not it still holds.
-    pub fn rests_on(&self, name: &str) -> R<Rests> { let mut also = vec![]; let name = self.which(name, None, &mut also)?; Ok(Rests { came: self.all(&self.some(queries::RESTS, &[&name])?)?, also }) }
+    pub fn rests_on(&self, name: &str) -> R<Rests> { let mut also = vec![]; let name = self.which(name, None, &mut also)?; Ok(Rests { came: self.all(&self.some(&queries::rests(), &[&name])?)?, also }) }
 
     /// Asks. Each line must hold. At most 1,000 are given, and the answer says when there were more.
     pub fn ask(&self, text: &str) -> R<Answer> { self.ask_with(text, Given::default(), MOST) }
@@ -324,10 +335,10 @@ impl Armature {
     /// Brings over what another store was told. Each telling keeps the time it was learned.
     pub fn bring(&self, other: &Self) -> R<()> {
         let tx = self.whole()?;
-        for (from, to) in queries::COPIED.iter().zip(queries::COPY) {
-            let mut q = other.conn.prepare(from).map_err(broken)?; let n = q.column_count();
+        for (from, to) in queries::COPIED.into_iter().map(|(f, t)| (f.to_owned(), t.to_owned())).chain(self.of.iter().filter(|(w, _)| other.of.contains_key(*w)).map(|(_, o)| (o.copied.clone(), o.copy.clone()))) {
+            let mut q = other.conn.prepare(&from).map_err(broken)?; let n = q.column_count();
             let rows: Vec<Vec<rusqlite::types::Value>> = q.query_map([], |r| (0..n).map(|i| r.get(i)).collect()).and_then(Iterator::collect).map_err(broken)?;
-            for r in rows { self.conn.prepare_cached(to).and_then(|mut q| q.execute(params_from_iter(r))).map_err(broken)?; }
+            for r in rows { self.conn.prepare_cached(&to).and_then(|mut q| q.execute(params_from_iter(r))).map_err(broken)?; }
         }
         tx.commit().map_err(broken)
     }
