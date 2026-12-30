@@ -19,6 +19,8 @@ pub struct Given<'a> {
     /// The thing itself, by its mark, whatever anybody is called. Never refused for being a name.
     pub marks: &'a [(&'a str, &'a str)],
 }
+/// The word of an arrow that has none: any word at all.
+pub const ANY: &str = "*";
 /// How a name was written.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How { Bare, Quoted, Mark }
@@ -47,7 +49,10 @@ impl Read<'_> {
             if name.is_empty() { return Err(no("a name is empty")); }
             return Ok(Some((name, How::Quoted)));
         }
-        let end = self.rest.find(char::is_whitespace).unwrap_or(self.rest.len());
+        let mut end = self.rest.find(char::is_whitespace).unwrap_or(self.rest.len());
+        // A name ends where an arrow begins, spaces or none. `-?` is short for `-> ?`.
+        for arrow in ["->", "<-"] { if let Some(i) = self.rest[..end].find(arrow) && i > 0 { end = i; } }
+        if end > 2 && self.rest[..end].ends_with("-?") { end -= 2; }
         if end == 0 { return Ok(None); }
         let name = self.rest[..end].to_owned(); self.rest = &self.rest[end..];
         if let Some(n) = name.strip_prefix('$') {
@@ -72,14 +77,14 @@ impl Read<'_> {
     }
     /// The word, whether it points back, and whether it keeps going.
     fn link(&mut self, after: &End) -> Result<(String, bool, bool), Refused> {
-        self.skip();
-        let end = self.rest.find(char::is_whitespace).unwrap_or(self.rest.len());
-        let link = &self.rest[..end]; self.rest = &self.rest[end..];
-        let (link, keep) = link.strip_suffix('+').map_or((link, false), |l| (l, true));
-        let ahead = link.strip_prefix('-').and_then(|l| l.strip_suffix("->")).map(|w| (w, false));
-        let back = link.strip_prefix("<-").and_then(|l| l.strip_suffix('-')).map(|w| (w, true));
-        match ahead.or(back) {
-            Some((w, b)) if !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || ":._".contains(c)) => Ok((w.to_lowercase(), b, keep)),
+        self.skip(); let word = |s: &str| s.find(|c: char| !(c.is_alphanumeric() || ":._".contains(c))).unwrap_or(s.len());
+        // Ahead: `->`, `-word->`. Back: `<-`, `<-word-`. With no word it is any word.
+        let found = if let Some(r) = self.rest.strip_prefix("<-") { let n = word(r); if n > 0 && r[n..].starts_with('-') && !r[n..].starts_with("->") { Some((&r[..n], true, &r[n + 1..])) } else { Some(("", true, r)) } }
+            else if let Some(r) = self.rest.strip_prefix('-') { let n = word(r); if r[n..].starts_with("->") { Some((&r[..n], false, &r[n + 2..])) } else if n == 0 && r.starts_with('>') { Some(("", false, &r[1..])) } else { None } }
+            else { None };
+        let link = &self.rest[..self.rest.find(char::is_whitespace).unwrap_or(self.rest.len())];
+        match found {
+            Some((w, back, rest)) => { let (rest, keep) = rest.strip_prefix('+').map_or((rest, false), |r| (r, true)); self.rest = rest; Ok((if w.is_empty() { ANY.to_owned() } else { w.to_lowercase() }, back, keep)) }
             _ => {
                 let n = match after { End::Named(n) => n.clone(), End::Unknown(n) => format!("?{n}"), End::Nothing => "nothing".to_owned() };
                 Err(no(format!("after {n} I expected an arrow, such as -knows-> or <-knows-, and found: {link}. A name of more than one word needs quotes, such as \"the house\"")))
@@ -104,16 +109,24 @@ impl Read<'_> {
 /// Every line of `text`.
 pub fn lines(text: &str, given: Given<'_>) -> Result<Vec<Line>, Refused> {
     let mut unnamed = 0;
-    let all: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| line(l, &mut unnamed, given)).collect::<Result<_, _>>()?;
+    let all: Vec<Line> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| line(l, &mut unnamed, given)).collect::<Result<Vec<_>, _>>()?.concat();
     if all.is_empty() { return Err(no("there is nothing here")); }
     Ok(all)
 }
 
-fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refused> {
+/// One line, which may be several arrows in a row: each begins where the one before it ends, and what comes after them holds for all.
+fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Vec<Line>, Refused> {
     let mut r = Read { rest: text, unnamed, given };
-    let (left, ls) = r.end()?; let (word, back, keep_going) = r.link(&left)?; let (right, rs) = r.end()?;
-    let (from, to, fs, ts) = if back { (right, left, rs, ls) } else { (left, right, ls, rs) };
-    let mut l = Line { arrow: Arrow { from, word, to, keep_going }, as_of: None, known: None, since: None, until: None, gave: [None, None], says: None, sources: vec![], sure: [fs, ts, false], sure_sources: vec![] };
+    let mut arrows = vec![]; let (mut left, mut ls) = r.end()?;
+    loop {
+        r.skip(); if r.rest == "-?" { r.rest = "-> ?"; }
+        let (word, back, keep_going) = r.link(&left)?; let (right, rs) = r.end()?; let next = (right.clone(), rs);
+        let (from, to, fs, ts) = if back { (right, left, rs, ls) } else { (left, right, ls, rs) };
+        arrows.push((Arrow { from, word, to, keep_going }, [fs, ts])); (left, ls) = next;
+        r.skip(); if !(r.rest.starts_with('-') || r.rest.starts_with("<-")) { break; }
+    }
+    let (first, [fs, ts]) = arrows[0].clone();
+    let mut l = Line { arrow: first, as_of: None, known: None, since: None, until: None, gave: [None, None], says: None, sources: vec![], sure: [fs, ts, false], sure_sources: vec![] };
     while let Some((what, how)) = r.name()? {
         let slot = match what.as_str() {
             _ if how != How::Bare => return Err(no(format!("I do not know what \"{what}\" adds here"))),
@@ -127,7 +140,7 @@ fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refus
         let (when, gave) = r.when(&what)?; if what == "since" { l.gave[0] = Some(gave); } else if what == "until" { l.gave[1] = Some(gave); }
         let slot = match what.as_str() { "as" => &mut l.as_of, "known" => &mut l.known, "since" => &mut l.since, _ => &mut l.until }; *slot = Some(if what == "since" || what == "until" { start(when) } else { when });
     }
-    Ok(l)
+    Ok(arrows.into_iter().map(|(arrow, [f, t])| Line { arrow, sure: [f, t, l.sure[2]], ..l.clone() }).collect())
 }
 
 const MIDNIGHT: &str = "T00:00:00.000Z";

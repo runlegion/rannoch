@@ -154,7 +154,7 @@ impl Armature {
 
     /// All of what is written until it commits, or none. It waits for another writer before it reads.
     fn whole(&self) -> R<Transaction<'_>> { Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(broken) }
-    fn word(&self, w: &str) -> R<()> { if self.words.contains(w) { Ok(()) } else { Err(Refused::NoSuchWord(w.to_owned())) } }
+    fn word(&self, w: &str) -> R<()> { if w == read::ANY || self.words.contains(w) { Ok(()) } else { Err(Refused::NoSuchWord(w.to_owned())) } }
     fn is(&self, sql: &str, x: &str) -> R<bool> { self.conn.prepare_cached(sql).and_then(|mut q| q.exists([x])).map_err(broken) }
     fn some(&self, sql: &str, v: &[&str]) -> R<Vec<String>> { self.conn.prepare_cached(sql).and_then(|mut q| q.query_map(params_from_iter(v), |r| r.get(0))?.collect()).map_err(broken) }
     fn thing(&self, x: &str) -> R<()> { if self.is(&self.heard, x)? { Ok(()) } else { Err(Refused::NoSuchThing(x.to_owned())) } }
@@ -162,6 +162,10 @@ impl Armature {
     fn held(&self, l: &Line, now: &str, undated: Undated, end: Option<(Ahead, &str)>) -> R<Vec<(String, String, String)>> {
         let known = whole_day(l.known.as_deref().unwrap_or(now)); let at = l.as_of.as_deref().map_or_else(|| known.clone(), whole_day);
         let from = serde_json::to_string(&l.sources).map_err(|_| Refused::Broken)?; let read = |r: &Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+        if l.arrow.word == read::ANY {
+            let mut all = vec![]; for w in self.of.keys().filter(|w| *w != NAME) { all.extend(self.held(&Line { arrow: read::Arrow { word: w.clone(), ..l.arrow.clone() }, ..l.clone() }, now, undated, end)?); }
+            return Ok(all);
+        }
         let of = &self.of[&l.arrow.word]; let sql = match end { None => &of.every, Some((true, _)) => &of.ahead, Some((false, _)) => &of.back };
         self.conn.prepare_cached(sql).and_then(|mut q| match end {
             None => q.query_map(params![known, at, undated as i64, l.says, from], read)?.collect(),
@@ -222,8 +226,8 @@ impl Armature {
     }
     fn say_one(&self, step: Uuid, text: &str, given: Given<'_>, learned: &str) -> R<Said> {
         let no = |w: &str| Err(Refused::NotUnderstood(w.to_owned()));
-        let mut all = read::lines(text, given)?; if all.len() != 1 { return no("say one line at a time"); }
-        let l = all.remove(0); self.word(&l.arrow.word)?; if self.made.contains_key(&l.arrow.word) { return Err(Refused::NotUnderstood(format!("{} is made of other words, and is worked out from them: say it in those", l.arrow.word))); }
+        let mut all = read::lines(text, given)?; if all.len() != 1 { return no("say one arrow at a time"); }
+        let l = all.remove(0); self.word(&l.arrow.word)?; if l.arrow.word == read::ANY { return no("say it with a word: only a question may leave it out"); } if self.made.contains_key(&l.arrow.word) { return Err(Refused::NotUnderstood(format!("{} is made of other words, and is worked out from them: say it in those", l.arrow.word))); }
         let (End::Named(a), End::Named(b)) = (&l.arrow.from, &l.arrow.to) else { return no("only a question has an unknown in it, or nothing"); };
         if l.arrow.keep_going { return no("+ is for asking: say each arrow by itself"); }
         if l.as_of.is_some() || l.known.is_some() { return no("as of and known are for asking: say it with since, or until"); }

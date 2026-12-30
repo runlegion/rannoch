@@ -197,3 +197,15 @@ Kept simple: who said it and when is in the word's own table. Beside it was the 
 **Everything in lower case** (Sean, the same evening). A word is the same word however it is written, in a file or in an arrow, and so is its table. None of schema.org's 1,468 words becomes another by it. A name leads in however it is written, and comes out as it was given. A thing's mark is left as it is: marks come from elsewhere, and there `aB` and `ab` may be two things.
 
 **What was told comes back as it was told** (Sean: "names of things you can do whatever you want. DATA of things, do not touch"). Ids, names, text and who said it did already. Times did not: 09:30 in another zone came back in UTC, and midnight as a day. What is compared is worked out from a time now, and the time itself is kept beside it as it was given. The 46 tests besides the timings pass, among them the 6,000 random questions, 0 wrong.
+
+# Round 11: arrows in a row, and an arrow with no word (2026-12-29)
+
+Sean typed `ana -knows->sam->rage->ossus-?`, and it runs as he typed it. Arrows in a row share an end, and what comes after them holds for all. `->` with no word is any word, and `-?` is short for `-> ?`.
+
+| | Came out |
+|---|---|
+| C1 | Held: arrows in a row are in the reader and nowhere else |
+| C2 | Held: turned, kept going, and asked for nothing. `ana ->+ outer-rim` gives the trail that joins the two, whatever its words are. Eavesdrop had asked for "whatever the word" in round 1 |
+| C3 | Held: no other index. With 100 words, one step 0.3 ms, three steps 0.8 ms, eight steps with `+` 1.9 ms |
+
+So a name with `->` or `<-` in it, or that ends in `-?`, has to be in quotes. No word at all is for asking: what is said has a word.

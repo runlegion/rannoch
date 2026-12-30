@@ -38,3 +38,11 @@ One table for everything is out (Sean). Each word that is not made of others has
 - T2. Two lines with `+` and 1,000 answers are faster than round 9's, by less than smugglr's three times, since most of the time goes to the tellings behind each answer. 0.6
 - T3. "Has anybody spoken of this?" is asked of every table. With 100 words it takes under 1 ms. 0.6
 - T4. On rannoch nothing changes. 0.9
+
+# Round 11: arrows in a row, and an arrow with no word (written before the code, 2026-12-29)
+
+Sean typed `ana -knows->sam->rage->ossus-?`. Read as: arrows in a row are lines that share an end, and `->` with no word is any word at all. `-?` at the end is `-> ?`.
+
+- C1. Arrows in a row need nothing but the reader. 0.9
+- C2. An arrow with no word can be turned, kept going and asked for nothing, as any other. `ana ->+ ossus` then says how the two are connected. 0.8
+- C3. It needs no other index: each step starts at something known. With 100 words a step takes under 2 ms. 0.6
