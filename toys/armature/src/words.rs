@@ -28,7 +28,7 @@ pub fn words(text: &str) -> Result<Vec<Word>, Vec<String>> {
             if SCHEMA_ORG.lines().any(|l| l == name) { wrong.push(format!("{name} is schema.org's already: use schema:{name}, or another name")); continue; }
             match w.as_object().into_iter().flatten().find(|(k, _)| whole(k) == ARROWS).map(|(_, v)| v.as_str()) { None => Word::Own(name, c.to_owned()), Some(Some(a)) => Word::Made(name, c.to_owned(), a.replace(';', "\n")), Some(None) => { wrong.push(format!("{id}: what it is made of has to be written in arrows")); continue } }
         };
-        if words.iter().any(|o| o.name() == word.name()) { wrong.push(format!("{} is listed twice", word.name())); } else { words.push(word); }
+        if let Some(o) = words.iter().find(|o| o.name().eq_ignore_ascii_case(word.name())) { wrong.push(if o.name() == word.name() { format!("{} is listed twice", word.name()) } else { format!("{} and {} differ only in capitals: give one another name", o.name(), word.name()) }); } else { words.push(word); }
     }
     made(&words, &mut wrong);
     if words.is_empty() && wrong.is_empty() { wrong.push("no word is listed".into()); }
