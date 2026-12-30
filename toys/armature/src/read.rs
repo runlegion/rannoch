@@ -7,7 +7,7 @@ pub enum End { Named(String), /** An unknown: `?who`, or `?` alone, which is num
 pub struct Arrow { pub from: End, pub word: String, pub to: End, pub keep_going: bool }
 /// One line: an arrow, and what is said after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line { pub arrow: Arrow, pub as_of: Option<String>, pub known: Option<String>, pub since: Option<String>, pub until: Option<String>, pub says: Option<String>, pub sources: Vec<String>, /** Which of from, to and says were given as marks. */ pub sure: [bool; 3], /** And which of the sources. */ pub sure_sources: Vec<bool> }
+pub struct Line { pub arrow: Arrow, pub as_of: Option<String>, pub known: Option<String>, pub since: Option<String>, pub until: Option<String>, /** Since and until as they were given. What is compared is worked out from them. */ pub gave: [Option<String>; 2], pub says: Option<String>, pub sources: Vec<String>, /** Which of from, to and says were given as marks. */ pub sure: [bool; 3], /** And which of the sources. */ pub sure_sources: Vec<bool> }
 
 fn no(why: impl Into<String>) -> Refused { Refused::NotUnderstood(why.into()) }
 
@@ -86,12 +86,13 @@ impl Read<'_> {
             }
         }
     }
-    fn when(&mut self, what: &str) -> Result<String, Refused> {
+    /// When, to compare by, and as it was given.
+    fn when(&mut self, what: &str) -> Result<(String, String), Refused> {
         let (t, _) = self.name()?.ok_or_else(|| no(format!("{what} needs a date")))?;
         let day = t.parse::<jiff::civil::Date>().is_ok() && t.len() == 10;
-        if day { return Ok(t); }
+        if day { return Ok((t.clone(), t)); }
         let at: jiff::Timestamp = t.parse().map_err(|_| no(format!("{what} {t}: write a day as 2026-06-01, or a moment as 2026-06-01T09:30:00Z")))?;
-        Ok(format!("{at:.3}"))
+        Ok((format!("{at:.3}"), t))
     }
     fn one(&mut self, what: &str) -> Result<(String, bool), Refused> {
         let (n, how) = self.name()?.ok_or_else(|| no(format!("{what} needs a name")))?;
@@ -112,7 +113,7 @@ fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refus
     let mut r = Read { rest: text, unnamed, given };
     let (left, ls) = r.end()?; let (word, back, keep_going) = r.link(&left)?; let (right, rs) = r.end()?;
     let (from, to, fs, ts) = if back { (right, left, rs, ls) } else { (left, right, ls, rs) };
-    let mut l = Line { arrow: Arrow { from, word, to, keep_going }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![], sure: [fs, ts, false], sure_sources: vec![] };
+    let mut l = Line { arrow: Arrow { from, word, to, keep_going }, as_of: None, known: None, since: None, until: None, gave: [None, None], says: None, sources: vec![], sure: [fs, ts, false], sure_sources: vec![] };
     while let Some((what, how)) = r.name()? {
         let slot = match what.as_str() {
             _ if how != How::Bare => return Err(no(format!("I do not know what \"{what}\" adds here"))),
@@ -123,7 +124,8 @@ fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refus
             other => return Err(no(format!("I do not know what {other} adds here. A name of more than one word needs quotes. After an arrow come: as of, known, since, until, says, from"))),
         };
         if slot.is_some() { return Err(no(format!("{what} is written twice"))); }
-        let when = r.when(&what)?; *slot = Some(if what == "since" || what == "until" { start(when) } else { when });
+        let (when, gave) = r.when(&what)?; if what == "since" { l.gave[0] = Some(gave); } else if what == "until" { l.gave[1] = Some(gave); }
+        let slot = match what.as_str() { "as" => &mut l.as_of, "known" => &mut l.known, "since" => &mut l.since, _ => &mut l.until }; *slot = Some(if what == "since" || what == "until" { start(when) } else { when });
     }
     Ok(l)
 }
@@ -131,9 +133,7 @@ fn line(text: &str, unnamed: &mut usize, given: Given<'_>) -> Result<Line, Refus
 const MIDNIGHT: &str = "T00:00:00.000Z";
 /// What begins or ends on a day does so as the day begins.
 fn start(t: String) -> String { if t.len() == 10 { t + MIDNIGHT } else { t } }
-/// The same, as it would be written.
-pub fn day(t: String) -> String { t.strip_suffix(MIDNIGHT).map_or(t.clone(), str::to_owned) }
 /// When something was learned, which has to be before `now`.
-pub fn learned(text: &str, now: &str) -> Result<String, Refused> { let t = start(Read { rest: text, unnamed: &mut 0, given: Given::default() }.when("learned")?); if t.as_str() > now { Err(no("it cannot have been learned later than now")) } else { Ok(t) } }
+pub fn learned(text: &str, now: &str) -> Result<String, Refused> { let t = start(Read { rest: text, unnamed: &mut 0, given: Given::default() }.when("learned")?.0); if t.as_str() > now { Err(no("it cannot have been learned later than now")) } else { Ok(t) } }
 /// When something ended, read as `until` is.
-pub fn until(text: &str) -> Result<String, Refused> { Ok(start(Read { rest: text, unnamed: &mut 0, given: Given::default() }.when("until")?)) }
+pub fn until(text: &str) -> Result<(String, String), Refused> { let (t, gave) = Read { rest: text, unnamed: &mut 0, given: Given::default() }.when("until")?; Ok((start(t), gave)) }

@@ -21,27 +21,27 @@ impl Of {
         let holding = |end: &str| format!("SELECT t.a, t.b, t.name FROM {w} t WHERE t.kind='said'{end} AND CASE ?3 WHEN 0 THEN t.at IS NULL OR t.at<=?2 WHEN 1 THEN t.at IS NOT NULL AND t.at<=?2 ELSE t.at IS NULL END AND {} \
             AND NOT EXISTS(SELECT 1 FROM {w} u WHERE u.kind='stopped' AND {} AND {ended}) AND NOT EXISTS(SELECT 1 FROM {w} u WHERE u.about=t.name AND {ended}) AND NOT EXISTS(SELECT 1 FROM _armature_after u WHERE u.about=t.name AND u.kind='stopped' AND {ended}) \
             AND (?4 IS NULL OR t.says=?4) AND NOT EXISTS(SELECT 1 FROM json_each(?5) f WHERE NOT EXISTS(SELECT 1 FROM _armature_source s WHERE s.telling=t.name AND s.name=f.value))", stands("t"), own(w, &stands("v")));
-        let own = own(w, &undone("v.name")); let all = "name,kind,a,b,at,learned,says,about,span";
+        let own = own(w, &undone("v.name")); let all = "name,kind,a,b,at,learned,says,about,span,gave";
         Self {
             ahead: holding(" AND t.a=?6"), back: holding(" AND t.b=?6"), every: holding(""),
             // What the step ?1 has told already that is the same.
             same: format!("SELECT t.name FROM _armature_said s JOIN {w} t ON t.name=s.name WHERE s.step=?1 AND s.word=?2 AND t.kind=?3 AND t.a=?4 AND t.b=?5 AND t.at IS ?6 AND t.says=?7 AND t.about IS ?8 AND t.span IS ?9 AND {}", undone("t.name")),
-            tell: format!("INSERT INTO {w} ({all}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"), telling: format!("SELECT kind,a,b,at,learned,says FROM {w} WHERE name=?1"),
+            tell: format!("INSERT INTO {w} ({all}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"), telling: format!("SELECT kind,a,b,gave,learned,says FROM {w} WHERE name=?1"),
             ends_of: format!("SELECT u.name FROM {w} u WHERE u.about=?1 AND {} ORDER BY u.name", undone("u.name")),
             stops: format!("SELECT u.name FROM {w} t JOIN {w} u ON {own} WHERE t.name=?1 AND u.about IS NOT t.name AND t.kind='said' AND u.kind='stopped' AND (t.at IS NULL OR u.at>t.at) AND {} ORDER BY u.name", undone("u.name")),
             ends: format!("SELECT count(*) FROM {w} u JOIN {w} t ON ({own}) OR u.about=t.name WHERE u.name=?1 AND t.kind='said' AND (t.at IS NULL OR u.at>t.at) AND {}", undone("t.name")),
-            copied: format!("SELECT {all} FROM {w}"), copy: format!("INSERT INTO {w} ({all}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT DO NOTHING"),
+            copied: format!("SELECT {all} FROM {w}"), copy: format!("INSERT INTO {w} ({all}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT DO NOTHING"),
         }
     }
 }
 /// The tables of these words, and what is beside them.
 pub fn tables(words: &[&str]) -> String {
     let mut s = String::from("CREATE TABLE IF NOT EXISTS _armature_said(name TEXT PRIMARY KEY NOT NULL, word TEXT, step TEXT NOT NULL, says TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS _armature_said_step ON _armature_said(step); CREATE INDEX IF NOT EXISTS _armature_said_says ON _armature_said(says);
-CREATE TABLE IF NOT EXISTS _armature_after(name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS _armature_after_about ON _armature_after(about, kind);
+CREATE TABLE IF NOT EXISTS _armature_after(name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT NOT NULL, gave TEXT) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS _armature_after_about ON _armature_after(about, kind);
 CREATE TABLE IF NOT EXISTS _armature_source(telling TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(telling, name)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS _armature_source_name ON _armature_source(name);
 CREATE TABLE IF NOT EXISTS _armature_undone(telling TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;\n");
     for word in words { let w = table(word); let i = |n: &str| format!("\"_word_{}_{n}\"", word.replace('"', ""));
-        s += &format!("CREATE TABLE IF NOT EXISTS {w}(name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT, span TEXT) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS {} ON {w}(a,kind,b); CREATE INDEX IF NOT EXISTS {} ON {w}(b,kind,a); CREATE INDEX IF NOT EXISTS {} ON {w}(about) WHERE about IS NOT NULL;\n", i("ahead"), i("back"), i("about")); }
+        s += &format!("CREATE TABLE IF NOT EXISTS {w}(name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, at TEXT, learned TEXT NOT NULL, says TEXT NOT NULL, about TEXT, span TEXT, gave TEXT) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS {} ON {w}(a,kind,b); CREATE INDEX IF NOT EXISTS {} ON {w}(b,kind,a); CREATE INDEX IF NOT EXISTS {} ON {w}(about) WHERE about IS NOT NULL;\n", i("ahead"), i("back"), i("about")); }
     if words.contains(&"name") { s += &format!("CREATE INDEX IF NOT EXISTS _armature_called ON {}(b COLLATE NOCASE);\n", table("name")); }
     s
 }
@@ -58,10 +58,10 @@ pub(crate) fn about() -> String { format!("SELECT m.name FROM _armature_after m 
 pub(crate) fn rests() -> String { format!("SELECT s.telling FROM _armature_source s WHERE s.name=?1 AND {} ORDER BY s.telling", undone("s.telling")) }
 pub(crate) fn same_after() -> String { format!("SELECT m.name FROM _armature_said s JOIN _armature_after m ON m.name=s.name WHERE s.step=?1 AND m.kind=?2 AND m.at IS ?3 AND m.says=?4 AND m.about=?5 AND {}", undone("m.name")) }
 pub(crate) const SAID: &str = "INSERT INTO _armature_said (name,word,step,says) VALUES (?1,?2,?3,?4)";
-pub(crate) const AFTER: &str = "INSERT INTO _armature_after (name,kind,at,learned,says,about) VALUES (?1,?2,?3,?4,?5,?6)";
+pub(crate) const AFTER: &str = "INSERT INTO _armature_after (name,kind,at,learned,says,about,gave) VALUES (?1,?2,?3,?4,?5,?6,?7)";
 pub(crate) const SOURCE: &str = "INSERT INTO _armature_source (telling,name) VALUES (?1,?2)";
 pub(crate) const UNDO: &str = "INSERT INTO _armature_undone (telling) SELECT name FROM _armature_said WHERE step=?1 ON CONFLICT DO NOTHING";
 pub(crate) const WHERE: &str = "SELECT word, EXISTS(SELECT 1 FROM _armature_undone WHERE telling=?1) FROM _armature_said WHERE name=?1";
-pub(crate) const AFTERWARDS: &str = "SELECT kind,at,learned,says,about FROM _armature_after WHERE name=?1";
+pub(crate) const AFTERWARDS: &str = "SELECT kind,gave,learned,says,about FROM _armature_after WHERE name=?1";
 pub(crate) const SOURCES: &str = "SELECT name FROM _armature_source WHERE telling=?1 ORDER BY name";
-pub(crate) const COPIED: [(&str, &str); 4] = [("SELECT name,word,step,says FROM _armature_said", "INSERT INTO _armature_said (name,word,step,says) VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING"), ("SELECT name,kind,at,learned,says,about FROM _armature_after", "INSERT INTO _armature_after (name,kind,at,learned,says,about) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING"), ("SELECT telling,name FROM _armature_source", "INSERT INTO _armature_source (telling,name) VALUES (?1,?2) ON CONFLICT DO NOTHING"), ("SELECT telling FROM _armature_undone", "INSERT INTO _armature_undone (telling) VALUES (?1) ON CONFLICT DO NOTHING")];
+pub(crate) const COPIED: [(&str, &str); 4] = [("SELECT name,word,step,says FROM _armature_said", "INSERT INTO _armature_said (name,word,step,says) VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING"), ("SELECT name,kind,at,learned,says,about,gave FROM _armature_after", "INSERT INTO _armature_after (name,kind,at,learned,says,about,gave) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT DO NOTHING"), ("SELECT telling,name FROM _armature_source", "INSERT INTO _armature_source (telling,name) VALUES (?1,?2) ON CONFLICT DO NOTHING"), ("SELECT telling FROM _armature_undone", "INSERT INTO _armature_undone (telling) VALUES (?1) ON CONFLICT DO NOTHING")];

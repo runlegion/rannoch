@@ -235,6 +235,13 @@ impl T {
     t.say("p2 -name-> ana  says forum"); assert!(matches!(t.no("Ana -knows-> ?"), Refused::WhichOne(..)));
 }
 
+// Sean's: names of things you can do whatever you want with, data of things do not touch.
+#[test] fn e2_what_was_told_comes_back_as_it_was_told() {
+    let t = T::new(); for s in ["2026-05-01T09:30:00+02:00", "2026-05-01T00:00:00Z", "2026-05-01"] { t.a.say(Uuid::now_v7(), &format!("aB -knows-> \"Ünï  Cödé\"  since {s}  says Zz  from {s}")).unwrap(); }
+    let f = &t.ask("aB -knows-> ?x").found[0]; assert_eq!(f.names["x"], "Ünï  Cödé"); let mut since: Vec<_> = f.behind[0].iter().map(|b| (b.since.clone().unwrap(), b.from[0].clone(), b.says.clone())).collect(); since.sort(); for (s, from, who) in &since { assert_eq!((s, who.as_str()), (from, "Zz")); } assert_eq!(since.len(), 3);
+    assert!(t.no("ab -knows-> ?").to_string().contains("no such thing")); assert_eq!(t.ask("aB -knows-> ?  as of 2026-05-01T08:00:00Z").found[0].behind[0].len(), 3);
+}
+
 #[test] fn a3_three_different_answers() {
     let t = T::new(); t.say("Ana -knows-> Ben  says Ana");
     assert_eq!(t.no("Ana -knwos-> ?x"), Refused::NoSuchWord("knwos".into()));

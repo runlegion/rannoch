@@ -237,18 +237,18 @@ impl Armature {
         if l.since.is_some() || l.until.is_none() { told.push(("said", l.since.as_ref())); }
         if l.until.is_some() { told.push(("stopped", l.until.as_ref())); }
         let mut names: Vec<String> = vec![];
-        for (kind, at) in told { let (of, span) = if kind == "stopped" { (names.first().cloned(), l.since.as_ref()) } else { (None, None) }; names.push(self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, of.as_deref(), &l.sources, span, learned)?); }
+        for (kind, at) in told { let (of, span) = if kind == "stopped" { (names.first().cloned(), l.since.as_ref()) } else { (None, None) }; names.push(self.keep(step, kind, Some((a, &l.arrow.word, b)), at, says, of.as_deref(), &l.sources, span, learned, l.gave[usize::from(kind == "stopped")].as_ref())?); }
         let ended = if l.until.is_some() { Some(self.ends(&l.arrow.word, &names[names.len() - 1])?) } else { None };
         Ok(Said { names, ended, also })
     }
     fn ends(&self, word: &str, name: &str) -> R<usize> { let n: i64 = self.conn.query_row(&self.of[word].ends, [name], |r| r.get(0)).map_err(broken)?; Ok(usize::try_from(n).unwrap_or(0)) }
     /// Says that one telling stopped being so, whoever told it.
     pub fn stopped(&self, step: Uuid, name: &str, until: &str, says: &str, from: &[&str]) -> R<Said> {
-        let until = read::until(until)?;
-        let t = self.kept(name)?.map(|k| (k.kind, k.at));
+        let (until, gave) = read::until(until)?;
+        let t = self.kept(name)?.map(|k| (k.kind, k.at.and_then(|a| read::until(&a).ok()).map(|a| a.0)));
         match t { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some((k, _)) if k != "said" => return Err(Refused::NotUnderstood("only something said to be so can stop".into())), Some((_, Some(since))) if until <= since => return Err(Refused::NotUnderstood("it stopped before it began".into())), _ => {} }
         let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let mut also = vec![]; self.marks(says, &from, &mut also)?; let tx = self.whole()?;
-        let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, None, &(self.now)())?; tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
+        let n = self.keep(step, "stopped", None, Some(&until), says, Some(name), &from, None, &(self.now)(), Some(&gave))?; tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
     }
     /// Says that a telling was wrong. It names that one telling; whatever else says the same still stands.
     pub fn wrong(&self, step: Uuid, name: &str, says: &str, from: &[&str]) -> R<Said> {
@@ -256,14 +256,14 @@ impl Armature {
         match kind.as_deref() { None => return Err(Refused::NoSuchTelling(name.to_owned())), Some("wrong") => return Err(Refused::NotUnderstood("that already says something was wrong: say the thing itself again instead".into())), _ => {} }
         let from: Vec<String> = from.iter().map(|f| (*f).to_owned()).collect(); let mut also = vec![]; self.marks(says, &from, &mut also)?;
         let tx = self.whole()?;
-        let n = self.keep(step, "wrong", None, None, says, Some(name), &from, None, &(self.now)())?;
+        let n = self.keep(step, "wrong", None, None, says, Some(name), &from, None, &(self.now)(), None)?;
         tx.commit().map_err(broken)?; Ok(Said { names: vec![n], ended: None, also })
     }
     /// Takes back all that `step` told, as if it had never been told. For a step's down.
     pub fn undo(&self, step: Uuid) -> R<()> { self.conn.execute(queries::UNDO, [step.to_string()]).map_err(broken).map(|_| ()) }
 
     #[allow(clippy::too_many_arguments)]
-    fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: Option<&String>, learned: &str) -> R<String> {
+    fn keep(&self, step: Uuid, kind: &str, arrow: Option<(&String, &String, &String)>, at: Option<&String>, says: &str, about: Option<&str>, from: &[String], span: Option<&String>, learned: &str, gave: Option<&String>) -> R<String> {
         let (a, w, b) = arrow.map_or((None, None, None), |(a, w, b)| (Some(a), Some(w), Some(b))); let step = step.to_string();
         let ask = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> R<Vec<String>> { self.conn.prepare_cached(sql).and_then(|mut q| q.query_map(p, |r| r.get(0))?.collect()).map_err(broken) };
         let same = match w { Some(w) => ask(&self.of[w.as_str()].same, params![step, w, kind, a, b, at, says, about, span])?, None => ask(&queries::same_after(), params![step, kind, at, says, about])? };
@@ -272,7 +272,7 @@ impl Armature {
         let name = (self.id)().to_string();
         let put = |sql: &str, p: &[&dyn rusqlite::ToSql]| self.conn.prepare_cached(sql).and_then(|mut q| q.execute(p)).map_err(broken);
         put(queries::SAID, params![name, w, step, says])?;
-        match w { Some(w) => put(&self.of[w.as_str()].tell, params![name, kind, a, b, at, learned, says, about, span])?, None => put(queries::AFTER, params![name, kind, at, learned, says, about])? };
+        match w { Some(w) => put(&self.of[w.as_str()].tell, params![name, kind, a, b, at, learned, says, about, span, gave])?, None => put(queries::AFTER, params![name, kind, at, learned, says, about, gave])? };
         for f in &from { self.conn.prepare_cached(queries::SOURCE).and_then(|mut q| q.execute([&name, f])).map_err(broken)?; }
         Ok(name)
     }
@@ -286,7 +286,7 @@ impl Armature {
     }
     fn telling(&self, name: &str) -> R<Option<(Telling, bool)>> {
         self.kept(name)?.map(|k| {
-            let at = k.at.map(read::day); let (since, until) = if k.kind == "stopped" { (None, at) } else { (at, None) };
+            let at = k.at; let (since, until) = if k.kind == "stopped" { (None, at) } else { (at, None) };
             let said = if k.word.is_some() { k.said } else { format!("{} {}", k.said, if k.kind == "wrong" { "was wrong" } else { "stopped" }) };
             Ok((Telling { name: name.to_owned(), said, since, until, learned: k.learned, says: k.says, from: self.sources(name)? }, k.undone))
         }).transpose()
@@ -322,7 +322,7 @@ impl Armature {
         let mut asking = Asking::new(self, &lines, &now);
         let mut rows = asking.rows()?;
         rows.sort_by(|a, b| a.0.cmp(&b.0)); let cut = rows.len() > most; rows.truncate(most);
-        let mut found = vec![]; let mut called = BTreeMap::new(); let name = Line { arrow: read::Arrow { from: End::Nothing, word: NAME.to_owned(), to: End::Nothing, keep_going: false }, as_of: None, known: None, since: None, until: None, says: None, sources: vec![], sure: [false; 3], sure_sources: vec![] };
+        let mut found = vec![]; let mut called = BTreeMap::new(); let name = Line { arrow: read::Arrow { from: End::Nothing, word: NAME.to_owned(), to: End::Nothing, keep_going: false }, as_of: None, known: None, since: None, until: None, says: None, gave: [None, None], sources: vec![], sure: [false; 3], sure_sources: vec![] };
         for (names, behind) in rows {
             let behind = behind.iter().enumerate().map(|(i, b)| asking.behind(i, b)).collect::<R<_>>()?;
             // Out with a name.
