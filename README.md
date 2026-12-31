@@ -172,3 +172,7 @@ Each crate's documentation is in its source: `cargo doc --workspace --no-deps --
 - [`docs/flow.md`](docs/flow.md) covers flows, processors and the payload, with two drawings.
 - [`docs/reading.md`](docs/reading.md) says how an app reads its knowledge.
 - [`docs/app-crates.md`](docs/app-crates.md) says how an app makes its own processor crates and its own ontology crate.
+
+## License
+
+MIT
